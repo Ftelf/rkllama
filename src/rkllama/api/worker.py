@@ -10,6 +10,7 @@ import sys
 import threading
 import random
 import ctypes
+import io
 import atexit
 import subprocess
 import configparser
@@ -111,6 +112,82 @@ WORKER_TASK_GENERATE_IMAGE = "GENERATE_IMAGE"
 WORKER_TASK_GENERATE_SPEECH = "GENERATE_SPEECH"
 WORKER_TASK_GENERATE_TRANSCRIPTION = "GENERATE_TRANSCRIPTION"
 WORKER_TASK_GENERATE_TRANSLATION = "GENERATE_TRANSLATION"
+
+
+# The stream objects a forked worker replaced (issue #41). Kept alive on purpose: finalizing
+# one flushes it, and that waits on the very lock it may have inherited locked.
+_inherited_streams = []
+
+
+def _fresh_text_stream(old):
+    """A new text stream on the file descriptor of ``old`` with its settings, or None if
+    ``old`` has no file descriptor (e.g. a StringIO). The descriptor stays open when the
+    new stream is closed: it still belongs to ``old``."""
+    try:
+        fd = old.fileno()
+    except (AttributeError, OSError, ValueError):
+        return None
+    return io.TextIOWrapper(
+        io.open(fd, "wb", closefd=False),
+        encoding=getattr(old, "encoding", None) or "utf-8",
+        errors=getattr(old, "errors", None) or "backslashreplace",
+        line_buffering=getattr(old, "line_buffering", False),
+        write_through=getattr(old, "write_through", False))
+
+
+def _reopen_inherited_streams():
+    """Give a forked worker its own stdout, stderr and log handler streams (issue #41).
+
+    Workers are forked from the multi-threaded server. A stream that another server
+    thread was writing at the moment of the fork (a log line of a parallel request)
+    stays locked in the child forever: its buffer lock belongs to a thread that does
+    not exist there. ``logging`` re-creates its handler locks after a fork, but not
+    the locks of the streams below them. The worker then hangs in its first log line
+    (or ``print``) and never takes a task again; on RK3588 py-spy showed it waiting in
+    ``StreamHandler.emit`` -> ``stream.write``.
+
+    New stream objects on the same file descriptors (log files: reopened by name in
+    append mode) have fresh locks. The old objects are never flushed or closed (that
+    would wait on their lock) and are kept alive in ``_inherited_streams``.
+
+    Call it first in a forked process, before anything writes. No-op unless running
+    as a multiprocessing child, so calling a worker function in-process (tests) never
+    changes the caller's streams.
+    """
+    if parent_process() is None:
+        return
+    new_streams = {}  # id(old stream) -> its replacement, so a shared stream gets one replacement
+
+    def replace(old, make):
+        if id(old) not in new_streams:
+            new = make(old)
+            if new is None:
+                return None
+            _inherited_streams.append(old)
+            new_streams[id(old)] = new
+        return new_streams[id(old)]
+
+    for name in ("stdout", "stderr"):
+        old = getattr(sys, name)
+        if old is not None:
+            new = replace(old, _fresh_text_stream)
+            if new is not None:
+                setattr(sys, name, new)
+
+    loggers = [logging.getLogger()] + [
+        lg for lg in logging.Logger.manager.loggerDict.values() if isinstance(lg, logging.Logger)]
+    for handler in {h for lg in loggers for h in lg.handlers}:
+        if not isinstance(handler, logging.StreamHandler) or handler.stream is None:
+            continue  # a FileHandler with delay=True opens its own stream on first use
+        if isinstance(handler, logging.FileHandler):
+            make = lambda old, h=handler: open(h.baseFilename, "a", encoding=h.encoding,
+                                              errors=getattr(h, "errors", None))
+        else:
+            make = _fresh_text_stream
+        new = replace(handler.stream, make)
+        if new is not None:
+            # Not setStream(): it flushes the old stream
+            handler.stream = new
 
 
 def _reset_inherited_signal_handlers():
@@ -309,6 +386,8 @@ def run_image_generator(model_input, child_conn):
         str: Image
     """
 
+    # First, before anything writes: a stream inherited locked would hang this process (issue #41)
+    _reopen_inherited_streams()
     _reset_inherited_signal_handlers()
 
     from .image_generator import generate_image
@@ -397,6 +476,8 @@ def run_translation_generator(model_runtime, model_input):
 
 # RKLLM Worker 
 def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, options=None, lora_model_path = None, prompt_cache_path = None, base_domain_id = 0):
+    # First, before anything writes: a stream inherited locked would hang this process (issue #41)
+    _reopen_inherited_streams()
     _reset_inherited_signal_handlers()
 
     # Die with the parent to prevent NPU memory leaks on parent crash
@@ -754,6 +835,8 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
 
 # RKNN Worker 
 def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
+    # First, before anything writes: a stream inherited locked would hang this process (issue #41)
+    _reopen_inherited_streams()
     _reset_inherited_signal_handlers()
 
     # Die with the parent to prevent NPU memory leaks on parent crash
