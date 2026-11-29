@@ -64,6 +64,52 @@ def worker_timeout_response(model_name, timeout, is_openai_request=False):
     return response, WORKER_TIMEOUT_STATUS
 
 
+# Tokens of an embedding's input that are kept free for the prompt template the RKLLM runtime adds
+# around text input (RKLLM_INPUT_PROMPT, rkllm_set_chat_template): the input is counted with the
+# HF tokenizer, the runtime counts the input with its template (issue #48). Not measured yet on the
+# board; chosen large enough for the Qwen3.5 template (about 15 tokens).
+EMBED_TEMPLATE_MARGIN = 64
+
+
+def embed_too_long_message(n_tokens, fit, context_length):
+    """The error text for an embedding input that does not fit and may not be truncated."""
+    return (f"The input has {n_tokens} tokens, more than the {fit} tokens that fit the model's context length "
+            f"of {context_length} tokens (the runtime adds its prompt template). Shorten the input, or leave "
+            f"truncate on to cut its end.")
+
+
+def fit_embed_input(text, tokenizer, context_length, truncate):
+    """Fit one embedding input to the context, as Ollama's embed API does (docs/specs ollama
+    docs/api.md, "Generate Embeddings", ``truncate``: "truncates the end of each input to fit
+    within context length. Returns error if false and context length is exceeded. Defaults to
+    true"). Returns ``(text, None)`` or ``(None, error message)``.
+
+    An input that fits is returned unchanged, so its vector does not change. A longer one is cut
+    to its first ``context_length - EMBED_TEMPLATE_MARGIN`` tokens and stays text (the runtime then
+    adds its template as for any input). Without a tokenizer or a known context length the input
+    is returned unchanged; the worker then reports a runtime rejection as an error."""
+    if tokenizer is None or context_length is None or not isinstance(text, str):
+        return text, None
+    ids = tokenizer.encode(text, add_special_tokens=False)
+    fit = context_length - EMBED_TEMPLATE_MARGIN
+    if len(ids) <= fit:
+        return text, None
+    if not truncate:
+        return None, embed_too_long_message(len(ids), fit, context_length)
+    logger.info(f"Truncating an embedding input from {len(ids)} to {fit} tokens to fit the context length of {context_length}")
+    return tokenizer.decode(ids[:fit]), None
+
+
+def embed_error_response(message, status, is_openai_request, error_type, param=None):
+    """An embedding error: Ollama's ``{"error": message}`` or, for /v1, OpenAI's ErrorResponse
+    (docs/specs openai openapi.yaml, ``Error``: message, type, param, code)."""
+    if is_openai_request:
+        body = {"error": {"message": message, "type": error_type, "param": param, "code": None}}
+    else:
+        body = {"error": message}
+    return jsonify(body), status
+
+
 def load_and_begin_request_or_error(model_name, options=None, request_id=None):
     """WorkerManager.load_and_begin_request as an HTTP outcome: None when the model is
     loaded and marked busy (the caller must end_request), else the error response:
@@ -1215,10 +1261,8 @@ class EmbedEndpointHandler(EndpointHandler):
         
         variables.global_status = -1
 
-        logger.debug(f"Skipping tokenization for embedding")
-
         # Ollama request handling
-        ollama_response, code =  cls.handle_complete(model_name, input_text, options, trace, is_openai_request)
+        ollama_response, code =  cls.handle_complete(model_name, input_text, options, trace, is_openai_request, truncate)
 
         if is_openai_request and code == 200:
             # Convert Ollama response to OpenAI format
@@ -1229,10 +1273,11 @@ class EmbedEndpointHandler(EndpointHandler):
     
     
     @classmethod
-    def handle_complete(cls, model_name, input_text, options, _trace=None, is_openai_request=False):
+    def handle_complete(cls, model_name, input_text, options, _trace=None, is_openai_request=False, truncate=True):
         """Handle complete embedding response. A timeout on any input fails the whole
         request with the worker timeout error (issue #43): no empty or partial list of
-        vectors, and the inputs after it are not sent."""
+        vectors, and the inputs after it are not sent. The same holds for an input that is
+        too long with truncate off, and for a worker error (issue #48)."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         start_time = time.time()
@@ -1247,6 +1292,25 @@ class EmbedEndpointHandler(EndpointHandler):
             all_inputs.extend(input_text)
         else:
             all_inputs.append(input_text)   
+
+        # Fit every input to the context before the first one is sent (issue #48): an input the
+        # runtime rejects must never get a vector, and truncate off fails the whole request
+        context_length = variables.worker_manager_rkllm.loaded_context_length(model_name)
+        tokenizer = None
+        if context_length is not None:
+            try:
+                tokenizer = cls.get_tokenizer(model_name)
+            except Exception as e:
+                logger.warning(f"No tokenizer for model {model_name} ({e}): embedding inputs are sent without a length check")
+        fitted_inputs = []
+        for text in all_inputs:
+            text, too_long = fit_embed_input(text, tokenizer, context_length, truncate)
+            if too_long:
+                trace.set_outcome(ERROR)
+                logger.error(f"Rejected embedding request for model {model_name}: {too_long}")
+                return embed_error_response(too_long, 400, is_openai_request, "invalid_request_error", "input")
+            fitted_inputs.append(text)
+        all_inputs = fitted_inputs
 
         # Initialize metricts
         total_tokens=0
@@ -1278,6 +1342,13 @@ class EmbedEndpointHandler(EndpointHandler):
 
             # Close the parent pipe
             parent_pipe.close()
+
+            # The worker produced no vector for this input (issue #48): fail the whole request
+            worker_error = worker_error_message(last_embeddings)
+            if worker_error is not None:
+                trace.set_outcome(ERROR)
+                logger.error(f"Embedding failed for model {model_name}: {worker_error}")
+                return embed_error_response(worker_error, 500, is_openai_request, "server_error")
 
             # Add the embedding to the list of result
             all_embeddings.append(last_embeddings["embedding"].tolist())

@@ -60,6 +60,9 @@ class ScriptedEmbeddingManager:
     def end_request(self, model_name):
         pass
 
+    def loaded_context_length(self, model_name):
+        return None     # unknown: no length check (issue #48 has its own tests)
+
     def embedding(self, model_name, text, prompt_cache_file, options, request_id=None):
         self.sent.append(text)
         pipe = ScriptedEmbeddingPipe(self.script[len(self.pipes)], [0.1 * len(self.pipes), 0.2])

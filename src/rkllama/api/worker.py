@@ -686,9 +686,12 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                     thread_model.join(timeout=0.005)
                     thread_finished = not thread_model.is_alive()
 
+                # Only a vector this run appended is this request's: last_embeddings is never emptied, so
+                # an older entry is another request's vector (issue #48: an input the runtime rejected
+                # got the previous request's vector, HTTP 200)
+                produced = len(last_embeddings) > embeddings_before
                 # Its length decides whether the next inference needs a reset run first (issue #39)
-                embedding_tokens = (last_embeddings[-1]["num_tokens"] if len(last_embeddings) > embeddings_before
-                                    else EMBEDDING_TOKENS_UNKNOWN)
+                embedding_tokens = last_embeddings[-1]["num_tokens"] if produced else EMBEDDING_TOKENS_UNKNOWN
                 embedding_run = model_rkllm.runs_started
 
                 # The reader may have aborted (its timeout) or left while the run went on: it reads
@@ -696,7 +699,7 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 # not stopped: an embedding is one prefill, which rkllm_abort does not cut on RK3588
                 # (issue #31), so it would not end sooner.
                 requester_signal = _requester_signal(child_conn)
-                if requester_signal is None and last_embeddings:
+                if requester_signal is None and produced:
                     try:
                         # Send the embedding shapes of the input
                         child_conn.send(last_embeddings[-1])
@@ -710,10 +713,17 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                     run_open = False
                     continue
 
-                if last_embeddings:
-                    # Close the connection
-                    child_conn.close()
-                _log_request(request_id, f"run ended outcome={'finished' if last_embeddings else 'error'}", name)
+                if not produced:
+                    # The runtime rejected the input or failed without a vector (e.g. an input longer than
+                    # the context: rkllm_run returns -1 with only a log line). Tell the reader why, so it
+                    # does not wait for the worker timeout
+                    reason = getattr(model_rkllm, "last_run_error", None) or (
+                        "The RKLLM runtime returned no embedding. Check the 'E rkllm:' lines in the rkllama server log."
+                    )
+                    logger.error(f"Embedding failed for model {name}: {reason}")
+                    _safe_send(child_conn, (WORKER_TASK_ERROR, reason), f"error report for model {name}")
+                child_conn.close()
+                _log_request(request_id, f"run ended outcome={'finished' if produced else 'error'}", name)
                 run_open = False
             
             elif task == WORKER_TASK_VISION_ENCODER:
