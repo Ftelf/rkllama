@@ -691,10 +691,26 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                                     else EMBEDDING_TOKENS_UNKNOWN)
                 embedding_run = model_rkllm.runs_started
 
-                if last_embeddings:
-                    # Send the embedding shapes of the input
-                    child_conn.send(last_embeddings[-1])  
+                # The reader may have aborted (its timeout) or left while the run went on: it reads
+                # nothing more, and a send into its closed end fails (issue #45). The run itself is
+                # not stopped: an embedding is one prefill, which rkllm_abort does not cut on RK3588
+                # (issue #31), so it would not end sooner.
+                requester_signal = _requester_signal(child_conn)
+                if requester_signal is None and last_embeddings:
+                    try:
+                        # Send the embedding shapes of the input
+                        child_conn.send(last_embeddings[-1])
+                    except (BrokenPipeError, OSError):
+                        requester_signal = REQUESTER_GONE
+                if requester_signal is not None:
+                    outcome = "aborted" if requester_signal == REQUESTER_ABORTED else "client gone"
+                    logger.info(f"Embedding of model {name} not delivered: its request was {outcome} during the run")
+                    child_conn.close()
+                    _log_request(request_id, f"run ended outcome={outcome}", name)
+                    run_open = False
+                    continue
 
+                if last_embeddings:
                     # Close the connection
                     child_conn.close()
                 _log_request(request_id, f"run ended outcome={'finished' if last_embeddings else 'error'}", name)
