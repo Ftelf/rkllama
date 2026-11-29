@@ -409,7 +409,7 @@ class ChatEndpointHandler(EndpointHandler):
                 return ollama_chunk
             else:
                 ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
-                                         format_spec, tools, enable_thinking,images, prompt_cache_file, options, trace)
+                                         format_spec, tools, enable_thinking,images, prompt_cache_file, options, trace, is_openai_request)
                 
                 if is_openai_request and code == 200:
                     # Convert Ollama response to OpenAI format
@@ -625,8 +625,9 @@ class ChatEndpointHandler(EndpointHandler):
         return text[end + len("</think>"):] if end >= 0 else ""
 
     @classmethod
-    def handle_complete(cls, model_name, final_prompt, format_spec, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None):
-        """Handle complete non-streaming chat response"""
+    def handle_complete(cls, model_name, final_prompt, format_spec, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, is_openai_request=False):
+        """Handle complete non-streaming chat response. A worker timeout answers the worker
+        timeout error (issue #46), never the timeout text as the model's answer."""
         trace = _trace if _trace is not None else NULL_TRACE
         
         start_time = time.time()
@@ -655,22 +656,12 @@ class ChatEndpointHandler(EndpointHandler):
             if parent_pipe.poll(timeout):  # Timeout in seconds
                 token = EndpointHandler.receive_worker_message(parent_pipe)
             else:
-
                 # Abort the current inference
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)
-
-                # Raise Exception
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
-                
-                # Send message to the user
-                token=f"Aborted inference by Timeout ({timeout} seconds). Try again."
-
-                # Set finished state of the thread inference
-                thread_finished = True
-
-                # Close the parent pipe on the timeout path too, not just when finished normally
                 parent_pipe.close()
+                return worker_timeout_response(model_name, timeout, is_openai_request)
  
             # Worker reported an error (e.g. prompt longer than the context)
             worker_error = worker_error_message(token)
@@ -860,7 +851,7 @@ class GenerateEndpointHandler(EndpointHandler):
                 return ollama_chunk
             else:
                 ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
-                                          format_spec, enable_thinking, images, None, options, trace) # No cache for generation (it is not a chat conversation)
+                                          format_spec, enable_thinking, images, None, options, trace, is_openai_request) # No cache for generation (it is not a chat conversation)
                 
                 if is_openai_request and code == 200:
                     # Convert Ollama response to OpenAI format
@@ -997,8 +988,9 @@ class GenerateEndpointHandler(EndpointHandler):
         return Response(traced_stream(trace, generate()), content_type='application/x-ndjson')
     
     @classmethod
-    def handle_complete(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None):
-        """Handle complete generate response"""
+    def handle_complete(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, is_openai_request=False):
+        """Handle complete generate response. A worker timeout answers the worker timeout
+        error (issue #46), never the timeout text as the model's answer."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         start_time = time.time()
@@ -1030,18 +1022,9 @@ class GenerateEndpointHandler(EndpointHandler):
                 # Abort the current inference
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)
-                
-                # Raise Exception
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
-                
-                # Send message to the user
-                token=f"Aborted inference by Timeout ({timeout} seconds). Try again." 
-
-                # Set finished state of the thread inference
-                thread_finished = True
-
-                # Close the parent pipe on the timeout path too, not just when finished normally
                 parent_pipe.close()
+                return worker_timeout_response(model_name, timeout, is_openai_request)
 
             # Worker reported an error (e.g. prompt longer than the context)
             worker_error = worker_error_message(token)
