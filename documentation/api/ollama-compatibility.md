@@ -154,10 +154,12 @@ Enter selection (1-2):
 
 Each loaded model answers through its own worker process. When the worker sends nothing within `max_seconds_waiting_worker_response` (config section `[model]`), the request fails with **HTTP 504** and the header `x-should-retry: false`:
 
+- `/api/generate`, `/api/chat` with `"stream": false`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`, never the timeout text as the model's answer. Text generated before the timeout is dropped: a non-stream answer is complete or an error.
+- `/v1/chat/completions`, `/v1/completions` with `"stream": false`: the OpenAI error object below.
 - `/api/embed`, `/api/embeddings`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`. With a list `input`, a timeout on any entry fails the whole request (no partial list of vectors) and the entries after it are not sent.
-- `/v1/embeddings`: an OpenAI error object, `{"error": {"message": "...", "type": "server_error", "param": null, "code": "timeout"}}`.
+- `/v1/embeddings`, and the non-stream `/v1` routes above: an OpenAI error object, `{"error": {"message": "...", "type": "server_error", "param": null, "code": "timeout"}}`.
 
-`x-should-retry: false` tells the OpenAI SDKs not to retry automatically: the timed-out run keeps the NPU busy until it ends (the runtime cannot abort a prompt prefill), so an immediate retry would wait behind it. A timed-out `/api/generate` and `/api/chat` (and their `/v1` routes) do not use this error yet (issues #46 and #47).
+`x-should-retry: false` tells the OpenAI SDKs not to retry automatically: the timed-out run keeps the NPU busy until it ends (the runtime cannot abort a prompt prefill), so an immediate retry would wait behind it. A stream that times out (`"stream": true`) does not use this error yet: it still ends like a finished answer (issue #47).
 
 ## Optional Debugging Mode
 
