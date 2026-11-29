@@ -33,6 +33,31 @@ logging.basicConfig(
 )
 logger = logging.getLogger("rkllama.server_utils")
 
+# HTTP status of a request whose worker did not answer within max_seconds_waiting_worker_response
+# (issue #43): the server acts as a gateway to the model's worker, and a timeout is told apart from
+# a crash (500). The same status is meant for every endpoint that times out.
+WORKER_TIMEOUT_STATUS = 504
+
+
+def worker_timeout_response(model_name, timeout, is_openai_request=False):
+    """The error answer for a worker that did not answer in time: Ollama's
+    ``{"error": message}`` or, for /v1, OpenAI's ErrorResponse, with status
+    WORKER_TIMEOUT_STATUS.
+
+    ``x-should-retry: false`` stops the automatic retries of the OpenAI SDKs (they retry
+    every 5xx): the timed-out run goes on on the NPU, because rkllm_abort cannot cut a
+    prefill short, so a retry would only wait behind it and likely time out again."""
+    message = (f"The worker of model '{model_name}' did not answer within {timeout} seconds "
+               f"(max_seconds_waiting_worker_response). The model may still be busy with a long input: "
+               f"try again later, or raise the limit.")
+    if is_openai_request:
+        body = {"error": {"message": message, "type": "server_error", "param": None, "code": "timeout"}}
+    else:
+        body = {"error": message}
+    response = jsonify(body)
+    response.headers["x-should-retry"] = "false"
+    return response, WORKER_TIMEOUT_STATUS
+
 
 def load_and_begin_request_or_error(model_name, options=None, request_id=None):
     """WorkerManager.load_and_begin_request as an HTTP outcome: None when the model is
@@ -1166,10 +1191,10 @@ class EmbedEndpointHandler(EndpointHandler):
 
         logger.debug(f"Skipping tokenization for embedding")
 
-        # Ollama request handling 
-        ollama_response, code =  cls.handle_complete(model_name, input_text, options, trace)
-        
-        if is_openai_request:
+        # Ollama request handling
+        ollama_response, code =  cls.handle_complete(model_name, input_text, options, trace, is_openai_request)
+
+        if is_openai_request and code == 200:
             # Convert Ollama response to OpenAI format
             ollama_response = handle_ollama_embedding_response(ollama_response)
 
@@ -1178,8 +1203,10 @@ class EmbedEndpointHandler(EndpointHandler):
     
     
     @classmethod
-    def handle_complete(cls, model_name, input_text, options, _trace=None):
-        """Handle complete embedding response"""
+    def handle_complete(cls, model_name, input_text, options, _trace=None, is_openai_request=False):
+        """Handle complete embedding response. A timeout on any input fails the whole
+        request with the worker timeout error (issue #43): no empty or partial list of
+        vectors, and the inputs after it are not sent."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         start_time = time.time()
@@ -1218,14 +1245,9 @@ class EmbedEndpointHandler(EndpointHandler):
                 # Abort the current inference
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)
-                # Raise Exception
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
-                # Send empty embedding
-                last_embeddings = embeddings = {
-                        'embedding': [],
-                        'embd_size': 0,
-                        'num_tokens': 0
-                    }
+                parent_pipe.close()
+                return worker_timeout_response(model_name, timeout, is_openai_request)
 
             # Close the parent pipe
             parent_pipe.close()
