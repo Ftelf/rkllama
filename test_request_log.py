@@ -375,7 +375,8 @@ def test_no_prompt_or_answer_text_reaches_the_log(sm, caplog, monkeypatch, name,
 
     leaked = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO and MARKER in r.getMessage()]
     assert leaked == [], leaked
-    if ending in ("finished", "aborted", "timeout"):
+    if ending in ("finished", "aborted") or (ending == "timeout" and stream):
         # Positive control: the marker went through the handler, the answer to the client carries it
+        # (a timed-out non-stream answer is the worker timeout error alone, issue #46)
         sent = "".join(body) if stream else body[0].get_data().decode()
         assert MARKER in sent, "the marker never reached the response, so the check above proves nothing"
