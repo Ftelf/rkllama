@@ -457,6 +457,7 @@ class ChatEndpointHandler(EndpointHandler):
         else:
             parent_pipe.request_abort()
             trace.set_outcome(TIMED_OUT)
+            trace.tokens = 0  # no answer token came, never the timeout itself (issue #44)
             logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
             parent_pipe.close()
             return worker_timeout_response(model_name, timeout, is_openai_request)
@@ -681,6 +682,7 @@ class ChatEndpointHandler(EndpointHandler):
                 # Abort the current inference
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)
+                trace.tokens = count  # answer tokens read before the timeout, never the timeout itself (issue #44)
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                 parent_pipe.close()
                 return worker_timeout_response(model_name, timeout, is_openai_request)
@@ -916,6 +918,7 @@ class GenerateEndpointHandler(EndpointHandler):
         else:
             parent_pipe.request_abort()
             trace.set_outcome(TIMED_OUT)
+            trace.tokens = 0  # no answer token came, never the timeout itself (issue #44)
             logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
             parent_pipe.close()
             return worker_timeout_response(model_name, timeout, is_openai_request)
@@ -1061,6 +1064,7 @@ class GenerateEndpointHandler(EndpointHandler):
                 # Abort the current inference
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)
+                trace.tokens = count  # answer tokens read before the timeout, never the timeout itself (issue #44)
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                 parent_pipe.close()
                 return worker_timeout_response(model_name, timeout, is_openai_request)
@@ -1267,6 +1271,7 @@ class EmbedEndpointHandler(EndpointHandler):
                 # Abort the current inference
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)
+                trace.tokens = total_tokens  # input tokens of the entries embedded before the timeout, never the timeout itself (issue #44)
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                 parent_pipe.close()
                 return worker_timeout_response(model_name, timeout, is_openai_request)
