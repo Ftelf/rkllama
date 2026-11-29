@@ -146,7 +146,7 @@ def generate(sm, manager, stream, options=None, **kwargs):
 
 def drain(result, stream):
     """Read a response to its end (a stream is a generator that only runs when read)."""
-    if stream:
+    if stream and not isinstance(result, tuple):   # a tuple: the error answer of a stream that never started
         return list(result.get_data())
     return result
 
@@ -195,12 +195,16 @@ def test_one_start_and_one_end_line_per_outcome(sm, caplog, name, stream, case, 
 
 
 @pytest.mark.parametrize("name, stream", LOOPS, ids=LOOP_IDS)
-def test_timeout_is_an_outcome_and_aborts_the_run(sm, caplog, name, stream):
-    manager = ScriptedManager(["a", "b"], "timeout")
+@pytest.mark.parametrize("read", [0, 2], ids=["no-token", "two-tokens"])
+def test_timeout_is_an_outcome_and_logs_the_tokens_read_before_it(sm, caplog, name, stream, read):
+    """Issue #44: tokens of a timed-out request = answer tokens read before the timeout,
+    0 when none came; the timeout itself is never counted and never unknown."""
+    manager = ScriptedManager(["a"] * read, "timeout")
     run_loop(sm, name, stream, manager)
 
     _, end = one_start_and_one_end(caplog)
     assert end["outcome"] == "timed out", request_lines(caplog)
+    assert end["tokens"] == str(read), request_lines(caplog)
 
 
 @pytest.mark.parametrize("name", ["chat", "generate"])
@@ -257,6 +261,33 @@ def test_embed_logs_one_start_and_one_end(sm, caplog, ending, outcome):
     assert end["outcome"] == outcome, request_lines(caplog)
     assert start["endpoint"] == "embed"
     assert manager.request_ids == [start["id"]]
+
+
+class EmbedThenTimeoutManager(ScriptedManager):
+    """Embeds the first ``embedded`` inputs (3 tokens each), then the next one times out."""
+
+    def __init__(self, embedded):
+        super().__init__([], "finished")
+        self.embedded = embedded
+
+    def embedding(self, model_name, text, prompt_cache_file, options, request_id=None):
+        self.request_ids.append(request_id)
+        ending = "finished" if len(self.request_ids) <= self.embedded else "timeout"
+        return EmbeddingPipe([], ending)
+
+
+@pytest.mark.parametrize("embedded, tokens", [(0, "0"), (1, "3"), (2, "6")])
+def test_a_timed_out_embed_logs_the_input_tokens_of_the_entries_embedded_before_it(sm, caplog, embedded, tokens):
+    """Issue #44: a list whose entry number embedded+1 times out logs the input tokens
+    of the entries embedded before it, 0 when the first one timed out."""
+    manager = EmbedThenTimeoutManager(embedded)
+    sm.variables.worker_manager_rkllm = manager
+    _, code = sm.EmbedEndpointHandler.handle_request("qwen-test", ["one", "two", "three"])
+    assert code == 504
+
+    _, end = one_start_and_one_end(caplog)
+    assert end["outcome"] == "timed out", request_lines(caplog)
+    assert end["tokens"] == tokens, request_lines(caplog)
 
 
 def test_embed_with_a_dead_worker_ends_as_worker_dead(sm, caplog):
