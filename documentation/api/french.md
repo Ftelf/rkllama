@@ -416,7 +416,7 @@ curl -X GET http://localhost:8080/
 ---
 
 ## **Gestion des erreurs**
-- **400** : Erreur liée à une mauvaise requête.  
+- **400** : Erreur liée à une mauvaise requête, par exemple un prompt plus long que le contexte du modèle, ou une entrée d'embedding plus longue que le contexte avec `"truncate": false` (détails dans `ollama-compatibility.md`, section "Embedding input longer than the context").  
 - **404** : Ressource introuvable.  
 - **500** : Erreur interne au serveur.
 - **504** : le processus (worker) du modèle n'a pas répondu dans le délai `max_seconds_waiting_worker_response` (endpoints Ollama `/api/*` et OpenAI `/v1/*` ; en streaming seulement si aucun token n'a encore été envoyé, sinon le flux se termine par une ligne d'erreur). Envoyé avec l'en-tête `x-should-retry: false` ; détails dans `ollama-compatibility.md`, section "Worker timeouts".

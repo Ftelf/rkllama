@@ -17,7 +17,7 @@ RKLLAMA now implements an Ollama-compatible API, providing an interface that mat
 | `/api/generate` | POST | Generate a completion | ✅ |
 | `/api/chat` | POST | Generate a chat completion | ✅ **With Tool Calling** |
 | `/api/embeddings` | POST | Generate embeddings (legacy, `prompt`) | ✅ |
-| `/api/embed` | POST | Generate embeddings | ✅ (`truncate` is not applied) |
+| `/api/embed` | POST | Generate embeddings | ✅ (`truncate` applied, see "Embedding input longer than the context") |
 
 ## Usage Examples
 
@@ -149,6 +149,16 @@ Enter selection (1-2):
 2. **Modelfile Requirements**: RKLLAMA Modelfiles require a `HUGGINGFACE_PATH` parameter
 3. **NPU Acceleration**: RKLLAMA runs on NPU hardware rather than CPU/GPU
 4. **External Tokenizers**: RKLLAMA uses HuggingFace tokenizers fetched at runtime
+
+## Embedding input longer than the context
+
+`/api/embed`, `/api/embeddings` and `/v1/embeddings` follow Ollama's `truncate` rule (default `true`): an input longer than the model's context is cut at its end to fit, and `"truncate": false` answers an error instead.
+
+- An input is counted with the model's HuggingFace tokenizer. It fits when it has at most the context length minus 64 tokens: the RKLLM runtime adds its prompt template around the text, and those tokens count against the context too. An input that fits is sent unchanged.
+- A longer input with `truncate` on is cut to its first (context length - 64) tokens. Each entry of a list `input` is cut on its own.
+- With `"truncate": false`: **HTTP 400** `{"error": "The input has <n> tokens, more than the <fit> tokens that fit the model's context length of <c> tokens ..."}`, or on `/v1/embeddings` an OpenAI error object with `"type": "invalid_request_error"`, `"param": "input"`, `"code": null`. With a list `input`, one such entry fails the whole request and nothing is embedded.
+- `/v1/embeddings` has no `truncate` field in the OpenAI API; rkllama applies Ollama's default there too, as for any request without the field.
+- An input the runtime still rejects, or any other run without a vector: **HTTP 500** with the reason (`{"error": ...}`, or an OpenAI error object with `"type": "server_error"`). Never a vector of another input, and never a partial list.
 
 ## Worker timeouts
 
