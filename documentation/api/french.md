@@ -419,7 +419,7 @@ curl -X GET http://localhost:8080/
 - **400** : Erreur liée à une mauvaise requête.  
 - **404** : Ressource introuvable.  
 - **500** : Erreur interne au serveur.
-- **504** : le processus (worker) du modèle n'a pas répondu dans le délai `max_seconds_waiting_worker_response` (endpoints Ollama `/api/*` et OpenAI `/v1/*`, hors streaming). Envoyé avec l'en-tête `x-should-retry: false` ; détails dans `ollama-compatibility.md`, section "Worker timeouts".
+- **504** : le processus (worker) du modèle n'a pas répondu dans le délai `max_seconds_waiting_worker_response` (endpoints Ollama `/api/*` et OpenAI `/v1/*` ; en streaming seulement si aucun token n'a encore été envoyé, sinon le flux se termine par une ligne d'erreur). Envoyé avec l'en-tête `x-should-retry: false` ; détails dans `ollama-compatibility.md`, section "Worker timeouts".
 
 ---
 

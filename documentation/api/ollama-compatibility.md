@@ -154,12 +154,15 @@ Enter selection (1-2):
 
 Each loaded model answers through its own worker process. When the worker sends nothing within `max_seconds_waiting_worker_response` (config section `[model]`), the request fails with **HTTP 504** and the header `x-should-retry: false`:
 
-- `/api/generate`, `/api/chat` with `"stream": false`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`, never the timeout text as the model's answer. Text generated before the timeout is dropped: a non-stream answer is complete or an error.
-- `/v1/chat/completions`, `/v1/completions` with `"stream": false`: the OpenAI error object below.
+- `/api/generate`, `/api/chat` with `"stream": false`, and with `"stream": true` when no token was sent yet: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`, never the timeout text as the model's answer. Text generated before the timeout is dropped: a non-stream answer is complete or an error.
+- `/v1/chat/completions`, `/v1/completions`, under the same conditions: the OpenAI error object below.
 - `/api/embed`, `/api/embeddings`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`. With a list `input`, a timeout on any entry fails the whole request (no partial list of vectors) and the entries after it are not sent.
 - `/v1/embeddings`, and the non-stream `/v1` routes above: an OpenAI error object, `{"error": {"message": "...", "type": "server_error", "param": null, "code": "timeout"}}`.
 
-`x-should-retry: false` tells the OpenAI SDKs not to retry automatically: the timed-out run keeps the NPU busy until it ends (the runtime cannot abort a prompt prefill), so an immediate retry would wait behind it. A stream that times out (`"stream": true`) does not use this error yet: it still ends like a finished answer (issue #47).
+`x-should-retry: false` tells the OpenAI SDKs not to retry automatically: the timed-out run keeps the NPU busy until it ends (the runtime cannot abort a prompt prefill), so an immediate retry would wait behind it. A stream waits for the worker's first token before its response starts, so a timeout before that is the HTTP error above. A stream that has already sent tokens keeps its status 200; a timeout then ends it with one error line and no final `done` chunk (Ollama's rule for errors while streaming):
+
+- `/api/generate`, `/api/chat`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}` as the last line.
+- `/v1/chat/completions`, `/v1/completions`: `data: {"error": {"message": "...", "type": "server_error", "param": null, "code": null}}` as the last event, with no `[DONE]` (the OpenAI SDKs raise it as an `APIError`). Any other error line of an Ollama stream, such as a runtime failure, reaches a `/v1` stream the same way.
 
 ## Optional Debugging Mode
 
