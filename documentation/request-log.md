@@ -17,11 +17,11 @@ Only categories, numbers and the model name are logged. Prompt text, answer text
 | `token limit` | the answer was cut by `max_new_tokens`. The worker reports no finish reason, and on RK3588 (rkllm 1.3.x) the runtime counts one token less than the limit at a cut (limits 6, 8, 12, 16 gave 5, 7, 11, 15), so this is `tokens >= max_new_tokens - 1`; a model that ends by itself on exactly that count looks the same |
 | `client gone` | the client closed a streamed answer. Only streams can show it: a non-stream request writes nothing until it is done. `tokens` is what was read so far |
 | `aborted` | the worker reported empty stats although this request did not time out. A request's timeout aborts only its own run (issue #37), so this is not expected; an unverified possible cause is a run that reports all-zero stats by itself (e.g. a prompt-cache hit) |
-| `timed out` | no worker message within `max_seconds_waiting_worker_response` |
+| `timed out` | no worker message within `max_seconds_waiting_worker_response`. `tokens` is what was read before the timeout: the answer tokens of a generate or chat, or the input tokens of the entries an embed request had already embedded; `0` when nothing was read. The timeout itself is never counted |
 | `worker dead` | the worker process exited or closed the pipe without a result |
 | `error` | anything else: the worker reported an error, the model could not be loaded (HTTP 500/503), the prompt was longer than the context (HTTP 400), an exception in the handler |
 
-`tokens=-` means the count is unknown (for example a worker error).
+`tokens=-` means the count is really unknown (for example a worker error or a dead worker).
 
 ## Following one id
 
