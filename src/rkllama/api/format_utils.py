@@ -607,6 +607,12 @@ def ollama_embedding_to_openai_v1_embeddingns(ollama_response: dict) -> dict:
 
 
 
+def ollama_stream_error_to_openai(ollama_chunk):
+    """OpenAI's error object (ErrorResponse) for an Ollama stream error line ``{"error": msg}``.
+    The line carries only the message, so ``code`` is null."""
+    return {"error": {"message": str(ollama_chunk.get("error")), "type": "server_error", "param": None, "code": None}}
+
+
 def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines):
     """
     Converts an iterable of Ollama stream JSON lines to OpenAI SSE streaming chunks.
@@ -629,6 +635,12 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines):
             ollama_chunk = json.loads(line)
         except json.JSONDecodeError:
             continue
+
+        if "error" in ollama_chunk:
+            # An Ollama error line ends the stream: send OpenAI's error object instead of an empty
+            # content chunk (the OpenAI SDKs raise it as APIError). Nothing follows it, no [DONE].
+            yield f"data: {json.dumps(ollama_stream_error_to_openai(ollama_chunk))}\n\n"
+            break
 
         content_piece = ollama_chunk.get("message", {}).get("content", "")
         role = ollama_chunk.get("message", {}).get("role")
@@ -724,6 +736,12 @@ def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines):
             ollama_chunk = json.loads(line)
         except json.JSONDecodeError:
             continue
+
+        if "error" in ollama_chunk:
+            # An Ollama error line ends the stream: send OpenAI's error object instead of an empty
+            # content chunk (the OpenAI SDKs raise it as APIError). Nothing follows it, no [DONE].
+            yield f"data: {json.dumps(ollama_stream_error_to_openai(ollama_chunk))}\n\n"
+            break
 
         content_piece = ollama_chunk.get("response", "")
         model = ollama_chunk.get("model", "unknown-model")
