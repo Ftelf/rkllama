@@ -39,6 +39,13 @@ logger = logging.getLogger("rkllama.server_utils")
 WORKER_TIMEOUT_STATUS = 504
 
 
+def worker_timeout_message(model_name, timeout):
+    """The text of the worker timeout error (HTTP answer and stream error line alike)."""
+    return (f"The worker of model '{model_name}' did not answer within {timeout} seconds "
+            f"(max_seconds_waiting_worker_response). The model may still be busy with a long input: "
+            f"try again later, or raise the limit.")
+
+
 def worker_timeout_response(model_name, timeout, is_openai_request=False):
     """The error answer for a worker that did not answer in time: Ollama's
     ``{"error": message}`` or, for /v1, OpenAI's ErrorResponse, with status
@@ -47,9 +54,7 @@ def worker_timeout_response(model_name, timeout, is_openai_request=False):
     ``x-should-retry: false`` stops the automatic retries of the OpenAI SDKs (they retry
     every 5xx): the timed-out run goes on on the NPU, because rkllm_abort cannot cut a
     prefill short, so a retry would only wait behind it and likely time out again."""
-    message = (f"The worker of model '{model_name}' did not answer within {timeout} seconds "
-               f"(max_seconds_waiting_worker_response). The model may still be busy with a long input: "
-               f"try again later, or raise the limit.")
+    message = worker_timeout_message(model_name, timeout)
     if is_openai_request:
         body = {"error": {"message": message, "type": "server_error", "param": None, "code": "timeout"}}
     else:
@@ -396,7 +401,10 @@ class ChatEndpointHandler(EndpointHandler):
             # Ollama request handling 
             if stream:
                 ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
-                                          format_spec, tools, enable_thinking, images, prompt_cache_file, options, trace)
+                                          format_spec, tools, enable_thinking, images, prompt_cache_file, options, trace, is_openai_request)
+                if isinstance(ollama_chunk, tuple):
+                    # The worker timed out before the stream started: the error answer as it is
+                    return ollama_chunk
                 if is_openai_request:
 
                     # Use unified handler
@@ -422,8 +430,9 @@ class ChatEndpointHandler(EndpointHandler):
             variables.system = original_system
             
     @classmethod
-    def handle_streaming(cls, model_name, final_prompt, format_spec, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None):
-        """Handle streaming chat response"""
+    def handle_streaming(cls, model_name, final_prompt, format_spec, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, is_openai_request=False):
+        """Handle streaming chat response. Returns the stream, or the worker timeout error
+        (a (response, status) tuple) if the worker sent nothing before the stream started."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         # Check if multimodal or text only
@@ -437,11 +446,27 @@ class ChatEndpointHandler(EndpointHandler):
         # Get timeout
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
+        # Wait for the worker's first message before the response starts (issue #47): a timeout
+        # now can still answer an HTTP error, which every client shows. Once the stream has started,
+        # a timeout can only end it with an error line. The response headers went out with the first
+        # token before too, so clients see no change in timing.
+        request_start = time.time()
+        if parent_pipe.poll(timeout):
+            first_message = EndpointHandler.receive_worker_message(parent_pipe)
+            variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
+        else:
+            parent_pipe.request_abort()
+            trace.set_outcome(TIMED_OUT)
+            logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
+            parent_pipe.close()
+            return worker_timeout_response(model_name, timeout, is_openai_request)
+
 
         def generate():
             
             count = 0
-            start_time = time.time()
+            start_time = request_start
+            pending = [first_message]
             prompt_eval_time = None
             complete_text = ""
             final_sent = False
@@ -464,7 +489,9 @@ class ChatEndpointHandler(EndpointHandler):
             
 
             while not thread_finished or not final_sent:
-                if parent_pipe.poll(timeout):  # Timeout in seconds
+                if pending:
+                    token = pending.pop()
+                elif parent_pipe.poll(timeout):  # Timeout in seconds
                     token = EndpointHandler.receive_worker_message(parent_pipe)
 
                     # Updating expiration date for the model during token generation to prevent expiration
@@ -474,18 +501,13 @@ class ChatEndpointHandler(EndpointHandler):
                     # Abort the current inference
                     parent_pipe.request_abort()
                     trace.set_outcome(TIMED_OUT)
-                    
-                    # Raise Exception
                     logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
-                    
-                    # Send message to the user
-                    token=f"Aborted inference by Timeout ({timeout} seconds). Try again."
-
-                    # Set finished state of the thread inference
-                    thread_finished = True
-
-                    # Close the parent pipe on the timeout path too, not just when finished normally
                     parent_pipe.close()
+                    # The stream has started (status 200 is sent): end it with an error line and no final
+                    # chunk, so the client cannot take it for a finished answer (Ollama errors.mdx,
+                    # "Errors that occur while streaming")
+                    yield f"{json.dumps({'error': worker_timeout_message(model_name, timeout)})}\n"
+                    return
 
                 # Worker reported an error (e.g. prompt longer than the context): end the stream with it
                 worker_error = worker_error_message(token)
@@ -838,7 +860,10 @@ class GenerateEndpointHandler(EndpointHandler):
             # Ollama request handling 
             if stream:
                 ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
-                                           format_spec, enable_thinking, images, None, options, trace) # No cache for generation (it is not a chat conversation)
+                                           format_spec, enable_thinking, images, None, options, trace, is_openai_request) # No cache for generation (it is not a chat conversation)
+                if isinstance(ollama_chunk, tuple):
+                    # The worker timed out before the stream started: the error answer as it is
+                    return ollama_chunk
                 if is_openai_request:
 
                     # Use unified handler
@@ -864,8 +889,9 @@ class GenerateEndpointHandler(EndpointHandler):
             variables.system = original_system
     
     @classmethod
-    def handle_streaming(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None):
-        """Handle streaming generate response"""
+    def handle_streaming(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, is_openai_request=False):
+        """Handle streaming generate response. Returns the stream, or the worker timeout error
+        (a (response, status) tuple) if the worker sent nothing before the stream started."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         # Check if multimodal or text only
@@ -879,11 +905,27 @@ class GenerateEndpointHandler(EndpointHandler):
         # Get Timeout
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
+        # Wait for the worker's first message before the response starts (issue #47): a timeout
+        # now can still answer an HTTP error, which every client shows. Once the stream has started,
+        # a timeout can only end it with an error line. The response headers went out with the first
+        # token before too, so clients see no change in timing.
+        request_start = time.time()
+        if parent_pipe.poll(timeout):
+            first_message = EndpointHandler.receive_worker_message(parent_pipe)
+            variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
+        else:
+            parent_pipe.request_abort()
+            trace.set_outcome(TIMED_OUT)
+            logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
+            parent_pipe.close()
+            return worker_timeout_response(model_name, timeout, is_openai_request)
+
 
         def generate():
             
             count = 0
-            start_time = time.time()
+            start_time = request_start
+            pending = [first_message]
             prompt_eval_time = None
             complete_text = ""
             final_sent = False
@@ -895,7 +937,9 @@ class GenerateEndpointHandler(EndpointHandler):
             thread_finished = False
   
             while not thread_finished or not final_sent:
-                if parent_pipe.poll(timeout):  # Timeout in seconds
+                if pending:
+                    token = pending.pop()
+                elif parent_pipe.poll(timeout):  # Timeout in seconds
                     token = EndpointHandler.receive_worker_message(parent_pipe)
 
                     # Updating expiration date for the model during token generation to prevent expiration
@@ -905,18 +949,13 @@ class GenerateEndpointHandler(EndpointHandler):
                     # Abort the current inference
                     parent_pipe.request_abort()
                     trace.set_outcome(TIMED_OUT)
-                    
-                    # Raise Exception
                     logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
-                    
-                    # Send message to the user
-                    token=f"Aborted inference by Timeout ({timeout} seconds). Try again." 
-
-                    # Set finished state of the thread inference
-                    thread_finished = True
-
-                    # Close the parent pipe on the timeout path too, not just when finished normally
                     parent_pipe.close()
+                    # The stream has started (status 200 is sent): end it with an error line and no final
+                    # chunk, so the client cannot take it for a finished answer (Ollama errors.mdx,
+                    # "Errors that occur while streaming")
+                    yield f"{json.dumps({'error': worker_timeout_message(model_name, timeout)})}\n"
+                    return
                
                 # Worker reported an error (e.g. prompt longer than the context): end the stream with it
                 worker_error = worker_error_message(token)
