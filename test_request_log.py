@@ -250,12 +250,8 @@ def test_openai_requests_are_marked(sm, caplog):
 def test_embed_logs_one_start_and_one_end(sm, caplog, ending, outcome):
     manager = EmbeddingManager([], ending)
     sm.variables.worker_manager_rkllm = manager
-    if ending == "timeout":
-        # a timed out embedding has no tensor: the handler fails today (not a #29 change); the request still ends once
-        with pytest.raises(AttributeError):
-            sm.EmbedEndpointHandler.handle_request("qwen-test", "text")
-    else:
-        sm.EmbedEndpointHandler.handle_request("qwen-test", "text")
+    _, code = sm.EmbedEndpointHandler.handle_request("qwen-test", "text")
+    assert code == (504 if ending == "timeout" else 200)
 
     start, end = one_start_and_one_end(caplog)
     assert end["outcome"] == outcome, request_lines(caplog)

@@ -34,6 +34,7 @@ class FakeResponse:
     """Stands in for flask.Response: keeps the body (bytes, or a generator for streams)."""
     def __init__(self, response=None, status=None, mimetype=None, content_type=None, **kwargs):
         self.response = response
+        self.headers = {}
 
     def get_data(self):
         return self.response
