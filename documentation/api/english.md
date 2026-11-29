@@ -419,6 +419,7 @@ curl -X GET http://localhost:8080/
 - **400**: Bad Request due to incorrect parameters.  
 - **404**: Resource not found.  
 - **500**: Internal server error.
+- **504**: the model's worker did not answer within `max_seconds_waiting_worker_response` (Ollama `/api/*` and OpenAI `/v1/*` endpoints, non-stream). Sent with the header `x-should-retry: false`; details in `ollama-compatibility.md`, "Worker timeouts".
 
 ---
 
