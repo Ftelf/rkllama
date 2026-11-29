@@ -16,8 +16,8 @@ RKLLAMA now implements an Ollama-compatible API, providing an interface that mat
 | `/api/delete` | DELETE | Delete a model | ✅ |
 | `/api/generate` | POST | Generate a completion | ✅ |
 | `/api/chat` | POST | Generate a chat completion | ✅ **With Tool Calling** |
-| `/api/embeddings` | POST | Generate embeddings | ❌ Not implemented |
-| `/api/embed` | POST | Generate embeddings | ❌ Not implemented |
+| `/api/embeddings` | POST | Generate embeddings (legacy, `prompt`) | ✅ |
+| `/api/embed` | POST | Generate embeddings | ✅ (`truncate` is not applied) |
 
 ## Usage Examples
 
@@ -150,6 +150,15 @@ Enter selection (1-2):
 3. **NPU Acceleration**: RKLLAMA runs on NPU hardware rather than CPU/GPU
 4. **External Tokenizers**: RKLLAMA uses HuggingFace tokenizers fetched at runtime
 
+## Worker timeouts
+
+Each loaded model answers through its own worker process. When the worker sends nothing within `max_seconds_waiting_worker_response` (config section `[model]`), the request fails with **HTTP 504** and the header `x-should-retry: false`:
+
+- `/api/embed`, `/api/embeddings`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`. With a list `input`, a timeout on any entry fails the whole request (no partial list of vectors) and the entries after it are not sent.
+- `/v1/embeddings`: an OpenAI error object, `{"error": {"message": "...", "type": "server_error", "param": null, "code": "timeout"}}`.
+
+`x-should-retry: false` tells the OpenAI SDKs not to retry automatically: the timed-out run keeps the NPU busy until it ends (the runtime cannot abort a prompt prefill), so an immediate retry would wait behind it. A timed-out `/api/generate` and `/api/chat` (and their `/v1` routes) do not use this error yet (issues #46 and #47).
+
 ## Optional Debugging Mode
 
 For troubleshooting purposes, RKLLAMA includes an optional debug mode that can be enabled when starting the server:
@@ -179,7 +188,6 @@ Recent updates have significantly improved streaming reliability:
 
 - Only core endpoints (`/api/chat` and `/api/generate`) are fully implemented
 - Pull and Create endpoints have basic implementations
-- Embeddings API is not currently implemented
 - Some advanced Ollama formatting features are not yet supported
 - Not all Ollama clients have been tested for compatibility
 - OpenAI API compatibility is still in development
