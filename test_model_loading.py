@@ -479,9 +479,10 @@ def test_acquire_reports_a_failed_load_and_leaves_nothing_busy(env, monkeypatch)
 
 
 def test_acquired_model_cannot_be_unloaded_before_its_request_starts(env, monkeypatch):
-    """Load and busy mark happen in one hold of the lock: another model's load
-    that comes in right after the load (limit 1) must not unload the fresh model
-    before the request marks it busy (log 2026-11-13: HTTP 503)."""
+    """The request marks the model busy before it loads it (issue #56; before, in one
+    hold of the lock): another model's load that comes in right after the load
+    (limit 1) must not unload the fresh model before the request uses it
+    (log 2026-11-13: HTTP 503)."""
     _limit_models(env, monkeypatch, 1)
     created = []
     _use_fake_workers(env, monkeypatch, created)
@@ -507,3 +508,134 @@ def test_acquired_model_cannot_be_unloaded_before_its_request_starts(env, monkey
     assert env.manager.is_busy("a"), "the acquired model is not busy"
     assert set(env.manager.workers) == {"a"}, "the fresh model was unloaded before its request started"
     assert isinstance(competitor_outcome.get("error"), env.worker_mod.ModelSlotsBusy), competitor_outcome
+
+
+# --- issue #56: requests to a loaded model never wait for another model's load or unload ---
+
+def _call_in_thread(call):
+    """Run call() on a daemon thread; return (thread, outcome dict)."""
+    outcome = {}
+
+    def run():
+        try:
+            outcome["result"] = call()
+        except BaseException as e:  # noqa: BLE001 - the test inspects it
+            outcome["error"] = e
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, outcome
+
+
+def _assert_returns_at_once(call, what):
+    """call() must return while another model's load or unload is still blocked."""
+    thread, outcome = _call_in_thread(call)
+    thread.join(2)
+    assert not thread.is_alive(), f"{what} waited for another model's load or unload"
+    assert "error" not in outcome, outcome
+    return outcome.get("result")
+
+
+def _requests_on_loaded_model_do_not_wait(env, name):
+    """Start, run and end requests on the loaded model `name`, each step on its own thread."""
+    assert _assert_returns_at_once(lambda: env.manager.load_and_begin_request(name), "load_and_begin_request") is None
+    assert env.manager.is_busy(name)
+    _assert_returns_at_once(lambda: env.manager.end_request(name), "end_request")
+    conn = _assert_returns_at_once(lambda: env.manager.inference(name, [1], None, {}), "inference (begin_request)")
+    _assert_returns_at_once(conn.close, "closing the request pipe (end_request)")
+    assert not env.manager.is_busy(name)
+
+
+def test_requests_to_a_loaded_model_do_not_wait_for_a_load_of_another_model(env, monkeypatch):
+    _limit_models(env, monkeypatch, 2)
+    loading = threading.Event()
+    release = threading.Event()
+    created = []
+    _use_fake_workers(env, monkeypatch, created)
+    real_create = env.worker_mod.Worker.create_worker_process
+
+    def slow_create(self, *args, **kwargs):
+        loading.set()
+        assert release.wait(10), "the test never released the load"
+        return real_create(self, *args, **kwargs)
+
+    monkeypatch.setattr(env.worker_mod.Worker, "create_worker_process", slow_create)
+    env.manager.set_model_loader(_recording_loader(env, []))
+    _loaded(env, "a", 1, 5)
+
+    load_b, load_b_outcome = _start_load(env, "b")
+    assert loading.wait(5), "the load of b never started"
+    try:
+        _requests_on_loaded_model_do_not_wait(env, "a")
+    finally:
+        release.set()
+    load_b.join(5)
+    assert load_b_outcome == {"result": True}, load_b_outcome
+    assert set(env.manager.workers) == {"a", "b"}
+
+
+def test_requests_to_a_loaded_model_do_not_wait_for_an_unload_of_another_model(env, monkeypatch):
+    stopping = threading.Event()
+    release = threading.Event()
+    b_process = object()
+    alive = {b_process}
+
+    def join_process(process, timeout=None):
+        if process is b_process:
+            stopping.set()
+            assert release.wait(10), "the test never released the unload"
+            alive.discard(process)
+
+    monkeypatch.setattr(env.manager, "is_process_alive", lambda process: process in alive)
+    monkeypatch.setattr(env.manager, "join_process", join_process)
+    monkeypatch.setattr(env.manager, "kill_process", lambda process: alive.discard(process))
+    _loaded(env, "a", 1, 5)
+    _loaded(env, "b", 2, 5)
+    env.manager.workers["b"].process = b_process
+
+    stop_b, stop_b_outcome = _call_in_thread(lambda: env.manager.stop_worker("b", reason="api"))
+    assert stopping.wait(5), "the unload of b never started"
+    try:
+        _requests_on_loaded_model_do_not_wait(env, "a")
+    finally:
+        release.set()
+    stop_b.join(5)
+    assert not stop_b.is_alive() and "error" not in stop_b_outcome, stop_b_outcome
+    assert set(env.manager.workers) == {"a"}
+
+
+def test_a_request_to_a_model_being_unloaded_waits_and_loads_it_again(env, monkeypatch):
+    """Once its unload has started, the model is gone for new requests: they load it again
+    after the unload ends, never send a task to the worker that is shutting down."""
+    stopping = threading.Event()
+    release = threading.Event()
+    b_process = object()
+    alive = {b_process}
+
+    def join_process(process, timeout=None):
+        if process is b_process:
+            stopping.set()
+            assert release.wait(10), "the test never released the unload"
+            alive.discard(process)
+
+    monkeypatch.setattr(env.manager, "is_process_alive", lambda process: process in alive)
+    monkeypatch.setattr(env.manager, "join_process", join_process)
+    monkeypatch.setattr(env.manager, "kill_process", lambda process: alive.discard(process))
+    created = []
+    _use_fake_workers(env, monkeypatch, created)
+    env.manager.set_model_loader(_recording_loader(env, []))
+    _loaded(env, "b", 2, 5)
+    old_b = env.manager.workers["b"]
+    old_b.process = b_process
+
+    stop_b, _ = _call_in_thread(lambda: env.manager.stop_worker("b", reason="api"))
+    assert stopping.wait(5)
+    request, outcome = _call_in_thread(lambda: env.manager.load_and_begin_request("b"))
+    request.join(0.3)
+    assert request.is_alive(), f"the request did not wait for the unload of its model: {outcome}"
+    release.set()
+    stop_b.join(5)
+    request.join(5)
+    assert outcome == {"result": None}, outcome
+    assert env.manager.workers["b"] is not old_b and len(created) == 1, "the model was not loaded again"
+    assert env.manager.is_busy("b")

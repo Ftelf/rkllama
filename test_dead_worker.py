@@ -590,16 +590,17 @@ def _held_by_another_thread(cond):
     return outcome["held"]
 
 
-def test_reaper_drops_a_dead_worker_only_while_holding_the_workers_lock(env, monkeypatch):
+def test_reaper_drops_a_dead_worker_only_while_holding_the_load_lock(env, monkeypatch):
     """Without the lock, a load could register a replacement between the
-    reaper's check and its cleanup."""
+    reaper's check and its cleanup. Loads register under the load lock; the
+    workers lock is held only for bookkeeping (issue #56)."""
     dead = _dead_fake_worker("m")
     env.manager.workers["m"] = dead
     real_drop = env.manager._drop_dead_worker_locked
 
     def drop_checking_the_lock(model_name, worker):
-        assert _held_by_another_thread(env.manager._workers_cond), \
-            "reap_dead_workers dropped a worker without holding the workers lock"
+        assert _held_by_another_thread(env.manager._load_lock), \
+            "reap_dead_workers dropped a worker without holding the load lock"
         real_drop(model_name, worker)
 
     monkeypatch.setattr(env.manager, "_drop_dead_worker_locked", drop_checking_the_lock)
