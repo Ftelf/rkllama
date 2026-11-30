@@ -180,6 +180,14 @@ Each loaded model answers through its own worker process. When the worker sends 
 - `/api/generate`, `/api/chat`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}` as the last line.
 - `/v1/chat/completions`, `/v1/completions`: `data: {"error": {"message": "...", "type": "server_error", "param": null, "code": null}}` as the last event, with no `[DONE]` (the OpenAI SDKs raise it as an `APIError`). Any other error line of an Ollama stream, such as a runtime failure, reaches a `/v1` stream the same way.
 
+## A client that disconnects before the first token
+
+A streamed `/api/generate`, `/api/chat`, `/v1/chat/completions` or `/v1/completions` request waits for the model's first token before the response starts. During that wait rkllama checks every 0.25 s whether the client has closed its connection (a "stop" click on a long prompt). If it has, the request is aborted and the server log says so.
+
+- A request that was still queued behind another one on the same model is skipped: it never runs.
+- A request whose prompt the model is already processing (the prefill) still runs to the end of the prefill on the NPU: the RKLLM runtime cannot stop a running prefill. A request queued behind it on the same model waits for that, then for its own answer. On a long prompt this can take minutes.
+- The check needs the built-in server (werkzeug), which exposes the client socket. A client that shuts down only its sending side while it waits is taken as gone.
+
 ## Optional Debugging Mode
 
 For troubleshooting purposes, RKLLAMA includes an optional debug mode that can be enabled when starting the server:
