@@ -166,6 +166,23 @@ Enter selection (1-2):
 - `/v1/embeddings` has no `truncate` field in the OpenAI API; rkllama applies Ollama's default there too, as for any request without the field.
 - An input the runtime still rejects, or any other run without a vector: **HTTP 500** with the reason (`{"error": ...}`, or an OpenAI error object with `"type": "server_error"`). Never a vector of another input, and never a partial list.
 
+## Errors on /v1
+
+An error that ends a chat, completion or embedding request to an rkllm model before its answer starts, or the failed load of a `.gguf` model, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message:
+
+| Error | Status | `type` | `param` | `code` |
+|---|---|---|---|---|
+| No model slot freed up in time (also `.gguf`) | 503 | `server_error` | `null` | `null` |
+| The model failed to load (also `.gguf`) | 500 | `server_error` | `null` | `null` |
+| Prompt longer than the context (`/v1/chat/completions`) | 400 | `invalid_request_error` | `"messages"` | `null` |
+| Prompt longer than the context (`/v1/completions`) | 400 | `invalid_request_error` | `"prompt"` | `null` |
+| The worker reported an error (non-stream answer) | 500 | `server_error` | `null` | `null` |
+| Worker timeout (see "Worker timeouts") | 504 | `server_error` | `null` | `"timeout"` |
+| Embedding input too long with `"truncate": false` | 400 | `invalid_request_error` | `"input"` | `null` |
+| Embedding failed, or the worker closed its connection | 500 | `server_error` | `null` | `null` |
+
+An error after a stream has started stays an error line of the stream (see "Worker timeouts").
+
 ## Worker timeouts
 
 Each loaded model answers through its own worker process. When the worker sends nothing within `max_seconds_waiting_worker_response` (config section `[model]`), the request fails with **HTTP 504** and the header `x-should-retry: false`:
