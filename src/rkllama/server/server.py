@@ -1576,11 +1576,19 @@ def forward_request_to_llama_cpp_worker(is_openai_request,request):
         return error_response
     released_by_stream = False
 
-    # Make the request for llama.cpp
-    proxy_route_url = f"http://localhost:{variables.worker_manager_rkllm.workers[model_name].worker_model_info.llama_cpp_port}{final_request_path}"
-    logger.debug(f"Routing request to llama.cpp whith this URL: {proxy_route_url} with this data:\n{data}")
-
+    # Everything after the busy mark sits inside the try, so the finally releases it
+    # on every path (issue #57)
     try:
+        # The model can be unloaded right after the busy mark (idle expiry, API
+        # unload, memory eviction, dead-worker reap do not check the busy count)
+        worker = variables.worker_manager_rkllm.workers.get(model_name)
+        if worker is None:
+            return jsonify({"error": f"Model '{model_name}' is not loaded (it may have been unloaded meanwhile). Try again."}), 500
+
+        # Make the request for llama.cpp
+        proxy_route_url = f"http://localhost:{worker.worker_model_info.llama_cpp_port}{final_request_path}"
+        logger.debug(f"Routing request to llama.cpp whith this URL: {proxy_route_url} with this data:\n{data}")
+
         # Updating last call info for the model to prevent expiration
         variables.worker_manager_rkllm.update_last_call_for_model(model_name)
 
