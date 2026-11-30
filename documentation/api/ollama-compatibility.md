@@ -150,6 +150,11 @@ Enter selection (1-2):
 3. **NPU Acceleration**: RKLLAMA runs on NPU hardware rather than CPU/GPU
 4. **External Tokenizers**: RKLLAMA uses HuggingFace tokenizers fetched at runtime
 
+## Context length reported by the model endpoints
+
+- `/api/show`, `.rkllm` model: `model_info["<family>.context_length"]` is the context the model loads with (Modelfile `NUM_CTX`, else `default_num_ctx`), not the length the model was trained with as in Ollama.
+- `/api/show`, `.gguf` model: `model_info` has no `<family>.context_length`. llama-server sets the context (`config.ini`, else its own default) and rkllama does not know it, so it reports none rather than a wrong number. Ollama reports the trained length from the GGUF file here; a client that needs the key falls back to its own default.
+
 ## Embedding input longer than the context
 
 `/api/embed`, `/api/embeddings` and `/v1/embeddings` follow Ollama's `truncate` rule (default `true`): an input longer than the model's context is cut at its end to fit, and `"truncate": false` answers an error instead.
