@@ -127,6 +127,20 @@ def _server_utils(monkeypatch, tokens):
     return mod
 
 
+def answer_of(server_utils, call, openai=False):
+    """What the client gets for ``call()``, a handler call on the REAL server_utils.py: its
+    return value, or for an ApiError it raises (issue #69) the (response, status) the server's
+    error handler (server.py handle_api_error) builds from it: the error body of the protocol
+    (errors.error_body), the error's headers and its status."""
+    try:
+        return call()
+    except server_utils.ApiError as error:
+        errors = sys.modules[server_utils.ApiError.__module__]
+        response = server_utils.jsonify(errors.error_body(errors.OPENAI if openai else errors.OLLAMA, error))
+        response.headers.update(error.headers or {})
+        return response, error.status
+
+
 def _chat(monkeypatch, tokens, tools, stream=False, openai=False, enable_thinking=False):
     """Run one /api/chat (or /v1/chat/completions) request through ChatEndpointHandler.
     Non-stream: the response body as a dict. Stream: the list of chunks (dicts for

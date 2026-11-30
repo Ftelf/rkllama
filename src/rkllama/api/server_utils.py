@@ -15,6 +15,7 @@ from flask import jsonify, Response, stream_with_context
 from .format_utils import create_format_instruction, validate_format_response, get_tool_calls, extract_tool_calls, handle_ollama_response, handle_ollama_embedding_response, get_base64_image_from_pil, get_url_image_from_pil
 from .model_utils import get_property_modelfile, context_length_from_options, prompt_too_long_message
 from .worker import ModelSlotsBusy
+from .errors import ApiError
 from .request_log import (RequestTrace, NULL_TRACE, traced_stream, outcome_of_final_stats,
                           TIMED_OUT, WORKER_DEAD, ERROR, FINISHED, CLIENT_GONE)
 import rkllama.config
@@ -47,22 +48,16 @@ def worker_timeout_message(model_name, timeout):
             f"try again later, or raise the limit.")
 
 
-def worker_timeout_response(model_name, timeout, is_openai_request=False):
-    """The error answer for a worker that did not answer in time: Ollama's
-    ``{"error": message}`` or, for /v1, OpenAI's ErrorResponse, with status
-    WORKER_TIMEOUT_STATUS.
+def worker_timeout_response(model_name, timeout):
+    """The error for a worker that did not answer in time, for the caller to raise: status
+    WORKER_TIMEOUT_STATUS, OpenAI type ``server_error`` and code ``timeout`` (issue #69:
+    the server's error handler picks the body shape).
 
     ``x-should-retry: false`` stops the automatic retries of the OpenAI SDKs (they retry
     every 5xx): the timed-out run goes on on the NPU, because rkllm_abort cannot cut a
     prefill short, so a retry would only wait behind it and likely time out again."""
-    message = worker_timeout_message(model_name, timeout)
-    if is_openai_request:
-        body = {"error": {"message": message, "type": "server_error", "param": None, "code": "timeout"}}
-    else:
-        body = {"error": message}
-    response = jsonify(body)
-    response.headers["x-should-retry"] = "false"
-    return response, WORKER_TIMEOUT_STATUS
+    return ApiError(WORKER_TIMEOUT_STATUS, worker_timeout_message(model_name, timeout),
+                    code="timeout", headers={"x-should-retry": "false"})
 
 
 # Tokens of an embedding's input that are kept free for the prompt template the RKLLM runtime adds
@@ -102,13 +97,14 @@ def _peer_closed(sock):
         return False
 
 
-def wait_for_first_message(parent_pipe, model_name, trace, is_openai_request):
+def wait_for_first_message(parent_pipe, model_name, trace):
     """Wait for the worker's first message of a stream, before the response starts (issue #47).
-    Returns (first_message, None), or (None, response) when the request ends here: the worker
-    timeout error, or the client left during the wait (issue #31). The client socket is
-    checked every FIRST_MESSAGE_POLL_SLICE seconds; on a drop the request is aborted on its
-    own pipe, so the worker skips it if it is still queued. A running prefill still finishes
-    on the NPU (rkllm_abort cannot cut it). Without a client socket: one poll, as before."""
+    Returns (first_message, None), or (None, response) when the client left during the wait
+    (issue #31); raises the worker timeout error (ApiError) when the worker did not answer in
+    time. The client socket is checked every FIRST_MESSAGE_POLL_SLICE seconds; on a drop
+    the request is aborted on its own pipe, so the worker skips it if it is still queued.
+    A running prefill still finishes on the NPU (rkllm_abort cannot cut it). Without a
+    client socket: one poll, as before."""
     timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
     client = _client_socket()
     started = time.monotonic()
@@ -142,7 +138,7 @@ def wait_for_first_message(parent_pipe, model_name, trace, is_openai_request):
     trace.tokens = 0  # no answer token came, never the timeout itself (issue #44)
     logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
     parent_pipe.close()
-    return None, worker_timeout_response(model_name, timeout, is_openai_request)
+    raise worker_timeout_response(model_name, timeout)
 
 
 def embed_too_long_message(n_tokens, fit, context_length):
@@ -174,26 +170,17 @@ def fit_embed_input(text, tokenizer, context_length, truncate):
     return tokenizer.decode(ids[:fit]), None
 
 
-def embed_error_response(message, status, is_openai_request, error_type, param=None):
-    """An embedding error: Ollama's ``{"error": message}`` or, for /v1, OpenAI's ErrorResponse
-    (docs/specs openai openapi.yaml, ``Error``: message, type, param, code)."""
-    if is_openai_request:
-        body = {"error": {"message": message, "type": error_type, "param": param, "code": None}}
-    else:
-        body = {"error": message}
-    return jsonify(body), status
-
-
 def load_and_begin_request_or_error(model_name, options=None, request_id=None):
-    """WorkerManager.load_and_begin_request as an HTTP outcome: None when the model is
-    loaded and marked busy (the caller must end_request), else the error response:
-    503 if no model slot freed up in time, 500 if the load failed."""
+    """WorkerManager.load_and_begin_request as an HTTP outcome: returns None when the model
+    is loaded and marked busy (the caller must end_request), else raises ApiError:
+    503 if no model slot freed up in time, 500 if the load failed. Nothing is marked
+    busy when it raises."""
     try:
         error = variables.worker_manager_rkllm.load_and_begin_request(model_name, options, request_id=request_id)
     except ModelSlotsBusy as e:
-        return jsonify({"error": str(e)}), 503
+        raise ApiError(503, str(e)) from e
     if error:
-        return jsonify({"error": f"Failed to load model '{model_name}': {error}"}), 500
+        raise ApiError(500, f"Failed to load model '{model_name}': {error}")
     return None
 
 
@@ -202,23 +189,26 @@ def _with_loaded_model(endpoint):
     prompt preparation (tokenization) included, so a concurrent load of another
     model cannot unload it to free an NPU domain before its task reaches the
     worker. A model that is not loaded, or was unloaded for another one, is loaded
-    here (WorkerManager.load_and_begin_request); failures become HTTP 503 / 500.
+    here (WorkerManager.load_and_begin_request); a failure raises ApiError (503 / 500)
+    and the model is not released, because it was never marked busy.
     The worker pipe holds its own busy mark until it is closed, which covers
     streamed responses that outlive this call.
 
     Also owns the request's trace (request_log.RequestTrace, ``endpoint`` is its
-    label): the start line first, the end line when the handler is done. A streamed
-    answer outlives this call, so its generator ends the trace instead."""
+    label): the start line first, the end line when the handler is done or raised
+    (an ApiError of the handler included: the server's error handler answers it). A
+    streamed answer outlives this call, so its generator ends the trace instead."""
     def decorator(handle_request):
         @functools.wraps(handle_request)
         def wrapper(cls, model_name, *args, **kwargs):
             manager = variables.worker_manager_rkllm
             trace = RequestTrace(endpoint, model_name, "openai" if kwargs.get("is_openai_request") else "ollama")
             trace.start()
-            error_response = load_and_begin_request_or_error(model_name, kwargs.get("options"), request_id=trace.id)
-            if error_response:
+            try:
+                load_and_begin_request_or_error(model_name, kwargs.get("options"), request_id=trace.id)
+            except ApiError:
                 trace.end(ERROR)
-                return error_response
+                raise
             try:
                 result = handle_request(cls, model_name, *args, _trace=trace, **kwargs)
             except BaseException:
@@ -516,7 +506,7 @@ class ChatEndpointHandler(EndpointHandler):
                                                          variables.worker_manager_rkllm.loaded_context_length(model_name))
                 if context_error:
                     logger.error(f"Rejected request for model {model_name}: {context_error}")
-                    return jsonify({"error": context_error}), 400
+                    raise ApiError(400, context_error, type="invalid_request_error", param="messages")
             
             else:
                 if DEBUG_MODE:
@@ -528,9 +518,9 @@ class ChatEndpointHandler(EndpointHandler):
             # Ollama request handling 
             if stream:
                 ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
-                                          format_spec, tools, enable_thinking, images, prompt_cache_file, options, trace, is_openai_request)
+                                          format_spec, tools, enable_thinking, images, prompt_cache_file, options, trace)
                 if isinstance(ollama_chunk, tuple):
-                    # The worker timed out before the stream started: the error answer as it is
+                    # The client left before the stream started: the answer as it is
                     return ollama_chunk
                 if is_openai_request:
 
@@ -544,7 +534,7 @@ class ChatEndpointHandler(EndpointHandler):
                 return ollama_chunk
             else:
                 ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
-                                         format_spec, tools, enable_thinking,images, prompt_cache_file, options, trace, is_openai_request)
+                                         format_spec, tools, enable_thinking,images, prompt_cache_file, options, trace)
                 
                 if is_openai_request and code == 200:
                     # Convert Ollama response to OpenAI format
@@ -557,9 +547,10 @@ class ChatEndpointHandler(EndpointHandler):
             variables.system = original_system
             
     @classmethod
-    def handle_streaming(cls, model_name, final_prompt, format_spec, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, is_openai_request=False):
-        """Handle streaming chat response. Returns the stream, or the worker timeout error
-        (a (response, status) tuple) if the worker sent nothing before the stream started."""
+    def handle_streaming(cls, model_name, final_prompt, format_spec, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None):
+        """Handle streaming chat response. Returns the stream, or a (response, status) tuple
+        if the client left before the stream started; raises the worker timeout error
+        (ApiError) if the worker sent nothing before the stream started."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         # Check if multimodal or text only
@@ -578,7 +569,7 @@ class ChatEndpointHandler(EndpointHandler):
         # token before too, so clients see no change in timing. A client that leaves during the
         # wait is noticed here (issue #31).
         request_start = time.time()
-        first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace, is_openai_request)
+        first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace)
         if early_response is not None:
             return early_response
 
@@ -768,8 +759,8 @@ class ChatEndpointHandler(EndpointHandler):
         return text[end + len("</think>"):] if end >= 0 else ""
 
     @classmethod
-    def handle_complete(cls, model_name, final_prompt, format_spec, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, is_openai_request=False):
-        """Handle complete non-streaming chat response. A worker timeout answers the worker
+    def handle_complete(cls, model_name, final_prompt, format_spec, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None):
+        """Handle complete non-streaming chat response. A worker timeout raises the worker
         timeout error (issue #46), never the timeout text as the model's answer."""
         trace = _trace if _trace is not None else NULL_TRACE
         
@@ -805,7 +796,7 @@ class ChatEndpointHandler(EndpointHandler):
                 trace.tokens = count  # answer tokens read before the timeout, never the timeout itself (issue #44)
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                 parent_pipe.close()
-                return worker_timeout_response(model_name, timeout, is_openai_request)
+                raise worker_timeout_response(model_name, timeout)
  
             # Worker reported an error (e.g. prompt longer than the context)
             worker_error = worker_error_message(token)
@@ -813,7 +804,7 @@ class ChatEndpointHandler(EndpointHandler):
                 trace.set_outcome(WORKER_DEAD if getattr(parent_pipe, "worker_gone", False) else ERROR)
                 logger.error(f"Inference failed for model {model_name}: {worker_error}")
                 parent_pipe.close()
-                return jsonify({"error": worker_error}), 500
+                raise ApiError(500, worker_error)
 
             # Checking if finished inference
             if isinstance(token, tuple):    
@@ -971,7 +962,7 @@ class GenerateEndpointHandler(EndpointHandler):
                                                          variables.worker_manager_rkllm.loaded_context_length(model_name))
                 if context_error:
                     logger.error(f"Rejected request for model {model_name}: {context_error}")
-                    return jsonify({"error": context_error}), 400
+                    raise ApiError(400, context_error, type="invalid_request_error", param="prompt")
             else:
                 if DEBUG_MODE:
                     logger.debug(f"Multimodal request detected. Skipping tokenization.")
@@ -982,9 +973,9 @@ class GenerateEndpointHandler(EndpointHandler):
             # Ollama request handling 
             if stream:
                 ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
-                                           format_spec, enable_thinking, images, None, options, trace, is_openai_request) # No cache for generation (it is not a chat conversation)
+                                           format_spec, enable_thinking, images, None, options, trace) # No cache for generation (it is not a chat conversation)
                 if isinstance(ollama_chunk, tuple):
-                    # The worker timed out before the stream started: the error answer as it is
+                    # The client left before the stream started: the answer as it is
                     return ollama_chunk
                 if is_openai_request:
 
@@ -998,7 +989,7 @@ class GenerateEndpointHandler(EndpointHandler):
                 return ollama_chunk
             else:
                 ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
-                                          format_spec, enable_thinking, images, None, options, trace, is_openai_request) # No cache for generation (it is not a chat conversation)
+                                          format_spec, enable_thinking, images, None, options, trace) # No cache for generation (it is not a chat conversation)
                 
                 if is_openai_request and code == 200:
                     # Convert Ollama response to OpenAI format
@@ -1011,9 +1002,10 @@ class GenerateEndpointHandler(EndpointHandler):
             variables.system = original_system
     
     @classmethod
-    def handle_streaming(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, is_openai_request=False):
-        """Handle streaming generate response. Returns the stream, or the worker timeout error
-        (a (response, status) tuple) if the worker sent nothing before the stream started."""
+    def handle_streaming(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None):
+        """Handle streaming generate response. Returns the stream, or a (response, status) tuple
+        if the client left before the stream started; raises the worker timeout error
+        (ApiError) if the worker sent nothing before the stream started."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         # Check if multimodal or text only
@@ -1032,7 +1024,7 @@ class GenerateEndpointHandler(EndpointHandler):
         # token before too, so clients see no change in timing. A client that leaves during the
         # wait is noticed here (issue #31).
         request_start = time.time()
-        first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace, is_openai_request)
+        first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace)
         if early_response is not None:
             return early_response
 
@@ -1143,8 +1135,8 @@ class GenerateEndpointHandler(EndpointHandler):
         return Response(traced_stream(trace, generate()), content_type='application/x-ndjson')
     
     @classmethod
-    def handle_complete(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, is_openai_request=False):
-        """Handle complete generate response. A worker timeout answers the worker timeout
+    def handle_complete(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None):
+        """Handle complete generate response. A worker timeout raises the worker timeout
         error (issue #46), never the timeout text as the model's answer."""
         trace = _trace if _trace is not None else NULL_TRACE
 
@@ -1180,7 +1172,7 @@ class GenerateEndpointHandler(EndpointHandler):
                 trace.tokens = count  # answer tokens read before the timeout, never the timeout itself (issue #44)
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                 parent_pipe.close()
-                return worker_timeout_response(model_name, timeout, is_openai_request)
+                raise worker_timeout_response(model_name, timeout)
 
             # Worker reported an error (e.g. prompt longer than the context)
             worker_error = worker_error_message(token)
@@ -1188,7 +1180,7 @@ class GenerateEndpointHandler(EndpointHandler):
                 trace.set_outcome(WORKER_DEAD if getattr(parent_pipe, "worker_gone", False) else ERROR)
                 logger.error(f"Inference failed for model {model_name}: {worker_error}")
                 parent_pipe.close()
-                return jsonify({"error": worker_error}), 500
+                raise ApiError(500, worker_error)
 
             # Checking if finished inference
             if isinstance(token, tuple):  
@@ -1329,7 +1321,7 @@ class EmbedEndpointHandler(EndpointHandler):
         variables.global_status = -1
 
         # Ollama request handling
-        ollama_response, code =  cls.handle_complete(model_name, input_text, options, trace, is_openai_request, truncate)
+        ollama_response, code =  cls.handle_complete(model_name, input_text, options, trace, truncate)
 
         if is_openai_request and code == 200:
             # Convert Ollama response to OpenAI format
@@ -1340,11 +1332,12 @@ class EmbedEndpointHandler(EndpointHandler):
     
     
     @classmethod
-    def handle_complete(cls, model_name, input_text, options, _trace=None, is_openai_request=False, truncate=True):
+    def handle_complete(cls, model_name, input_text, options, _trace=None, truncate=True):
         """Handle complete embedding response. A timeout on any input fails the whole
         request with the worker timeout error (issue #43): no empty or partial list of
         vectors, and the inputs after it are not sent. The same holds for an input that is
-        too long with truncate off, and for a worker error (issue #48)."""
+        too long with truncate off, and for a worker error (issue #48). Each failure is
+        raised as ApiError."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         start_time = time.time()
@@ -1375,7 +1368,7 @@ class EmbedEndpointHandler(EndpointHandler):
             if too_long:
                 trace.set_outcome(ERROR)
                 logger.error(f"Rejected embedding request for model {model_name}: {too_long}")
-                return embed_error_response(too_long, 400, is_openai_request, "invalid_request_error", "input")
+                raise ApiError(400, too_long, type="invalid_request_error", param="input")
             fitted_inputs.append(text)
         all_inputs = fitted_inputs
 
@@ -1395,9 +1388,9 @@ class EmbedEndpointHandler(EndpointHandler):
             if parent_pipe.poll(timeout):  # Timeout in seconds
                 try:
                     last_embeddings = parent_pipe.recv()
-                except (EOFError, OSError):
+                except (EOFError, OSError) as e:
                     trace.set_outcome(WORKER_DEAD)
-                    raise
+                    raise ApiError(500, str(e)) from e
             else:
                 # Abort the current inference
                 parent_pipe.request_abort()
@@ -1405,7 +1398,7 @@ class EmbedEndpointHandler(EndpointHandler):
                 trace.tokens = total_tokens  # input tokens of the entries embedded before the timeout, never the timeout itself (issue #44)
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                 parent_pipe.close()
-                return worker_timeout_response(model_name, timeout, is_openai_request)
+                raise worker_timeout_response(model_name, timeout)
 
             # Close the parent pipe
             parent_pipe.close()
@@ -1415,7 +1408,7 @@ class EmbedEndpointHandler(EndpointHandler):
             if worker_error is not None:
                 trace.set_outcome(ERROR)
                 logger.error(f"Embedding failed for model {model_name}: {worker_error}")
-                return embed_error_response(worker_error, 500, is_openai_request, "server_error")
+                raise ApiError(500, worker_error)
 
             # Add the embedding to the list of result
             all_embeddings.append(last_embeddings["embedding"].tolist())

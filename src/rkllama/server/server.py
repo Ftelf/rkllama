@@ -21,6 +21,7 @@ from rkllama.api.model_utils import (
     get_property_modelfile, get_model_full_options, modelfile_context_length, find_rkllm_model_name, is_rkllm_model, is_gguf_model, get_gguf_model_path
 )
 from rkllama.api.worker import WorkerManager
+from rkllama.api.errors import ApiError, protocol_of, error_body
 
 # Import the config module
 import rkllama.config
@@ -179,6 +180,18 @@ def unload_model(model_name):
 app = Flask(__name__)
 # Enable CORS for all routes
 CORS(app)
+
+
+def handle_api_error(e):
+    """The answer to an ApiError a handler raised (issue #69): its status, its headers, and
+    the error body in the shape of the request's protocol (Ollama for /api/*, OpenAI for /v1/*)."""
+    response = jsonify(error_body(protocol_of(request.path), e))
+    for name, value in (e.headers or {}).items():
+        response.headers[name] = value
+    return response, e.status
+
+
+app.register_error_handler(ApiError, handle_api_error)
 
 # Original RKLLAMA Routes:
 # GET    /models
@@ -1106,6 +1119,8 @@ def generate_ollama():
             is_openai_request=is_openai_request,
             images=images
         )
+    except ApiError:
+        raise   # answered by handle_api_error
     except Exception as e:
         if DEBUG_MODE:
             logger.exception(f"Error in generate_ollama: {str(e)}")
@@ -1210,6 +1225,8 @@ def chat_ollama():
               is_openai_request=is_openai_request,
               images=images)
 
+    except ApiError:
+        raise   # answered by handle_api_error
     except Exception as e:
         logger.exception("Error in chat_ollama")
         return jsonify({"error": str(e)}), 500
@@ -1290,6 +1307,8 @@ def embeddings_ollama():
             options=options,
             is_openai_request=is_openai_request
         )
+    except ApiError:
+        raise   # answered by handle_api_error
     except Exception as e:
         if DEBUG_MODE:
             logger.exception(f"Error in embeddings_ollama: {str(e)}")
@@ -1579,11 +1598,11 @@ def forward_request_to_llama_cpp_worker(is_openai_request,request):
     data['model'] =  gguf_full_path.name
 
     # Load the model if needed and keep it busy until the proxied response is done, in one
-    # step, so a load of another model cannot unload it before or during the answer
+    # step, so a load of another model cannot unload it before or during the answer. A failed
+    # load raises ApiError (answered by handle_api_error) and marks nothing busy, so it stays
+    # outside the try below
     from rkllama.api.server_utils import load_and_begin_request_or_error
-    error_response = load_and_begin_request_or_error(model_name)
-    if error_response:
-        return error_response
+    load_and_begin_request_or_error(model_name)
     released_by_stream = False
 
     # Everything after the busy mark sits inside the try, so the finally releases it

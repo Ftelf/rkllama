@@ -15,7 +15,7 @@ import sys
 
 import pytest
 
-from test_tool_calls import _server_utils
+from test_tool_calls import _server_utils, answer_of
 
 FINISHED = "<RKLLM_TASK_FINISHED>"
 ERROR_SENTINEL = "<RKLLM_TASK_ERROR>"
@@ -135,13 +135,15 @@ def one_start_and_one_end(caplog):
 
 def chat(sm, manager, stream, tokens=("a", "b"), options=None, **kwargs):
     sm.variables.worker_manager_rkllm = manager
-    return sm.ChatEndpointHandler.handle_request(
-        "qwen-test", [{"role": "user", "content": "q"}], stream=stream, options=options, **kwargs)
+    return answer_of(sm, lambda: sm.ChatEndpointHandler.handle_request(
+        "qwen-test", [{"role": "user", "content": "q"}], stream=stream, options=options, **kwargs),
+        kwargs.get("is_openai_request", False))
 
 
 def generate(sm, manager, stream, options=None, **kwargs):
     sm.variables.worker_manager_rkllm = manager
-    return sm.GenerateEndpointHandler.handle_request("qwen-test", "q", stream=stream, options=options, **kwargs)
+    return answer_of(sm, lambda: sm.GenerateEndpointHandler.handle_request(
+        "qwen-test", "q", stream=stream, options=options, **kwargs), kwargs.get("is_openai_request", False))
 
 
 def drain(result, stream):
@@ -254,7 +256,7 @@ def test_openai_requests_are_marked(sm, caplog):
 def test_embed_logs_one_start_and_one_end(sm, caplog, ending, outcome):
     manager = EmbeddingManager([], ending)
     sm.variables.worker_manager_rkllm = manager
-    _, code = sm.EmbedEndpointHandler.handle_request("qwen-test", "text")
+    _, code = answer_of(sm, lambda: sm.EmbedEndpointHandler.handle_request("qwen-test", "text"))
     assert code == (504 if ending == "timeout" else 200)
 
     start, end = one_start_and_one_end(caplog)
@@ -282,7 +284,7 @@ def test_a_timed_out_embed_logs_the_input_tokens_of_the_entries_embedded_before_
     of the entries embedded before it, 0 when the first one timed out."""
     manager = EmbedThenTimeoutManager(embedded)
     sm.variables.worker_manager_rkllm = manager
-    _, code = sm.EmbedEndpointHandler.handle_request("qwen-test", ["one", "two", "three"])
+    _, code = answer_of(sm, lambda: sm.EmbedEndpointHandler.handle_request("qwen-test", ["one", "two", "three"]))
     assert code == 504
 
     _, end = one_start_and_one_end(caplog)
@@ -293,8 +295,11 @@ def test_a_timed_out_embed_logs_the_input_tokens_of_the_entries_embedded_before_
 def test_embed_with_a_dead_worker_ends_as_worker_dead(sm, caplog):
     manager = EmbeddingManager([], "dead")
     sm.variables.worker_manager_rkllm = manager
-    with pytest.raises(EOFError):
+    with pytest.raises(sm.ApiError) as raised:     # issue #69: the server answers it as 500 {"error": ...}
         sm.EmbedEndpointHandler.handle_request("qwen-test", "text")
+    assert raised.value.status == 500
+    assert raised.value.message == "the worker exited"   # str(e), as the route's catch-all answered before
+    assert isinstance(raised.value.__cause__, EOFError)
     _, end = one_start_and_one_end(caplog)
     assert end["outcome"] == "worker dead", request_lines(caplog)
     assert manager.ended == 1
@@ -396,12 +401,12 @@ def test_no_prompt_or_answer_text_reaches_the_log(sm, caplog, monkeypatch, name,
     manager = ScriptedManager([f"answer {MARKER}"], ending)
     sm.variables.worker_manager_rkllm = manager
     if name == "chat":
-        result = sm.ChatEndpointHandler.handle_request(
+        result = answer_of(sm, lambda: sm.ChatEndpointHandler.handle_request(
             "qwen-test", [{"role": "user", "content": f"q {MARKER}"}], system=f"system {MARKER}", stream=stream,
-            options={"stop": [MARKER]})
+            options={"stop": [MARKER]}))
     else:
-        result = sm.GenerateEndpointHandler.handle_request(
-            "qwen-test", f"q {MARKER}", system=f"system {MARKER}", stream=stream, options={"stop": [MARKER]})
+        result = answer_of(sm, lambda: sm.GenerateEndpointHandler.handle_request(
+            "qwen-test", f"q {MARKER}", system=f"system {MARKER}", stream=stream, options={"stop": [MARKER]}))
     body = drain(result, stream)
 
     leaked = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO and MARKER in r.getMessage()]
