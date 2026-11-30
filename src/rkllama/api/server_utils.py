@@ -7,6 +7,7 @@ import hashlib
 import base64
 import os
 import re  # Add import for regex used in JSON extraction
+import socket
 import rkllama.api.variables as variables
 from .worker import worker_error_message, WORKER_TASK_ERROR
 from transformers import AutoTokenizer
@@ -15,7 +16,7 @@ from .format_utils import create_format_instruction, validate_format_response, g
 from .model_utils import get_property_modelfile, context_length_from_options, prompt_too_long_message
 from .worker import ModelSlotsBusy
 from .request_log import (RequestTrace, NULL_TRACE, traced_stream, outcome_of_final_stats,
-                          TIMED_OUT, WORKER_DEAD, ERROR, FINISHED)
+                          TIMED_OUT, WORKER_DEAD, ERROR, FINISHED, CLIENT_GONE)
 import rkllama.config
 
 # Check for debug mode using the improved method from config
@@ -69,6 +70,79 @@ def worker_timeout_response(model_name, timeout, is_openai_request=False):
 # HF tokenizer, the runtime counts the input with its template (issue #48). Not measured yet on the
 # board; chosen large enough for the Qwen3.5 template (about 15 tokens).
 EMBED_TEMPLATE_MARGIN = 64
+
+
+# While a stream waits for its first token, how often the client socket is checked (issue #31)
+FIRST_MESSAGE_POLL_SLICE = 0.25
+
+
+def _client_socket():
+    """The client connection of the current request, or None (no request context, or a
+    server that does not expose it: only werkzeug's server sets ``werkzeug.socket``)."""
+    try:
+        from flask import has_request_context, request
+    except ImportError:
+        return None
+    if not has_request_context():
+        return None
+    return request.environ.get("werkzeug.socket")
+
+
+def _peer_closed(sock):
+    """True when the client has closed its end: a non-blocking peek reads EOF. Pending
+    bytes (a pipelined request) are not consumed and do not count. A client that only
+    shut down its sending side looks closed too (known false positive)."""
+    try:
+        return sock.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+    except (BlockingIOError, InterruptedError):
+        return False
+    except ConnectionError:
+        return True
+    except OSError:
+        return False
+
+
+def wait_for_first_message(parent_pipe, model_name, trace, is_openai_request):
+    """Wait for the worker's first message of a stream, before the response starts (issue #47).
+    Returns (first_message, None), or (None, response) when the request ends here: the worker
+    timeout error, or the client left during the wait (issue #31). The client socket is
+    checked every FIRST_MESSAGE_POLL_SLICE seconds; on a drop the request is aborted on its
+    own pipe, so the worker skips it if it is still queued. A running prefill still finishes
+    on the NPU (rkllm_abort cannot cut it). Without a client socket: one poll, as before."""
+    timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
+    client = _client_socket()
+    started = time.monotonic()
+    if client is None:
+        ready = parent_pipe.poll(timeout)
+    else:
+        deadline = started + timeout
+        ready = False
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if parent_pipe.poll(min(FIRST_MESSAGE_POLL_SLICE, remaining)):
+                ready = True
+                break
+            if _peer_closed(client):
+                parent_pipe.request_abort()
+                trace.set_outcome(CLIENT_GONE)
+                trace.tokens = 0
+                logger.info(f"The client of model {model_name} disconnected {time.monotonic() - started:.1f} s into the wait "
+                            f"for the first token: request aborted (a running prefill still finishes on the NPU)")
+                parent_pipe.close()
+                return None, (jsonify({"error": "The client disconnected before the first token."}), 499)
+
+    if ready:
+        first_message = EndpointHandler.receive_worker_message(parent_pipe)
+        variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
+        return first_message, None
+    parent_pipe.request_abort()
+    trace.set_outcome(TIMED_OUT)
+    trace.tokens = 0  # no answer token came, never the timeout itself (issue #44)
+    logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
+    parent_pipe.close()
+    return None, worker_timeout_response(model_name, timeout, is_openai_request)
 
 
 def embed_too_long_message(n_tokens, fit, context_length):
@@ -489,24 +563,17 @@ class ChatEndpointHandler(EndpointHandler):
             # Send the task of multimodal inference to the model
             parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
         
-        # Get timeout
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
         # Wait for the worker's first message before the response starts (issue #47): a timeout
         # now can still answer an HTTP error, which every client shows. Once the stream has started,
         # a timeout can only end it with an error line. The response headers went out with the first
-        # token before too, so clients see no change in timing.
+        # token before too, so clients see no change in timing. A client that leaves during the
+        # wait is noticed here (issue #31).
         request_start = time.time()
-        if parent_pipe.poll(timeout):
-            first_message = EndpointHandler.receive_worker_message(parent_pipe)
-            variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
-        else:
-            parent_pipe.request_abort()
-            trace.set_outcome(TIMED_OUT)
-            trace.tokens = 0  # no answer token came, never the timeout itself (issue #44)
-            logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
-            parent_pipe.close()
-            return worker_timeout_response(model_name, timeout, is_openai_request)
+        first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace, is_openai_request)
+        if early_response is not None:
+            return early_response
 
 
         def generate():
@@ -950,24 +1017,17 @@ class GenerateEndpointHandler(EndpointHandler):
             # Send the task of multimodal inference to the model
             parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
         
-        # Get Timeout
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
         # Wait for the worker's first message before the response starts (issue #47): a timeout
         # now can still answer an HTTP error, which every client shows. Once the stream has started,
         # a timeout can only end it with an error line. The response headers went out with the first
-        # token before too, so clients see no change in timing.
+        # token before too, so clients see no change in timing. A client that leaves during the
+        # wait is noticed here (issue #31).
         request_start = time.time()
-        if parent_pipe.poll(timeout):
-            first_message = EndpointHandler.receive_worker_message(parent_pipe)
-            variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
-        else:
-            parent_pipe.request_abort()
-            trace.set_outcome(TIMED_OUT)
-            trace.tokens = 0  # no answer token came, never the timeout itself (issue #44)
-            logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
-            parent_pipe.close()
-            return worker_timeout_response(model_name, timeout, is_openai_request)
+        first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace, is_openai_request)
+        if early_response is not None:
+            return early_response
 
 
         def generate():
