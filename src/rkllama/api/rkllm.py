@@ -7,6 +7,12 @@ import numpy as np
 logger = logging.getLogger("rkllama.rkllm")
 
 # Define the RKLLM class, which includes initialization, inference, and release operations for the RKLLM model in the dynamic library
+def has_vision_encoder(model_dir) -> bool:
+    """True when the model dir holds a *.rknn vision encoder (same rule as
+    model_utils.get_encoder_model_path)."""
+    return os.path.isdir(model_dir) and any(file.endswith(".rknn") for file in os.listdir(model_dir))
+
+
 class RKLLM(object):
     # Calls of rkllm_run so far: the worker tells from it whether a run reached the runtime (issue #39)
     runs_started = 0
@@ -21,6 +27,7 @@ class RKLLM(object):
         self.format_options = {}
         self.model_dir = model_dir
         self.prompt_cache_dir =f"{self.model_dir}/cache"
+        self.has_vision_encoder = has_vision_encoder(model_dir)
         
         # Multi Load model attributes
         self.base_domain_id = base_domain_id
@@ -252,6 +259,13 @@ class RKLLM(object):
             
             # Prompt
             rkllm_input.input_data.prompt_input = input_text.encode("utf-8")
+
+            # A multimodal run empties the runtime's chat template and the earlier one cannot
+            # be read back, so on a model with a vision encoder every text run (embeddings)
+            # uses that empty template too: its result no longer depends on whether an image
+            # request ran before (issue #60). Models without an encoder are left untouched.
+            if self.has_vision_encoder:
+                self.set_chat_template(self.handle, ctypes.c_char_p(b""), ctypes.c_char_p(b""), ctypes.c_char_p(b""))
         
         elif model_input_type == RKLLMInputType.RKLLM_INPUT_EMBED:
             embed_input, prompt_cache_file = input
