@@ -427,6 +427,10 @@ def get_current_models():
                     "last_call": worker_model_info.last_call.strftime('%Y-%m-%d %H:%M:%S.%f'),
                     "loaded_by": getattr(worker_model_info, 'loaded_by', 'unknown')
                     }
+        if model_info["context_length"] is None:
+            # Only an RKLLM load knows its context; GGUF and RKNN leave the field out
+            # instead of null (Ollama types it as an integer, not required; issue #59)
+            del model_info["context_length"]
         models_running.append(model_info)
 
     return jsonify({ "models" : models_running}), 200
