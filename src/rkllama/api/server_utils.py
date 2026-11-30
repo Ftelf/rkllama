@@ -321,7 +321,14 @@ class EndpointHandler:
 
     @staticmethod
     def get_tokenizer(model_name):
-        """Get the tokenizer for the model. First try to get from local filesystem and then from HF"""
+        """Get the tokenizer for the model, loaded once per loaded model and reused
+        (WorkerManager.tokenizer, issue #67)"""
+        return variables.worker_manager_rkllm.tokenizer(
+            model_name, lambda: EndpointHandler.load_tokenizer(model_name))
+
+    @staticmethod
+    def load_tokenizer(model_name):
+        """Load the tokenizer for the model. First try to get from local filesystem and then from HF"""
 
         # Construct the path for the local tokenizer
         local_tokenizer_path = os.path.join(rkllama.config.get_path("models"),model_name, "tokenizer")

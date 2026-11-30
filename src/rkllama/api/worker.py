@@ -1468,6 +1468,23 @@ class WorkerManager:
         return available_domains
 
 
+    def tokenizer(self, model_name, load):
+        """The tokenizer of the loaded model `model_name`, calling `load()` only the
+        first time for its current Worker (issue #67). Two first requests for the same
+        model load it once (the worker's tokenizer_lock); no manager lock is held
+        during the load, so it never blocks loads, unloads or other models. A load that
+        raises is not cached. If no worker is registered (the model was unloaded after
+        the request's busy mark: idle expiry, API unload, memory eviction and the
+        dead-worker reap do not check the busy count), `load()` runs uncached."""
+        with self._workers_cond:
+            worker = self.workers.get(model_name)
+        if worker is None:
+            return load()
+        with worker.tokenizer_lock:
+            if worker.tokenizer is None:
+                worker.tokenizer = load()
+            return worker.tokenizer
+
     def loaded_context_length(self, model_name):
         """Context length the loaded RKLLM model was initialized with, or None
         (not loaded, or not an RKLLM model)."""
@@ -2339,6 +2356,11 @@ class Worker:
         # Set by a request reader that saw this worker's end of the request pipe close without
         # a result: the worker is dead or dying, even while its process cannot be reaped yet
         self.pipe_closed_without_result = False
+        # The model's tokenizer, loaded once on the first request that needs it
+        # (WorkerManager.tokenizer). It lives exactly as long as this Worker: every
+        # unload drops the Worker, so tokenizer and loaded weights share a lifetime
+        self.tokenizer = None
+        self.tokenizer_lock = threading.Lock()
 
 
     def create_worker_process(self, base_domain_ids, model_path, model_dir, options=None, lora_model_path = None, prompt_cache_path = None) -> bool:
