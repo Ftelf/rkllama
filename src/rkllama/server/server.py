@@ -885,9 +885,15 @@ def show_model_info():
             "mistral.feed_forward_length": 14336
         })
     
-    # The context length the model loads with (Modelfile NUM_CTX, else the configured default)
-    # instead of a per-family constant: clients size the chat history they send by it
-    model_info[f"{family}.context_length"] = modelfile_context_length(model_name, rkllama.config.get_path("models"))
+    if model_file.endswith(".gguf"):
+        # llama-server sets a GGUF model's context (config.ini, else its own default);
+        # rkllama does not know it, so report none rather than a wrong number (issue #58).
+        # Also drops the per-family constant set above.
+        model_info.pop(f"{family}.context_length", None)
+    else:
+        # The context length the model loads with (Modelfile NUM_CTX, else the configured default)
+        # instead of a per-family constant: clients size the chat history they send by it
+        model_info[f"{family}.context_length"] = modelfile_context_length(model_name, rkllama.config.get_path("models"))
 
     # Calculate modified timestamp
     modified_at = datetime.datetime.fromtimestamp(
