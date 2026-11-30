@@ -1,0 +1,234 @@
+"""
+Off-device tests for the GGUF proxy's busy mark (issue #57).
+
+forward_request_to_llama_cpp_worker marks the model busy (load_and_begin_request)
+and must release it (end_request) exactly once on every path, also when the model
+is unloaded between the busy mark and the llama-server port lookup.
+
+The REAL server.py is loaded by file path under a private module name. Its imports
+(flask, dotenv, huggingface_hub, the rkllama.api modules) are stubs that only exist
+for the length of a test (monkeypatch); rkllama.config is the real module with
+is_debug_mode / get_path patched. The worker manager is a fake that counts busy
+marks; the "unload in the window" is simulated deterministically by removing the
+worker entry inside the busy mark, as an idle expiry / API unload / eviction /
+dead-worker reap in another thread would. No threads, no network.
+"""
+import importlib.util
+import json
+import logging
+import sys
+import types
+
+import pytest
+
+from test_worker_pipe_guard import SRC
+
+SERVER = SRC / "rkllama" / "server" / "server.py"
+MODEL = "tiny-gguf"
+PORT = 18123
+
+
+# --- harness ---------------------------------------------------------------------------
+
+class FakeResponse:
+    """Stands in for flask.Response: keeps the body (a generator for streams)."""
+    def __init__(self, response=None, status=None, mimetype=None, content_type=None, **kwargs):
+        self.response = response
+        self.headers = {}
+
+
+def _jsonify(obj):
+    return FakeResponse(json.dumps(obj).encode("utf-8"))
+
+
+class FakeApp:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def route(self, *args, **kwargs):
+        return lambda func: func
+
+
+class FakeManager:
+    """WorkerManager stand-in: counts begin/end of requests per model."""
+    def __init__(self):
+        self.workers = {}
+        self.busy = {}
+        self.begin_calls = 0
+        self.end_calls = 0
+        self.unload_inside_busy_mark = False
+
+    def set_model_loader(self, loader):
+        pass
+
+    def add_loaded_worker(self, model_name, port):
+        self.workers[model_name] = types.SimpleNamespace(
+            worker_model_info=types.SimpleNamespace(llama_cpp_port=port))
+
+    def load_and_begin_request(self, model_name, options=None, request_id=None):
+        self.begin_calls += 1
+        self.busy[model_name] = self.busy.get(model_name, 0) + 1
+        if self.unload_inside_busy_mark:
+            # Another thread unloads the model right after the busy mark
+            # (idle expiry, empty-prompt unload, memory eviction, reap): these
+            # paths do not check the busy count, and they leave it untouched.
+            self.workers.pop(model_name, None)
+        return None
+
+    def end_request(self, model_name):
+        self.end_calls += 1
+        self.busy[model_name] = self.busy.get(model_name, 0) - 1
+
+    def update_last_call_for_model(self, model_name):
+        pass
+
+    def update_expiration_date_for_model(self, model_name):
+        pass
+
+
+class FakeRequest:
+    def __init__(self, path, body):
+        self.path = path
+        self._body = body
+
+    def get_json(self, force=False):
+        return dict(self._body)
+
+
+class FakeLlamaServerResponse:
+    """Context-manager answer of requests.post, as llama-server would send it."""
+    status_code = 200
+
+    def __init__(self, lines):
+        self._lines = lines
+        self.content = json.dumps({"choices": [{"message": {"role": "assistant", "content": "hi"}}]}).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def raise_for_status(self):
+        pass
+
+    def iter_lines(self):
+        yield from self._lines
+
+
+def _stub_module(monkeypatch, name, **attrs):
+    mod = types.ModuleType(name)
+    for key, value in attrs.items():
+        setattr(mod, key, value)
+    monkeypatch.setitem(sys.modules, name, mod)
+    return mod
+
+
+def _load_server(monkeypatch, tmp_path, manager):
+    import rkllama.config  # real, pure-python
+
+    monkeypatch.setattr(rkllama.config, "is_debug_mode", lambda: False)
+    monkeypatch.setattr(rkllama.config, "get_path",
+                        lambda key: str(tmp_path / key) if key in ("logs", "llamacpp") else str(tmp_path))
+    monkeypatch.setattr(logging, "basicConfig", lambda *a, **k: None)  # no file handler on the root logger
+
+    _stub_module(monkeypatch, "dotenv", load_dotenv=lambda *a, **k: None)
+    _stub_module(monkeypatch, "huggingface_hub", hf_hub_url=None, HfFileSystem=None)
+    _stub_module(monkeypatch, "flask", Flask=FakeApp, request=None, jsonify=_jsonify, Response=FakeResponse,
+                 stream_with_context=lambda gen: gen, send_file=None)
+    _stub_module(monkeypatch, "flask_cors", CORS=lambda app: None)
+
+    api_pkg = _stub_module(monkeypatch, "rkllama.api")
+    api_pkg.__path__ = []
+    _stub_module(monkeypatch, "rkllama.api.classes")
+    _stub_module(monkeypatch, "rkllama.api.rkllm")
+    _stub_module(monkeypatch, "rkllama.api.process", Request=object)
+    variables = _stub_module(monkeypatch, "rkllama.api.variables")
+    _stub_module(monkeypatch, "rkllama.api.debug_utils", check_response_format=None)
+    _stub_module(monkeypatch, "rkllama.api.format_utils", strtobool=None, openai_to_ollama_chat_request=None,
+                 openai_to_ollama_generate_request=None, ollama_to_openai_chat=lambda data: data,
+                 openai_to_ollama_response=lambda content: content, OpenAIToOllamaStreamConverter=object)
+    _stub_module(monkeypatch, "rkllama.api.model_utils", extract_model_details=None,
+                 get_huggingface_model_info=None, get_property_modelfile=None, get_model_full_options=None,
+                 modelfile_context_length=None, find_rkllm_model_name=None, is_rkllm_model=None,
+                 is_gguf_model=None, get_gguf_model_path=lambda name: f"/models/{name}/{name}.gguf")
+    _stub_module(monkeypatch, "rkllama.api.worker", WorkerManager=lambda: manager)
+
+    def load_and_begin_request_or_error(model_name, options=None, request_id=None):
+        error = variables.worker_manager_rkllm.load_and_begin_request(model_name, options, request_id=request_id)
+        return (_jsonify({"error": error}), 500) if error else None
+
+    _stub_module(monkeypatch, "rkllama.api.server_utils",
+                 load_and_begin_request_or_error=load_and_begin_request_or_error)
+    for name in ("classes", "rkllm", "process", "variables", "debug_utils", "format_utils",
+                 "model_utils", "worker", "server_utils"):
+        setattr(api_pkg, name, sys.modules[f"rkllama.api.{name}"])
+
+    spec = importlib.util.spec_from_file_location("_test_gguf_proxy_busy_server", str(SERVER))
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, mod)
+    spec.loader.exec_module(mod)
+    assert variables.worker_manager_rkllm is manager
+    return mod
+
+
+@pytest.fixture
+def manager():
+    return FakeManager()
+
+
+@pytest.fixture
+def server(monkeypatch, tmp_path, manager):
+    return _load_server(monkeypatch, tmp_path, manager)
+
+
+def _chat(stream):
+    return FakeRequest("/v1/chat/completions",
+                       {"model": MODEL, "stream": stream, "messages": [{"role": "user", "content": "hi"}]})
+
+
+# --- tests -----------------------------------------------------------------------------
+
+def test_model_unloaded_after_busy_mark_answers_500_and_releases_once(server, manager):
+    """Issue #57: the worker entry is gone when the port is looked up."""
+    manager.add_loaded_worker(MODEL, PORT)
+    manager.unload_inside_busy_mark = True
+
+    result = server.forward_request_to_llama_cpp_worker(True, _chat(stream=False))
+
+    response, status = result
+    assert status == 500
+    assert MODEL in json.loads(response.response)["error"]
+    assert manager.begin_calls == 1
+    assert manager.end_calls == 1
+    assert manager.busy[MODEL] == 0
+
+
+def test_non_stream_proxy_releases_once(server, manager, monkeypatch):
+    manager.add_loaded_worker(MODEL, PORT)
+    posted = []
+
+    def fake_post(url, **kwargs):
+        posted.append(url)
+        return FakeLlamaServerResponse([])
+
+    monkeypatch.setattr(server.requests, "post", fake_post)
+
+    content, status = server.forward_request_to_llama_cpp_worker(True, _chat(stream=False))
+
+    assert status == 200
+    assert content["choices"][0]["message"]["content"] == "hi"
+    assert posted == [f"http://localhost:{PORT}/v1/chat/completions"]
+    assert (manager.begin_calls, manager.end_calls, manager.busy[MODEL]) == (1, 1, 0)
+
+
+def test_stream_proxy_releases_once_after_the_stream_ends(server, manager, monkeypatch):
+    manager.add_loaded_worker(MODEL, PORT)
+    monkeypatch.setattr(server.requests, "post",
+                        lambda url, **kwargs: FakeLlamaServerResponse([b"data: one", b"data: two"]))
+
+    response = server.forward_request_to_llama_cpp_worker(True, _chat(stream=True))
+
+    assert manager.end_calls == 0  # still busy while the client reads the stream
+    assert list(response.response) == ["data: one\n", "data: two\n"]
+    assert (manager.begin_calls, manager.end_calls, manager.busy[MODEL]) == (1, 1, 0)
