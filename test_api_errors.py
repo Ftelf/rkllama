@@ -1,0 +1,305 @@
+"""
+Off-device tests for issue #69: errors raised in the endpoint handlers answer /v1 clients
+with OpenAI's ErrorResponse, /api clients with Ollama's {"error": "..."} as before.
+
+The handlers raise ApiError (src/rkllama/api/errors.py); one Flask error handler in
+server.py (handle_api_error, registered with app.register_error_handler) picks the body
+shape from the request path. Expected shapes: docs/specs openai openapi.yaml
+``ErrorResponse`` / ``Error`` (message, type, param, code, all required) for /v1, and
+docs/specs ollama docs/api/errors.mdx "Error messages" for /api.
+
+- errors.py is pure: loaded by file path, tested as plain functions.
+- Each error site of server_utils.py runs on the REAL module (harness of test_tool_calls.py,
+  scripted pipes of test_request_log.py): the raised ApiError gives the exact body of each
+  protocol, its status and headers.
+- server.py runs on the stubbed-import harness of test_gguf_proxy_busy.py: the registered
+  handler under a fake request path, the route catch-alls, and the .gguf proxy load.
+"""
+import importlib.util
+import inspect
+import json
+import sys
+import types
+
+import pytest
+
+from test_gguf_proxy_busy import ERRORS, MODEL, FakeManager, FakeRequest, _load_server
+from test_request_log import EmbeddingManager, ScriptedManager
+from test_tool_calls import _server_utils
+
+TIMEOUT_HEADERS = {"x-should-retry": "false"}
+
+
+# --- errors.py: pure functions ----------------------------------------------------------
+
+@pytest.fixture
+def errors():
+    spec = importlib.util.spec_from_file_location("_test_api_errors_errors", str(ERRORS))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("path, protocol", [
+    ("/v1/chat/completions", "openai"),
+    ("/v1/completions", "openai"),
+    ("/v1/embeddings", "openai"),
+    ("/api/chat", "ollama"),
+    ("/api/generate", "ollama"),
+    ("/api/embed", "ollama"),
+    ("/api/v1/chat", "ollama"),     # only a /v1/ prefix counts
+    ("/v1", "ollama"),
+])
+def test_protocol_of_a_path(errors, path, protocol):
+    assert errors.protocol_of(path) == protocol
+
+
+def test_an_api_error_has_server_error_defaults(errors):
+    err = errors.ApiError(500, "boom")
+    assert (err.status, err.message, err.type, err.code, err.param, err.headers) == (500, "boom", "server_error", None, None, None)
+    assert str(err) == "boom"
+
+
+def test_error_body_ollama_is_the_message_alone(errors):
+    err = errors.ApiError(400, "too long", type="invalid_request_error", code="c", param="messages")
+    assert errors.error_body("ollama", err) == {"error": "too long"}
+
+
+def test_error_body_openai_is_an_error_response(errors):
+    err = errors.ApiError(400, "too long", type="invalid_request_error", param="messages")
+    assert errors.error_body("openai", err) == {
+        "error": {"message": "too long", "type": "invalid_request_error", "param": "messages", "code": None}}
+
+
+def test_error_body_openai_defaults_have_null_param_and_code(errors):
+    assert errors.error_body("openai", errors.ApiError(503, "busy")) == {
+        "error": {"message": "busy", "type": "server_error", "param": None, "code": None}}
+
+
+# --- every error site of server_utils.py --------------------------------------------------
+
+@pytest.fixture
+def sm(monkeypatch):
+    module = _server_utils(monkeypatch, [])
+    module.variables = sys.modules["rkllama.api.variables"]
+    return module
+
+
+def raised(sm, manager, call):
+    """The ApiError ``call()`` raises with ``manager`` as the worker manager."""
+    sm.variables.worker_manager_rkllm = manager
+    with pytest.raises(sm.ApiError) as info:
+        call()
+    return info.value
+
+
+def chat(sm, stream=False):
+    return lambda: sm.ChatEndpointHandler.handle_request("qwen-test", [{"role": "user", "content": "q"}], stream=stream)
+
+
+def generate(sm, stream=False):
+    return lambda: sm.GenerateEndpointHandler.handle_request("qwen-test", "q", stream=stream)
+
+
+def embed(sm, input_text="text", **kwargs):
+    return lambda: sm.EmbedEndpointHandler.handle_request("qwen-test", input_text, **kwargs)
+
+
+def assert_bodies(sm, err, status, message, openai_error, headers=None):
+    """The exact /api and /v1 body, the status and the headers an ApiError answers with."""
+    errors = sys.modules[sm.ApiError.__module__]
+    assert err.status == status
+    assert (err.headers or {}) == (headers or {})
+    assert errors.error_body("ollama", err) == {"error": message}
+    assert errors.error_body("openai", err) == {"error": dict(message=message, **openai_error)}
+
+
+SERVER_ERROR = {"type": "server_error", "param": None, "code": None}
+
+
+def test_no_free_model_slot_is_503(sm):
+    busy = sm.ModelSlotsBusy("all model slots are taken")
+    err = raised(sm, ScriptedManager([], "finished", load_error=busy), chat(sm))
+    assert_bodies(sm, err, 503, "all model slots are taken", SERVER_ERROR)
+
+
+def test_a_failed_load_is_500(sm):
+    err = raised(sm, ScriptedManager([], "finished", load_error="no memory"), generate(sm))
+    assert_bodies(sm, err, 500, "Failed to load model 'qwen-test': no memory", SERVER_ERROR)
+
+
+@pytest.mark.parametrize("name, param", [("chat", "messages"), ("generate", "prompt")])
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
+def test_a_prompt_longer_than_the_context_is_400_invalid_request(sm, name, param, stream):
+    call = chat(sm, stream) if name == "chat" else generate(sm, stream)
+    err = raised(sm, ScriptedManager([], "finished", context_length=2), call)   # the stubbed prompt has 3 tokens
+    assert_bodies(sm, err, 400, sm.prompt_too_long_message(3, 2),
+                  {"type": "invalid_request_error", "param": param, "code": None})
+
+
+@pytest.mark.parametrize("name", ["chat", "generate"])
+def test_a_worker_error_of_a_complete_answer_is_500(sm, name):
+    call = chat(sm) if name == "chat" else generate(sm)
+    err = raised(sm, ScriptedManager([], "error"), call)
+    assert_bodies(sm, err, 500, "the model failed", SERVER_ERROR)
+
+
+@pytest.mark.parametrize("name", ["chat", "generate"])
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream-before-first-token"])
+def test_a_worker_timeout_is_504_with_no_retry(sm, name, stream):
+    call = chat(sm, stream) if name == "chat" else generate(sm, stream)
+    err = raised(sm, ScriptedManager([], "timeout"), call)
+    timeout = int(sm.rkllama.config.get("model", "max_seconds_waiting_worker_response"))
+    assert_bodies(sm, err, 504, sm.worker_timeout_message("qwen-test", timeout),
+                  {"type": "server_error", "param": None, "code": "timeout"}, TIMEOUT_HEADERS)
+
+
+def test_an_embed_timeout_is_504_with_no_retry(sm):
+    err = raised(sm, EmbeddingManager([], "timeout"), embed(sm))
+    timeout = int(sm.rkllama.config.get("model", "max_seconds_waiting_worker_response"))
+    assert_bodies(sm, err, 504, sm.worker_timeout_message("qwen-test", timeout),
+                  {"type": "server_error", "param": None, "code": "timeout"}, TIMEOUT_HEADERS)
+
+
+class WordTokenizer:
+    def encode(self, text, add_special_tokens=True):
+        return text.split()
+
+
+def test_an_embed_input_too_long_with_truncate_off_is_400_invalid_request(sm, monkeypatch):
+    monkeypatch.setattr(sm, "EMBED_TEMPLATE_MARGIN", 2)
+    monkeypatch.setattr(sm.EmbedEndpointHandler, "get_tokenizer", staticmethod(lambda model_name: WordTokenizer()))
+    manager = EmbeddingManager([], "finished", context_length=5)
+    err = raised(sm, manager, embed(sm, "a b c d", truncate=False))     # 4 tokens, 3 fit
+    assert_bodies(sm, err, 400, sm.embed_too_long_message(4, 3, 5),
+                  {"type": "invalid_request_error", "param": "input", "code": None})
+
+
+def test_an_embed_worker_error_is_500(sm):
+    class ErrorPipeManager(EmbeddingManager):
+        def embedding(self, *args, **kwargs):
+            pipe = super().embedding(*args, **kwargs)
+            pipe.recv = lambda: (sys.modules["rkllama.api.worker"].WORKER_TASK_ERROR, "no vector")
+            return pipe
+
+    err = raised(sm, ErrorPipeManager([], "finished"), embed(sm))
+    assert_bodies(sm, err, 500, "no vector", SERVER_ERROR)
+
+
+def test_an_embed_worker_that_closed_its_pipe_is_500(sm):
+    err = raised(sm, EmbeddingManager([], "dead"), embed(sm))
+    assert_bodies(sm, err, 500, "the worker exited", SERVER_ERROR)
+
+
+def test_a_client_gone_before_the_first_token_is_still_a_returned_499(sm, monkeypatch):
+    """Out of scope of issue #69: the 499 stays a returned answer, not an ApiError."""
+    sm.variables.worker_manager_rkllm = ScriptedManager([], "timeout")
+    monkeypatch.setattr(sm, "_client_socket", lambda: object())
+    monkeypatch.setattr(sm, "_peer_closed", lambda sock: True)
+    response, code = chat(sm, stream=True)()
+    assert code == 499
+
+
+@pytest.mark.parametrize("function", [
+    "worker_timeout_response", "wait_for_first_message",
+    "ChatEndpointHandler.handle_streaming", "ChatEndpointHandler.handle_complete",
+    "GenerateEndpointHandler.handle_streaming", "GenerateEndpointHandler.handle_complete",
+    "EmbedEndpointHandler.handle_complete",
+])
+def test_the_openai_flag_is_gone_from_the_error_paths(sm, function):
+    target = sm
+    for part in function.split("."):
+        target = getattr(target, part)
+    assert "is_openai_request" not in inspect.signature(target).parameters
+
+
+def test_embed_error_response_is_gone(sm):
+    assert not hasattr(sm, "embed_error_response")
+
+
+# --- server.py: the error handler, the route catch-alls, the .gguf load --------------------
+
+@pytest.fixture
+def manager():
+    return FakeManager()
+
+
+@pytest.fixture
+def server(monkeypatch, tmp_path, manager):
+    return _load_server(monkeypatch, tmp_path, manager)
+
+
+def test_one_handler_is_registered_for_api_error(server):
+    assert server.app.error_handlers == {server.ApiError: server.handle_api_error}
+    assert server.ApiError is sys.modules["rkllama.api.errors"].ApiError
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/chat", {"error": "late"}),
+    ("/api/embed", {"error": "late"}),
+    ("/v1/chat/completions", {"error": {"message": "late", "type": "server_error", "param": None, "code": "timeout"}}),
+    ("/v1/embeddings", {"error": {"message": "late", "type": "server_error", "param": None, "code": "timeout"}}),
+])
+def test_the_handler_answers_in_the_shape_of_the_request_path(server, monkeypatch, path, body):
+    monkeypatch.setattr(server, "request", types.SimpleNamespace(path=path))
+    handler = server.app.error_handlers[server.ApiError]
+    response, status = handler(server.ApiError(504, "late", code="timeout", headers={"x-should-retry": "false"}))
+    assert status == 504
+    assert json.loads(response.response) == body
+    assert response.headers == {"x-should-retry": "false"}
+
+
+def test_the_handler_adds_no_headers_of_its_own(server, monkeypatch):
+    monkeypatch.setattr(server, "request", types.SimpleNamespace(path="/v1/chat/completions"))
+    response, status = server.handle_api_error(
+        server.ApiError(400, "too long", type="invalid_request_error", param="messages"))
+    assert status == 400
+    assert json.loads(response.response) == {
+        "error": {"message": "too long", "type": "invalid_request_error", "param": "messages", "code": None}}
+    assert response.headers == {}
+
+
+ROUTES = [("chat_ollama", "ChatEndpointHandler", "/v1/chat/completions",
+           {"model": "m", "messages": [{"role": "user", "content": "q"}], "think": False}),
+          ("generate_ollama", "GenerateEndpointHandler", "/api/generate", {"model": "m", "prompt": "q", "think": False}),
+          ("embeddings_ollama", "EmbedEndpointHandler", "/api/embed", {"model": "m", "input": "q"})]
+
+
+def _route_with_handler(server, monkeypatch, route, handler_name, path, data, error):
+    """Run ``route`` for a rkllm model whose endpoint handler raises ``error``."""
+    def handle_request(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(server, "request", FakeRequest(path, data))
+    monkeypatch.setattr(server, "is_gguf_model", lambda name: False)
+    monkeypatch.setattr(server, "get_model_full_options", lambda name, path, options: options)
+    monkeypatch.setattr(sys.modules["rkllama.api.server_utils"], handler_name,
+                        types.SimpleNamespace(handle_request=handle_request), raising=False)
+    monkeypatch.setattr(server, "openai_to_ollama_chat_request", lambda data: data)
+    return getattr(server, route)()
+
+
+@pytest.mark.parametrize("route, handler_name, path, data", ROUTES, ids=[r[0] for r in ROUTES])
+def test_a_route_lets_an_api_error_through_to_the_handler(server, monkeypatch, route, handler_name, path, data):
+    error = server.ApiError(400, "too long", type="invalid_request_error", param="messages")
+    with pytest.raises(server.ApiError) as info:
+        _route_with_handler(server, monkeypatch, route, handler_name, path, data, error)
+    assert info.value is error
+
+
+@pytest.mark.parametrize("route, handler_name, path, data", ROUTES, ids=[r[0] for r in ROUTES])
+def test_a_route_still_answers_any_other_exception_with_500(server, monkeypatch, route, handler_name, path, data):
+    """Positive control: the stubs reach the handler call inside the route's try."""
+    response, status = _route_with_handler(server, monkeypatch, route, handler_name, path, data, RuntimeError("boom"))
+    assert status == 500
+    assert json.loads(response.response) == {"error": "boom"}
+
+
+def test_a_gguf_model_that_cannot_load_raises_and_is_not_released(server, manager, monkeypatch):
+    manager.load_and_begin_request = lambda model_name, options=None, request_id=None: "no memory"
+    request = FakeRequest("/v1/chat/completions", {"model": MODEL, "stream": False,
+                                                    "messages": [{"role": "user", "content": "hi"}]})
+    with pytest.raises(server.ApiError) as info:
+        server.forward_request_to_llama_cpp_worker(True, request)
+    assert info.value.status == 500
+    assert manager.end_calls == 0, "a model that did not load was never marked busy"

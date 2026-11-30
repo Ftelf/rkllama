@@ -24,6 +24,7 @@ import pytest
 from test_worker_pipe_guard import SRC
 
 SERVER = SRC / "rkllama" / "server" / "server.py"
+ERRORS = SRC / "rkllama" / "api" / "errors.py"
 MODEL = "tiny-gguf"
 PORT = 18123
 
@@ -43,10 +44,13 @@ def _jsonify(obj):
 
 class FakeApp:
     def __init__(self, *args, **kwargs):
-        pass
+        self.error_handlers = {}
 
     def route(self, *args, **kwargs):
         return lambda func: func
+
+    def register_error_handler(self, exception_class, handler):
+        self.error_handlers[exception_class] = handler
 
 
 class FakeManager:
@@ -140,6 +144,11 @@ def _load_server(monkeypatch, tmp_path, manager):
 
     api_pkg = _stub_module(monkeypatch, "rkllama.api")
     api_pkg.__path__ = []
+    # The REAL errors.py (no Flask import), so server.py registers its handler for the real ApiError
+    errors_spec = importlib.util.spec_from_file_location("rkllama.api.errors", str(ERRORS))
+    errors = importlib.util.module_from_spec(errors_spec)
+    monkeypatch.setitem(sys.modules, "rkllama.api.errors", errors)
+    errors_spec.loader.exec_module(errors)
     _stub_module(monkeypatch, "rkllama.api.classes")
     _stub_module(monkeypatch, "rkllama.api.rkllm")
     _stub_module(monkeypatch, "rkllama.api.process", Request=object)
@@ -156,12 +165,13 @@ def _load_server(monkeypatch, tmp_path, manager):
 
     def load_and_begin_request_or_error(model_name, options=None, request_id=None):
         error = variables.worker_manager_rkllm.load_and_begin_request(model_name, options, request_id=request_id)
-        return (_jsonify({"error": error}), 500) if error else None
+        if error:
+            raise errors.ApiError(500, f"Failed to load model '{model_name}': {error}")
 
     _stub_module(monkeypatch, "rkllama.api.server_utils",
                  load_and_begin_request_or_error=load_and_begin_request_or_error)
     for name in ("classes", "rkllm", "process", "variables", "debug_utils", "format_utils",
-                 "model_utils", "worker", "server_utils"):
+                 "model_utils", "worker", "server_utils", "errors"):
         setattr(api_pkg, name, sys.modules[f"rkllama.api.{name}"])
 
     spec = importlib.util.spec_from_file_location("_test_gguf_proxy_busy_server", str(SERVER))

@@ -29,6 +29,7 @@ import pytest
 from test_client_drop import READ_TIMEOUT, _recv, _start_worker, env  # noqa: F401  (env: worker harness fixture)
 from test_embed_timeout import FakeVector, ScriptedEmbeddingManager, sm  # noqa: F401  (sm: handler fixture)
 from test_request_abort import _reader, _worker_lines
+from test_tool_calls import answer_of
 
 CONTEXT = 12
 MARGIN = 2
@@ -76,7 +77,9 @@ def handler(sm, monkeypatch):  # noqa: F811
 
 def embed(sm, manager, input_text, openai=False, **kwargs):
     sm.variables.worker_manager_rkllm = manager
-    response, code = sm.EmbedEndpointHandler.handle_request("qwen-test", input_text, is_openai_request=openai, **kwargs)
+    response, code = answer_of(
+        sm, lambda: sm.EmbedEndpointHandler.handle_request("qwen-test", input_text, is_openai_request=openai, **kwargs),
+        openai)
     return response, code, json.loads(response.get_data())
 
 

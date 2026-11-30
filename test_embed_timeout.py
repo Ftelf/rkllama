@@ -16,7 +16,7 @@ import sys
 
 import pytest
 
-from test_tool_calls import _server_utils
+from test_tool_calls import _server_utils, answer_of
 
 
 class FakeVector:
@@ -80,7 +80,8 @@ def sm(monkeypatch):
 def embed(sm, script, input_text, openai=False):
     manager = ScriptedEmbeddingManager(script)
     sm.variables.worker_manager_rkllm = manager
-    response, code = sm.EmbedEndpointHandler.handle_request("qwen-test", input_text, is_openai_request=openai)
+    response, code = answer_of(
+        sm, lambda: sm.EmbedEndpointHandler.handle_request("qwen-test", input_text, is_openai_request=openai), openai)
     return manager, response, code, json.loads(response.get_data())
 
 
