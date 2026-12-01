@@ -420,7 +420,7 @@ curl -X GET http://localhost:8080/
 - **404**: Resource not found.  
 - **500**: Internal server error.
 - **504**: the model's worker did not answer within `max_seconds_waiting_worker_response` (Ollama `/api/*` and OpenAI `/v1/*` endpoints; a stream gets it only if no token was sent yet, later it ends with an error line). Sent with the header `x-should-retry: false`; details in `ollama-compatibility.md`, "Worker timeouts".
-- On `/v1/*`, the error body of a chat, completion or embedding request to an rkllm model is an OpenAI error object (`message`, `type`, `param`, `code`); details in `ollama-compatibility.md`, "Errors on /v1".
+- On `/v1/*`, the error body of a chat, completion or embedding request (rkllm and `.gguf` models) and of `/v1/models/<id>` is an OpenAI error object (`message`, `type`, `param`, `code`); details in `ollama-compatibility.md`, "Errors on /v1".
 
 ---
 

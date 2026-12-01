@@ -420,7 +420,7 @@ curl -X GET http://localhost:8080/
 - **404** : Ressource introuvable.  
 - **500** : Erreur interne au serveur.
 - **504** : le processus (worker) du modèle n'a pas répondu dans le délai `max_seconds_waiting_worker_response` (endpoints Ollama `/api/*` et OpenAI `/v1/*` ; en streaming seulement si aucun token n'a encore été envoyé, sinon le flux se termine par une ligne d'erreur). Envoyé avec l'en-tête `x-should-retry: false` ; détails dans `ollama-compatibility.md`, section "Worker timeouts".
-- Sur `/v1/*`, le corps d'erreur d'une requête de chat, de complétion ou d'embedding vers un modèle rkllm est un objet d'erreur OpenAI (`message`, `type`, `param`, `code`) ; détails dans `ollama-compatibility.md`, section "Errors on /v1".
+- Sur `/v1/*`, le corps d'erreur d'une requête de chat, de complétion ou d'embedding (modèles rkllm et `.gguf`) et de `/v1/models/<id>` est un objet d'erreur OpenAI (`message`, `type`, `param`, `code`) ; détails dans `ollama-compatibility.md`, section "Errors on /v1".
 
 ---
 

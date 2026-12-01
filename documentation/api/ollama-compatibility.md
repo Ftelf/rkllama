@@ -168,7 +168,7 @@ Enter selection (1-2):
 
 ## Errors on /v1
 
-An error that ends a chat, completion or embedding request to an rkllm model before its answer starts, or the failed load of a `.gguf` model, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message:
+An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message:
 
 | Error | Status | `type` | `param` | `code` |
 |---|---|---|---|---|
@@ -180,6 +180,15 @@ An error that ends a chat, completion or embedding request to an rkllm model bef
 | Worker timeout (see "Worker timeouts") | 504 | `server_error` | `null` | `"timeout"` |
 | Embedding input too long with `"truncate": false` | 400 | `invalid_request_error` | `"input"` | `null` |
 | Embedding failed, or the worker closed its connection | 500 | `server_error` | `null` | `null` |
+| Empty `model` (`""`) (`/v1/completions`, `/v1/embeddings`; see below the table) | 400 | `invalid_request_error` | `"model"` | `null` |
+| No or empty `input` (`/v1/embeddings`) | 400 | `invalid_request_error` | `"input"` | `null` |
+| Any other error before the answer starts (message: the error's text) | 500 | `server_error` | `null` | `null` |
+| `.gguf` model, but the server was started without `--llamacpp` | 404 | `server_error` | `null` | `null` |
+| `.gguf` model unloaded right after it was loaded for this request | 500 | `server_error` | `null` | `null` |
+| `.gguf` model: the request to its llama-server failed (non-stream) | 500 | `server_error` | `null` | `null` |
+| `/v1/models/<id>`: no such model | 404 | `invalid_request_error` | `null` | `null` |
+
+A request without a `model` field fails before the empty-`model` check and gets the 500 "any other error". An empty `model` reaches that check only when no `.gguf` model is in the models directory; otherwise the request goes to the `.gguf` path.
 
 An error after a stream has started stays an error line of the stream (see "Worker timeouts").
 
