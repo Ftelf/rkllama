@@ -1,0 +1,268 @@
+"""
+Route-level characterization of the rkllm answers (issue #71).
+
+What a client gets from the chat, generate and embed routes of server.py, on /api and /v1,
+stream and non-stream, pinned byte for byte before the OpenAI conversion moves out of the
+endpoint handlers (server_utils.py) into the routes. The refactor must not change this file.
+
+The REAL route runs (server.py on the stubbed-import harness of test_gguf_proxy_busy.py)
+and calls the REAL endpoint handlers (server_utils.py, harness of test_tool_calls.py) with
+the REAL format_utils.py behind both; only the model worker is a scripted pipe
+(test_request_log.py). A server name that is the format_utils stub's object is replaced by
+the real function of that name, so a converter the routes import later is real here too.
+Clock and ids are frozen (server_utils.datetime, time.time, uuid.uuid4), so the bytes are
+the same on every run.
+
+Per case: the status, the exact body bytes, how the outer Response was built (mimetype /
+content_type), whether stream_with_context wrapped the body (only on /v1 streams) and the
+request log start line (endpoint, api=ollama on /api, api=openai on /v1). The bytes are
+those of the harness jsonify (json.dumps), not of Flask's: the same serializer runs before
+and after the refactor, so equal bytes mean equal answers.
+"""
+import datetime
+import itertools
+import logging
+import sys
+import types
+import uuid
+
+import pytest
+
+from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server
+from test_request_log import EmbeddingManager, ScriptedManager, one_start_and_one_end
+from test_tool_calls import _server_utils
+
+MODEL = "qwen-test"
+
+
+class FixedNow:
+    @staticmethod
+    def now():
+        return datetime.datetime(2026, 1, 2, 3, 4, 5, 678901)
+
+
+class RecordedResponse:
+    """flask.Response stand-in that keeps how it was built."""
+    def __init__(self, response=None, status=None, mimetype=None, content_type=None, **kwargs):
+        self.response = response
+        self.headers = {}
+        built = dict(status=status, mimetype=mimetype, content_type=content_type, **kwargs)
+        self.kwargs = {key: value for key, value in built.items() if value is not None}
+
+    def get_data(self):
+        return self.response
+
+
+class WithContext:
+    """What the stand-in stream_with_context returns: the wrapped generator, marked."""
+    def __init__(self, generator):
+        self.generator = generator
+
+    def __iter__(self):
+        return iter(self.generator)
+
+
+def _route(monkeypatch, tmp_path, worker, client_gone=False):
+    """server.py with the REAL handlers and converters; ``worker`` is the handlers' manager.
+    Returns (server, the list stream_with_context records its wrappers in)."""
+    sm = _server_utils(monkeypatch, [])
+    fu = sys.modules["rkllama.api.format_utils"]     # the REAL format_utils behind server_utils
+    sys.modules["rkllama.api.variables"].worker_manager_rkllm = worker
+    monkeypatch.setattr(sm, "datetime", types.SimpleNamespace(datetime=FixedNow))
+    monkeypatch.setattr(sm.time, "time", lambda: 1700000000.0)
+    ids = itertools.count()
+    monkeypatch.setattr(fu.uuid, "uuid4", lambda: uuid.UUID(int=next(ids)))
+    if client_gone:
+        # The client left while the stream waited for its first token (test_api_errors.py)
+        monkeypatch.setattr(sm, "_client_socket", lambda: object())
+        monkeypatch.setattr(sm, "_peer_closed", lambda sock: True)
+
+    server = _load_server(monkeypatch, tmp_path, FakeManager())
+    stub_server_utils = sys.modules["rkllama.api.server_utils"]
+    for name in ("ChatEndpointHandler", "GenerateEndpointHandler", "EmbedEndpointHandler"):
+        monkeypatch.setattr(stub_server_utils, name, getattr(sm, name), raising=False)
+    stub_format_utils = sys.modules["rkllama.api.format_utils"]
+    for name, value in vars(stub_format_utils).items():
+        if not name.startswith("__") and name in vars(server) and getattr(server, name) is value:
+            monkeypatch.setattr(server, name, getattr(fu, name))
+    monkeypatch.setattr(server, "is_gguf_model", lambda name: False)
+    monkeypatch.setattr(server, "get_property_modelfile", lambda *args: "")
+    monkeypatch.setattr(server, "get_model_full_options", lambda name, path, options: options)
+
+    wrapped = []
+
+    def stream_with_context(generator):
+        wrapped.append(WithContext(generator))
+        return wrapped[-1]
+
+    for module in (server, sm, fu):
+        monkeypatch.setattr(module, "Response", RecordedResponse, raising=False)
+        monkeypatch.setattr(module, "stream_with_context", stream_with_context, raising=False)
+    return server, wrapped
+
+
+def _answer(result):
+    """(status, body bytes, outer Response kwargs or None, outer body) of a route's answer."""
+    if isinstance(result, tuple):
+        response, status = result
+        return status, response.get_data(), None, response.response
+    body = b"".join(part.encode("utf-8") if isinstance(part, str) else part for part in result.response)
+    return 200, body, result.kwargs, result.response
+
+
+ROUTES = {
+    "chat": ("chat_ollama", "/api/chat", "/v1/chat/completions"),
+    "generate": ("generate_ollama", "/api/generate", "/v1/completions"),
+    "embed": ("embeddings_ollama", "/api/embed", "/v1/embeddings"),
+}
+
+
+def _request(endpoint, stream):
+    if endpoint == "chat":
+        return {"model": MODEL, "stream": stream, "think": False, "messages": [{"role": "user", "content": "q"}]}
+    if endpoint == "generate":
+        return {"model": MODEL, "stream": stream, "think": False, "prompt": "q"}
+    return {"model": MODEL, "input": "text"}
+
+
+# The answers on main 584ea37, before the refactor (issue #71)
+GOLDEN = {
+    'chat-ollama-complete': (200, (
+        b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", '
+        b'"message": {"role": "assistant", "content": "ab"}, "done_reason": "stop", "done": true, '
+        b'"total_duration": 0, "load_duration": 100000000, "prompt_eval_count": 7, '
+        b'"prompt_eval_duration": 10, "eval_count": 5, "eval_duration": 20}'
+    ), None),
+    'chat-ollama-stream': (200, (
+        b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", '
+        b'"message": {"role": "assistant", "content": "a"}, "done": false}\n'
+        b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", '
+        b'"message": {"role": "assistant", "content": "b"}, "done": false}\n'
+        b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", '
+        b'"message": {"role": "assistant", "content": ""}, "done": true, "done_reason": "stop", '
+        b'"total_duration": 0, "load_duration": 100000000, "prompt_eval_count": 7, '
+        b'"prompt_eval_duration": 10, "eval_count": 5, "eval_duration": 20}\n'
+    ), {'content_type': 'application/x-ndjson'}),
+    'chat-openai-complete': (200, (
+        b'{"id": "chatcmpl-00000000000000000000000000000000", "object": "chat.completion", '
+        b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, '
+        b'"message": {"role": "assistant", "content": "ab"}, "finish_reason": "stop"}], '
+        b'"usage": {"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 12, '
+        b'"tokens_per_second": 250000000.0, "prompt_eval_duration": 0.0, "eval_duration": 0.0, '
+        b'"total_duration": 0, "load_duration": 0.1}}'
+    ), None),
+    'chat-openai-stream': (200, (
+        b'data: {"id": "chatcmpl-00000000000000000000000000000000", "object": "chat.completion.chunk", '
+        b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, "delta": {"content": "a", '
+        b'"role": "assistant"}, "finish_reason": null}]}\n'
+        b'\n'
+        b'data: {"id": "chatcmpl-00000000000000000000000000000001", "object": "chat.completion.chunk", '
+        b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, "delta": {"content": "b", '
+        b'"role": "assistant"}, "finish_reason": null}]}\n'
+        b'\n'
+        b'data: {"id": "chatcmpl-00000000000000000000000000000002", "object": "chat.completion.chunk", '
+        b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, "delta": {"content": "", '
+        b'"role": "assistant"}, "finish_reason": "stop"}]}\n'
+        b'\n'
+        b'data: {"id": "chatcmpl-00000000000000000000000000000002", "object": "chat.completion.chunk", '
+        b'"created": 1700000000, "model": "qwen-test", "choices": [], "usage": {"prompt_tokens": 7, '
+        b'"completion_tokens": 5, "total_tokens": 12, "tokens_per_second": 250000000.0, '
+        b'"prompt_eval_duration": 0.0, "eval_duration": 0.0, "total_duration": 0, "load_duration": 0.1}}\n'
+        b'\n'
+        b'data: [DONE]\n'
+        b'\n'
+    ), {'mimetype': 'text/event-stream'}),
+    'generate-ollama-complete': (200, (
+        b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", "response": "ab", '
+        b'"done_reason": "stop", "done": true, "total_duration": 0, "load_duration": 100000000, '
+        b'"prompt_eval_count": 7, "prompt_eval_duration": 10, "eval_count": 5, "eval_duration": 20, '
+        b'"context": []}'
+    ), None),
+    'generate-ollama-stream': (200, (
+        b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", "response": "a", '
+        b'"done": false}\n'
+        b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", "response": "b", '
+        b'"done": false}\n'
+        b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", "response": "", '
+        b'"done": true, "done_reason": "stop", "total_duration": 0, "load_duration": 100000000, '
+        b'"prompt_eval_count": 7, "prompt_eval_duration": 10, "eval_count": 5, "eval_duration": 20}\n'
+    ), {'content_type': 'application/x-ndjson'}),
+    'generate-openai-complete': (200, (
+        b'{"id": "cmpl-00000000000000000000000000000000", "object": "text_completion", '
+        b'"created": 1700000000, "model": "qwen-test", "choices": [{"text": "ab", "index": 0, '
+        b'"logprobs": null, "finish_reason": "stop"}], "usage": {"prompt_tokens": 7, '
+        b'"completion_tokens": 5, "total_tokens": 12}}'
+    ), None),
+    'generate-openai-stream': (200, (
+        b'data: {"id": "chatcmpl-00000000000000000000000000000000", "object": "chat.completion.chunk", '
+        b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, "text": "a", '
+        b'"finish_reason": null}]}\n'
+        b'\n'
+        b'data: {"id": "chatcmpl-00000000000000000000000000000001", "object": "chat.completion.chunk", '
+        b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, "text": "b", '
+        b'"finish_reason": null}]}\n'
+        b'\n'
+        b'data: {"id": "chatcmpl-00000000000000000000000000000002", "object": "chat.completion.chunk", '
+        b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, "text": "", '
+        b'"finish_reason": "stop"}]}\n'
+        b'\n'
+        b'data: {"id": "chatcmpl-00000000000000000000000000000002", "object": "chat.completion.chunk", '
+        b'"created": 1700000000, "model": "qwen-test", "choices": []}\n'
+        b'\n'
+        b'data: [DONE]\n'
+        b'\n'
+    ), {'mimetype': 'text/event-stream'}),
+    'embed-ollama-complete': (200, (
+        b'{"model": "qwen-test", "embeddings": [[0.1, 0.2]], "total_duration": 0, '
+        b'"load_duration": 100000000, "prompt_eval_count": 3}'
+    ), None),
+    'embed-openai-complete': (200, (
+        b'{"object": "list", "data": [{"object": "embedding", "embedding": [0.1, 0.2], "index": 0}], '
+        b'"model": "qwen-test", "usage": {"prompt_tokens": 3, "total_tokens": 3}}'
+    ), None),
+}
+
+CASES = [(endpoint, api, stream) for endpoint in ("chat", "generate") for api in ("ollama", "openai")
+         for stream in (False, True)] + [("embed", api, False) for api in ("ollama", "openai")]
+
+
+def _case_id(endpoint, api, stream):
+    return f"{endpoint}-{api}-{'stream' if stream else 'complete'}"
+
+
+@pytest.mark.parametrize("endpoint, api, stream", CASES, ids=[_case_id(*case) for case in CASES])
+def test_route_answers_as_on_main(monkeypatch, tmp_path, caplog, endpoint, api, stream):
+    caplog.set_level(logging.INFO, logger="rkllama.request")
+    worker = EmbeddingManager([], "finished") if endpoint == "embed" else ScriptedManager(["a", "b"], "finished")
+    server, wrapped = _route(monkeypatch, tmp_path, worker)
+    route, api_path, openai_path = ROUTES[endpoint]
+    monkeypatch.setattr(server, "request", FakeRequest(openai_path if api == "openai" else api_path,
+                                                       _request(endpoint, stream)))
+
+    status, body, kwargs, outer_body = _answer(getattr(server, route)())
+
+    assert (status, body, kwargs) == GOLDEN[_case_id(endpoint, api, stream)]
+    if api == "openai" and stream:
+        assert len(wrapped) == 1 and outer_body is wrapped[0], "a /v1 stream goes out through stream_with_context"
+    else:
+        assert wrapped == [], "only a /v1 stream goes through stream_with_context"
+    start, _ = one_start_and_one_end(caplog)
+    assert (start["endpoint"], start["api"], start["model"]) == (endpoint, api, MODEL)
+
+
+@pytest.mark.parametrize("endpoint", ["chat", "generate"])
+def test_v1_stream_whose_client_left_before_the_first_token_answers_499_unconverted(
+        monkeypatch, tmp_path, caplog, endpoint):
+    caplog.set_level(logging.INFO, logger="rkllama.request")
+    server, wrapped = _route(monkeypatch, tmp_path, ScriptedManager([], "timeout"), client_gone=True)
+    route, _, openai_path = ROUTES[endpoint]
+    monkeypatch.setattr(server, "request", FakeRequest(openai_path, _request(endpoint, True)))
+
+    result = getattr(server, route)()
+
+    assert isinstance(result, tuple), "the 499 is the handler's (response, status) as it is"
+    status, body, kwargs, _ = _answer(result)
+    assert (status, body, kwargs) == (499, b'{"error": "The client disconnected before the first token."}', None)
+    assert wrapped == []
+    start, end = one_start_and_one_end(caplog)
+    assert (start["endpoint"], start["api"], end["outcome"]) == (endpoint, "openai", "client gone")
