@@ -200,12 +200,17 @@ def _with_loaded_model(endpoint):
     streamed answer outlives this call, so its generator ends the trace instead.
     The trace's api label is the keyword ``api`` the route passes (errors.OLLAMA, the
     default, or errors.OPENAI); it is taken out here and never reaches the handler,
-    which answers in Ollama's format only: the route converts a /v1 answer (issue #71)."""
+    which answers in Ollama's format only: the route converts a /v1 answer (issue #71).
+    The route passes that conversion as the keyword ``convert`` (taken out here too, None for
+    none); it runs on the handler's answer before the trace ends, so a conversion that raises
+    ends the trace as an error (over the handler's outcome) and its time is in the end line's
+    duration."""
     def decorator(handle_request):
         @functools.wraps(handle_request)
         def wrapper(cls, model_name, *args, **kwargs):
             manager = variables.worker_manager_rkllm
             trace = RequestTrace(endpoint, model_name, kwargs.pop("api", OLLAMA))
+            convert = kwargs.pop("convert", None)
             trace.start()
             try:
                 load_and_begin_request_or_error(model_name, kwargs.get("options"), request_id=trace.id)
@@ -214,6 +219,13 @@ def _with_loaded_model(endpoint):
                 raise
             try:
                 result = handle_request(cls, model_name, *args, _trace=trace, **kwargs)
+                if convert is not None:
+                    try:
+                        result = convert(result)
+                    except BaseException:
+                        # The handler's outcome (finished) is not what the client gets: it gets the error
+                        trace.outcome = ERROR
+                        raise
             except BaseException:
                 trace.end(ERROR)
                 raise

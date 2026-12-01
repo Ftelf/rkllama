@@ -28,7 +28,7 @@ import pytest
 import requests
 
 from test_gguf_proxy_busy import ERRORS, MODEL, PORT, FakeLlamaServerResponse, FakeManager, FakeRequest, _load_server
-from test_request_log import EmbeddingManager, ScriptedManager
+from test_request_log import EmbeddingManager, ScriptedManager, one_start_and_one_end
 from test_tool_calls import _server_utils
 
 TIMEOUT_HEADERS = {"x-should-retry": "false"}
@@ -469,8 +469,10 @@ def test_a_failing_openai_conversion_ends_in_the_route_catch_all(server, monkeyp
     monkeypatch.setattr(server, "get_model_full_options", lambda name, path, options: options)
     monkeypatch.setattr(server, "openai_to_ollama_chat_request", lambda d: d)
     monkeypatch.setattr(server, "openai_to_ollama_generate_request", lambda d: d)
+    # Applies the route's convert as _with_loaded_model does
     monkeypatch.setattr(sys.modules["rkllama.api.server_utils"], handler_name,
-                        types.SimpleNamespace(handle_request=lambda *a, **kw: ("body", 200)), raising=False)
+                        types.SimpleNamespace(handle_request=lambda *a, convert=None, **kw: convert(("body", 200))),
+                        raising=False)
     failure = RuntimeError("convert failed")
 
     def convert(*args, **kwargs):
@@ -481,3 +483,28 @@ def test_a_failing_openai_conversion_ends_in_the_route_catch_all(server, monkeyp
         getattr(server, route)()
     assert (info.value.status, info.value.message, info.value.type) == (500, "convert failed", "server_error")
     assert info.value.__cause__ is failure
+
+
+@pytest.mark.parametrize("route, handler_name, path, converter, data", CONVERTING_ROUTES,
+                         ids=[r[0] for r in CONVERTING_ROUTES])
+def test_a_failing_openai_conversion_is_logged_as_an_error(monkeypatch, tmp_path, caplog, route, handler_name,
+                                                           path, converter, data):
+    """Issue #71: the /v1 conversion runs before the request's trace ends, so a conversion
+    that raises ends it with outcome=error, not with the handler's finished. REAL route,
+    _with_loaded_model and handler (harness of test_answer_at_route.py)."""
+    from test_answer_at_route import MODEL as ROUTE_MODEL, _route
+    caplog.set_level(logging.INFO, logger="rkllama.request")
+    worker = EmbeddingManager([], "finished") if route == "embeddings_ollama" else ScriptedManager(["a"], "finished")
+    server, _ = _route(monkeypatch, tmp_path, worker)
+    monkeypatch.setattr(server, "request", FakeRequest(path, dict(data, model=ROUTE_MODEL, stream=False)))
+    failure = RuntimeError("convert failed")
+
+    def convert(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(server, converter, convert)
+    with pytest.raises(server.ApiError) as info:
+        getattr(server, route)()
+    assert info.value.status == 500 and info.value.__cause__ is failure
+    start, end = one_start_and_one_end(caplog)
+    assert (start["api"], end["outcome"]) == ("openai", "error")
