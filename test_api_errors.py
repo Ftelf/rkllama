@@ -14,16 +14,20 @@ docs/specs ollama docs/api/errors.mdx "Error messages" for /api.
   protocol, its status and headers.
 - server.py runs on the stubbed-import harness of test_gguf_proxy_busy.py: the registered
   handler under a fake request path, the route catch-alls, and the .gguf proxy load.
+- Issue #70: the route-level errors of server.py (missing model / input, the catch-alls,
+  the .gguf proxy, /v1/models/<id>) raise ApiError too, on the same harness.
 """
 import importlib.util
 import inspect
 import json
+import logging
 import sys
 import types
 
 import pytest
+import requests
 
-from test_gguf_proxy_busy import ERRORS, MODEL, FakeManager, FakeRequest, _load_server
+from test_gguf_proxy_busy import ERRORS, MODEL, PORT, FakeLlamaServerResponse, FakeManager, FakeRequest, _load_server
 from test_request_log import EmbeddingManager, ScriptedManager
 from test_tool_calls import _server_utils
 
@@ -288,11 +292,15 @@ def test_a_route_lets_an_api_error_through_to_the_handler(server, monkeypatch, r
 
 
 @pytest.mark.parametrize("route, handler_name, path, data", ROUTES, ids=[r[0] for r in ROUTES])
-def test_a_route_still_answers_any_other_exception_with_500(server, monkeypatch, route, handler_name, path, data):
-    """Positive control: the stubs reach the handler call inside the route's try."""
-    response, status = _route_with_handler(server, monkeypatch, route, handler_name, path, data, RuntimeError("boom"))
-    assert status == 500
-    assert json.loads(response.response) == {"error": "boom"}
+def test_a_route_turns_any_other_exception_into_a_500_api_error(server, monkeypatch, route, handler_name, path, data):
+    """Issue #70: the catch-all raises ApiError(500, str(e)) from e. Also the positive control
+    that the stubs reach the handler call inside the route's try."""
+    boom = RuntimeError("boom")
+    with pytest.raises(server.ApiError) as info:
+        _route_with_handler(server, monkeypatch, route, handler_name, path, data, boom)
+    assert (info.value.status, info.value.message, info.value.type) == (500, "boom", "server_error")
+    assert (info.value.param, info.value.code, info.value.headers) == (None, None, None)
+    assert info.value.__cause__ is boom
 
 
 def test_a_gguf_model_that_cannot_load_raises_and_is_not_released(server, manager, monkeypatch):
@@ -303,3 +311,133 @@ def test_a_gguf_model_that_cannot_load_raises_and_is_not_released(server, manage
         server.forward_request_to_llama_cpp_worker(True, request)
     assert info.value.status == 500
     assert manager.end_calls == 0, "a model that did not load was never marked busy"
+
+
+# --- server.py: route-level errors (issue #70) -------------------------------------------
+
+def _route(server, monkeypatch, route, path, data):
+    """Run ``route`` for a rkllm model under ``path`` with ``data`` as the request body."""
+    monkeypatch.setattr(server, "request", FakeRequest(path, data))
+    monkeypatch.setattr(server, "is_gguf_model", lambda name: False)
+    monkeypatch.setattr(server, "get_model_full_options", lambda name, path, options: options)
+    monkeypatch.setattr(server, "openai_to_ollama_chat_request", lambda data: data)
+    monkeypatch.setattr(server, "openai_to_ollama_generate_request", lambda data: data)
+    return getattr(server, route)()
+
+
+def assert_api_error(err, status, message, type="server_error", param=None):
+    assert (err.status, err.message, err.type, err.param, err.code, err.headers) == (status, message, type, param, None, None)
+
+
+MISSING = [("generate_ollama", "/api/generate", {"model": "", "prompt": "q"}, "Missing model name", "model"),
+           ("generate_ollama", "/v1/completions", {"model": "", "prompt": "q"}, "Missing model name", "model"),
+           ("embeddings_ollama", "/api/embed", {"model": "", "input": "q"}, "Missing model name", "model"),
+           ("embeddings_ollama", "/v1/embeddings", {"model": "", "input": "q"}, "Missing model name", "model"),
+           ("embeddings_ollama", "/api/embed", {"model": "m", "input": ""}, "Missing input", "input"),
+           ("embeddings_ollama", "/v1/embeddings", {"model": "m"}, "Missing input", "input")]
+
+
+@pytest.mark.parametrize("route, path, data, message, param", MISSING, ids=[f"{m[1]}-{m[4]}" for m in MISSING])
+def test_a_missing_model_or_input_is_400_invalid_request(server, monkeypatch, route, path, data, message, param):
+    with pytest.raises(server.ApiError) as info:
+        _route(server, monkeypatch, route, path, data)
+    assert_api_error(info.value, 400, message, "invalid_request_error", param)
+
+
+def test_the_chat_catch_all_still_logs_the_exception(server, monkeypatch, caplog):
+    route, handler_name, path, data = ROUTES[0]
+    boom = RuntimeError("boom")
+    caplog.set_level(logging.ERROR, logger="rkllama.server")
+    with pytest.raises(server.ApiError) as info:
+        _route_with_handler(server, monkeypatch, route, handler_name, path, data, boom)
+    assert info.value.__cause__ is boom
+    records = [r for r in caplog.records if r.name == "rkllama.server" and r.getMessage() == "Error in chat_ollama"]
+    assert len(records) == 1
+    assert records[0].exc_info[1] is boom
+
+
+def _gguf_chat(stream=False):
+    return FakeRequest("/v1/chat/completions",
+                       {"model": MODEL, "stream": stream, "messages": [{"role": "user", "content": "hi"}]})
+
+
+def test_a_gguf_model_without_llamacpp_is_404_server_error(server, manager, monkeypatch, tmp_path, caplog):
+    import rkllama.config
+    monkeypatch.setattr(rkllama.config, "get_path", lambda key: None if key == "llamacpp" else str(tmp_path))
+    caplog.set_level(logging.ERROR, logger="rkllama.server")
+    with pytest.raises(server.ApiError) as info:
+        server.forward_request_to_llama_cpp_worker(True, _gguf_chat())
+    assert_api_error(info.value, 404,
+                     "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server")
+    assert (manager.begin_calls, manager.end_calls) == (0, 0)
+    assert [r.getMessage() for r in caplog.records if r.name == "rkllama.server"] == [
+        "llama-server bin directory not exists defined"]
+
+
+def test_a_gguf_worker_gone_is_500_raised_once_and_released_once(server, manager, caplog):
+    manager.add_loaded_worker(MODEL, PORT)
+    manager.unload_inside_busy_mark = True
+    caplog.set_level(logging.DEBUG, logger="rkllama.server")
+    with pytest.raises(server.ApiError) as info:
+        server.forward_request_to_llama_cpp_worker(True, _gguf_chat())
+    assert_api_error(info.value, 500,
+                     f"Model '{MODEL}' is not loaded (it may have been unloaded meanwhile). Try again.")
+    assert info.value.__cause__ is None, "not re-wrapped by the proxy's catch-all"
+    assert (manager.begin_calls, manager.end_calls, manager.busy[MODEL]) == (1, 1, 0)
+    assert not [r for r in caplog.records if r.getMessage().startswith("Error routing to llama-server")]
+
+
+def test_a_gguf_proxy_failure_is_500_logged_and_released_once(server, manager, monkeypatch, caplog):
+    manager.add_loaded_worker(MODEL, PORT)
+    refused = requests.ConnectionError("connection refused")
+
+    def fake_post(url, **kwargs):
+        raise refused
+
+    monkeypatch.setattr(server.requests, "post", fake_post)
+    caplog.set_level(logging.ERROR, logger="rkllama.server")
+    with pytest.raises(server.ApiError) as info:
+        server.forward_request_to_llama_cpp_worker(True, _gguf_chat())
+    assert_api_error(info.value, 500, "connection refused")
+    assert info.value.__cause__ is refused
+    assert (manager.begin_calls, manager.end_calls, manager.busy[MODEL]) == (1, 1, 0)
+    assert [r.getMessage() for r in caplog.records if r.name == "rkllama.server"] == [
+        "Error routing to llama-server: connection refused"]
+
+
+def test_a_gguf_proxy_answer_is_still_returned(server, manager, monkeypatch):
+    """Positive control for the proxy tests above: the same request with a llama-server that answers."""
+    manager.add_loaded_worker(MODEL, PORT)
+    monkeypatch.setattr(server.requests, "post", lambda url, **kwargs: FakeLlamaServerResponse([]))
+    content, status = server.forward_request_to_llama_cpp_worker(True, _gguf_chat())
+    assert status == 200
+    assert manager.end_calls == 1
+
+
+@pytest.fixture
+def models_dir(tmp_path):
+    model = tmp_path / "known"
+    model.mkdir()
+    (model / "known.rkllm").write_bytes(b"")
+    return tmp_path
+
+
+def test_an_openai_model_that_exists_is_returned(server, models_dir):
+    """Positive control: the route finds a model in the stubbed models directory."""
+    response, status = server.list_openai_model("known")
+    assert status == 200
+    assert json.loads(response.response)["id"] == "known"
+
+
+def test_an_unknown_openai_model_is_404_invalid_request(server, models_dir):
+    with pytest.raises(server.ApiError) as info:
+        server.list_openai_model("unknown")
+    assert_api_error(info.value, 404, "Model 'unknown' not found", "invalid_request_error")
+
+
+def test_an_openai_model_without_a_models_directory_is_404_invalid_request(server, monkeypatch, tmp_path):
+    import rkllama.config
+    monkeypatch.setattr(rkllama.config, "get_path", lambda key: str(tmp_path / "missing"))
+    with pytest.raises(server.ApiError) as info:
+        server.list_openai_model("known")
+    assert_api_error(info.value, 404, "Model 'known' not found", "invalid_request_error")

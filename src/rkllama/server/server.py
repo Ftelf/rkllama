@@ -504,7 +504,7 @@ def list_openai_model(model_name):
     
     # Check if models exists
     if not os.path.exists(models_dir):
-        return jsonify({"error": f"Model '{model_name}' not found"}), 404
+        raise ApiError(404, f"Model '{model_name}' not found", type="invalid_request_error")
 
     # Loop over the available models to search for the required one
     for subdir in os.listdir(models_dir):
@@ -522,7 +522,7 @@ def list_openai_model(model_name):
                           "owned_by": "rkllama"
                     }), 200     
                     
-    return jsonify({"error": f"Model '{model_name}' not found"}), 404
+    raise ApiError(404, f"Model '{model_name}' not found", type="invalid_request_error")
 
 
 # Ollama API compatibility routes
@@ -1088,7 +1088,7 @@ def generate_ollama():
             logger.debug(f"API generate request data: {data}")
 
         if not model_name:
-            return jsonify({"error": "Missing model name"}), 400
+            raise ApiError(400, "Missing model name", type="invalid_request_error", param="model")
 
         if not prompt:
             # Ollama Unload model Standard when no prompt in generate
@@ -1124,7 +1124,7 @@ def generate_ollama():
     except Exception as e:
         if DEBUG_MODE:
             logger.exception(f"Error in generate_ollama: {str(e)}")
-        return jsonify({"error": str(e)}), 500
+        raise ApiError(500, str(e)) from e
 
 
 # Also update the chat endpoint for consistency
@@ -1229,7 +1229,7 @@ def chat_ollama():
         raise   # answered by handle_api_error
     except Exception as e:
         logger.exception("Error in chat_ollama")
-        return jsonify({"error": str(e)}), 500
+        raise ApiError(500, str(e)) from e
 
 
 # Only include debug endpoint if in debug mode
@@ -1286,10 +1286,10 @@ def embeddings_ollama():
             logger.debug(f"API embedding request data: {data}")
 
         if not model_name:
-            return jsonify({"error": "Missing model name"}), 400
+            raise ApiError(400, "Missing model name", type="invalid_request_error", param="model")
 
         if not input_text:
-            return jsonify({"error": "Missing input"}), 400
+            raise ApiError(400, "Missing input", type="invalid_request_error", param="input")
 
         # Get all model options
         options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
@@ -1312,7 +1312,7 @@ def embeddings_ollama():
     except Exception as e:
         if DEBUG_MODE:
             logger.exception(f"Error in embeddings_ollama: {str(e)}")
-        return jsonify({"error": str(e)}), 500
+        raise ApiError(500, str(e)) from e
 
 
 # Version endpoint for Ollama API compatibility
@@ -1563,7 +1563,7 @@ def forward_request_to_llama_cpp_worker(is_openai_request,request):
     # Check if llama.cpp directory exists defined
     if not rkllama.config.get_path("llamacpp"):
         logger.exception("llama-server bin directory not exists defined")
-        return jsonify({"error": "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server"}), 404
+        raise ApiError(404, "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server")
     
     # Get the data of the request
     data = request.get_json(force=True)
@@ -1612,7 +1612,7 @@ def forward_request_to_llama_cpp_worker(is_openai_request,request):
         # unload, memory eviction, dead-worker reap do not check the busy count)
         worker = variables.worker_manager_rkllm.workers.get(model_name)
         if worker is None:
-            return jsonify({"error": f"Model '{model_name}' is not loaded (it may have been unloaded meanwhile). Try again."}), 500
+            raise ApiError(500, f"Model '{model_name}' is not loaded (it may have been unloaded meanwhile). Try again.")
 
         # Make the request for llama.cpp
         proxy_route_url = f"http://localhost:{worker.worker_model_info.llama_cpp_port}{final_request_path}"
@@ -1716,9 +1716,11 @@ def forward_request_to_llama_cpp_worker(is_openai_request,request):
                 # Return the complete response 
                 return content, response.status_code
 
+    except ApiError:
+        raise   # answered by handle_api_error
     except Exception as e:
         logger.error(f"Error routing to llama-server: {e}")
-        return jsonify({"error": str(e)}), 500
+        raise ApiError(500, str(e)) from e
     finally:
         if not released_by_stream:
             variables.worker_manager_rkllm.end_request(model_name)

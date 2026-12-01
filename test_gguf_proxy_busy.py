@@ -200,15 +200,16 @@ def _chat(stream):
 # --- tests -----------------------------------------------------------------------------
 
 def test_model_unloaded_after_busy_mark_answers_500_and_releases_once(server, manager):
-    """Issue #57: the worker entry is gone when the port is looked up."""
+    """Issue #57: the worker entry is gone when the port is looked up. The 500 is an
+    ApiError (issue #70), answered by server.handle_api_error."""
     manager.add_loaded_worker(MODEL, PORT)
     manager.unload_inside_busy_mark = True
 
-    result = server.forward_request_to_llama_cpp_worker(True, _chat(stream=False))
+    with pytest.raises(server.ApiError) as info:
+        server.forward_request_to_llama_cpp_worker(True, _chat(stream=False))
 
-    response, status = result
-    assert status == 500
-    assert MODEL in json.loads(response.response)["error"]
+    assert info.value.status == 500
+    assert MODEL in info.value.message
     assert manager.begin_calls == 1
     assert manager.end_calls == 1
     assert manager.busy[MODEL] == 0
