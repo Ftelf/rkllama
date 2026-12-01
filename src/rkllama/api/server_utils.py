@@ -11,11 +11,11 @@ import socket
 import rkllama.api.variables as variables
 from .worker import worker_error_message, WORKER_TASK_ERROR
 from transformers import AutoTokenizer
-from flask import jsonify, Response, stream_with_context
-from .format_utils import create_format_instruction, validate_format_response, get_tool_calls, extract_tool_calls, handle_ollama_response, handle_ollama_embedding_response, get_base64_image_from_pil, get_url_image_from_pil
+from flask import jsonify, Response
+from .format_utils import create_format_instruction, validate_format_response, get_tool_calls, extract_tool_calls, get_base64_image_from_pil, get_url_image_from_pil
 from .model_utils import get_property_modelfile, context_length_from_options, prompt_too_long_message
 from .worker import ModelSlotsBusy
-from .errors import ApiError
+from .errors import ApiError, OLLAMA
 from .request_log import (RequestTrace, NULL_TRACE, traced_stream, outcome_of_final_stats,
                           TIMED_OUT, WORKER_DEAD, ERROR, FINISHED, CLIENT_GONE)
 import rkllama.config
@@ -197,12 +197,15 @@ def _with_loaded_model(endpoint):
     Also owns the request's trace (request_log.RequestTrace, ``endpoint`` is its
     label): the start line first, the end line when the handler is done or raised
     (an ApiError of the handler included: the server's error handler answers it). A
-    streamed answer outlives this call, so its generator ends the trace instead."""
+    streamed answer outlives this call, so its generator ends the trace instead.
+    The trace's api label is the keyword ``api`` the route passes (errors.OLLAMA, the
+    default, or errors.OPENAI); it is taken out here and never reaches the handler,
+    which answers in Ollama's format only: the route converts a /v1 answer (issue #71)."""
     def decorator(handle_request):
         @functools.wraps(handle_request)
         def wrapper(cls, model_name, *args, **kwargs):
             manager = variables.worker_manager_rkllm
-            trace = RequestTrace(endpoint, model_name, "openai" if kwargs.get("is_openai_request") else "ollama")
+            trace = RequestTrace(endpoint, model_name, kwargs.pop("api", OLLAMA))
             trace.start()
             try:
                 load_and_begin_request_or_error(model_name, kwargs.get("options"), request_id=trace.id)
@@ -472,8 +475,9 @@ class ChatEndpointHandler(EndpointHandler):
         
     @classmethod
     @_with_loaded_model("chat")
-    def handle_request(cls, model_name, messages, system="", stream=True, format_spec=None, options=None, tools=None, enable_thinking=False, is_openai_request=False, images=None, _trace=None):
-        """Process a chat request with proper format handling"""
+    def handle_request(cls, model_name, messages, system="", stream=True, format_spec=None, options=None, tools=None, enable_thinking=False, images=None, _trace=None):
+        """Process a chat request with proper format handling. Answers in Ollama's format; the route
+        converts a /v1 answer (format_utils.openai_answer)."""
         trace = _trace if _trace is not None else NULL_TRACE
         
         original_system = variables.system
@@ -519,26 +523,12 @@ class ChatEndpointHandler(EndpointHandler):
             if stream:
                 ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
                                           format_spec, tools, enable_thinking, images, prompt_cache_file, options, trace)
-                if isinstance(ollama_chunk, tuple):
-                    # The client left before the stream started: the answer as it is
-                    return ollama_chunk
-                if is_openai_request:
-
-                    # Use unified handler
-                    result = handle_ollama_response(ollama_chunk, stream=stream, is_chat=True)
-
-                    # Convert Ollama streaming response to OpenAI format
-                    ollama_chunk = Response(stream_with_context(result), mimetype="text/event-stream")
-                
-                # Return Ollama streaming response
+                # Return Ollama streaming response, or the (response, status) tuple of a client
+                # that left before the stream started
                 return ollama_chunk
             else:
                 ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
                                          format_spec, tools, enable_thinking,images, prompt_cache_file, options, trace)
-                
-                if is_openai_request and code == 200:
-                    # Convert Ollama response to OpenAI format
-                    ollama_response = handle_ollama_response(ollama_response, stream=stream, is_chat=True)
 
                 # Return Ollama response
                 return ollama_response, code
@@ -925,8 +915,9 @@ class GenerateEndpointHandler(EndpointHandler):
     
     @classmethod
     @_with_loaded_model("generate")
-    def handle_request(cls, model_name, prompt, system="", stream=True, format_spec=None, options=None,enable_thinking=False, is_openai_request=False, images=None, _trace=None):
-        """Process a generate request with proper format handling"""
+    def handle_request(cls, model_name, prompt, system="", stream=True, format_spec=None, options=None,enable_thinking=False, images=None, _trace=None):
+        """Process a generate request with proper format handling. Answers in Ollama's format; the route
+        converts a /v1 answer (format_utils.openai_answer)."""
         trace = _trace if _trace is not None else NULL_TRACE
         messages = [{"role": "user", "content": prompt}]
         
@@ -974,26 +965,12 @@ class GenerateEndpointHandler(EndpointHandler):
             if stream:
                 ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
                                            format_spec, enable_thinking, images, None, options, trace) # No cache for generation (it is not a chat conversation)
-                if isinstance(ollama_chunk, tuple):
-                    # The client left before the stream started: the answer as it is
-                    return ollama_chunk
-                if is_openai_request:
-
-                    # Use unified handler
-                    result = handle_ollama_response(ollama_chunk, stream=stream, is_chat=False)
-
-                    # Convert Ollama streaming response to OpenAI format
-                    ollama_chunk = Response(stream_with_context(result), mimetype="text/event-stream")
-                
-                # Return Ollama streaming response
+                # Return Ollama streaming response, or the (response, status) tuple of a client
+                # that left before the stream started
                 return ollama_chunk
             else:
                 ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
                                           format_spec, enable_thinking, images, None, options, trace) # No cache for generation (it is not a chat conversation)
-                
-                if is_openai_request and code == 200:
-                    # Convert Ollama response to OpenAI format
-                    ollama_response = handle_ollama_response(ollama_response, stream=stream, is_chat=False)
 
                 # Return Ollama response
                 return ollama_response, code
@@ -1311,8 +1288,9 @@ class EmbedEndpointHandler(EndpointHandler):
     
     @classmethod
     @_with_loaded_model("embed")
-    def handle_request(cls, model_name, input_text, truncate=True, keep_alive=None, options=None, is_openai_request=False, _trace=None):
-        """Process a generate request with proper format handling"""
+    def handle_request(cls, model_name, input_text, truncate=True, keep_alive=None, options=None, _trace=None):
+        """Process a generate request with proper format handling. Answers in Ollama's format; the
+        route converts a /v1 answer (format_utils.handle_ollama_embedding_response)."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         if DEBUG_MODE:
@@ -1322,10 +1300,6 @@ class EmbedEndpointHandler(EndpointHandler):
 
         # Ollama request handling
         ollama_response, code =  cls.handle_complete(model_name, input_text, options, trace, truncate)
-
-        if is_openai_request and code == 200:
-            # Convert Ollama response to OpenAI format
-            ollama_response = handle_ollama_embedding_response(ollama_response)
 
         # Return Ollama response
         return ollama_response, code

@@ -21,7 +21,7 @@ import sys
 import pytest
 
 from test_request_log import END, FINISHED, ScriptedManager as _ScriptedManager, ScriptedPipe, request_lines
-from test_tool_calls import _server_utils, answer_of
+from test_tool_calls import _server_utils, answer_of, route_answer
 
 
 class ScriptedManager(_ScriptedManager):
@@ -48,11 +48,12 @@ def sm(monkeypatch, caplog):
 
 def call(sm, name, manager, openai):
     sm.variables.worker_manager_rkllm = manager
+    api = "openai" if openai else "ollama"
     if name == "chat":
-        return answer_of(sm, lambda: sm.ChatEndpointHandler.handle_request(
-            "qwen-test", [{"role": "user", "content": "q"}], stream=True, is_openai_request=openai), openai)
-    return answer_of(sm, lambda: sm.GenerateEndpointHandler.handle_request(
-        "qwen-test", "q", stream=True, is_openai_request=openai), openai)
+        return answer_of(sm, lambda: route_answer(sm.ChatEndpointHandler.handle_request(
+            "qwen-test", [{"role": "user", "content": "q"}], stream=True, api=api), openai, True, is_chat=True), openai)
+    return answer_of(sm, lambda: route_answer(sm.GenerateEndpointHandler.handle_request(
+        "qwen-test", "q", stream=True, api=api), openai, True, is_chat=False), openai)
 
 
 def read_stream(result, openai):

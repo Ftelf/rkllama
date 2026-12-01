@@ -141,14 +141,31 @@ def answer_of(server_utils, call, openai=False):
         return response, error.status
 
 
+def route_answer(answer, openai, stream, is_chat):
+    """``answer`` of the chat (``is_chat``) or generate handler as its route (server.py) sends it:
+    on /v1 converted by the REAL format_utils.openai_answer (issue #71), on /api as it is."""
+    if not openai:
+        return answer
+    return sys.modules["rkllama.api.format_utils"].openai_answer(answer, stream, is_chat)
+
+
+def embed_route_answer(answer, openai):
+    """``answer`` (response, status) of the embed handler as its route (server.py) sends it: a /v1
+    200 body converted by the REAL format_utils.handle_ollama_embedding_response (issue #71)."""
+    response, code = answer
+    if openai and code == 200:
+        response = sys.modules["rkllama.api.format_utils"].handle_ollama_embedding_response(response)
+    return response, code
+
+
 def _chat(monkeypatch, tokens, tools, stream=False, openai=False, enable_thinking=False):
     """Run one /api/chat (or /v1/chat/completions) request through ChatEndpointHandler.
     Non-stream: the response body as a dict. Stream: the list of chunks (dicts for
     Ollama NDJSON lines, dicts of the `data:` payloads for OpenAI SSE)."""
     server_utils = _server_utils(monkeypatch, tokens)
-    result = server_utils.ChatEndpointHandler.handle_request(
-        "qwen-test", [{"role": "user", "content": "q"}], stream=stream, tools=tools, is_openai_request=openai,
-        enable_thinking=enable_thinking)
+    result = route_answer(server_utils.ChatEndpointHandler.handle_request(
+        "qwen-test", [{"role": "user", "content": "q"}], stream=stream, tools=tools,
+        enable_thinking=enable_thinking, api="openai" if openai else "ollama"), openai, stream, is_chat=True)
     if not stream:
         response, code = result
         assert code == 200

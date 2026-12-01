@@ -17,7 +17,7 @@ import sys
 import pytest
 
 from test_request_log import END, ScriptedManager as _ScriptedManager, request_lines
-from test_tool_calls import _server_utils, answer_of
+from test_tool_calls import _server_utils, answer_of, route_answer
 
 TIMEOUT_TEXT = "Aborted inference by Timeout"
 
@@ -44,11 +44,12 @@ def sm(monkeypatch, caplog):
 
 def call(sm, name, manager, openai):
     sm.variables.worker_manager_rkllm = manager
+    api = "openai" if openai else "ollama"
     if name == "chat":
-        return answer_of(sm, lambda: sm.ChatEndpointHandler.handle_request(
-            "qwen-test", [{"role": "user", "content": "q"}], stream=False, is_openai_request=openai), openai)
-    return answer_of(sm, lambda: sm.GenerateEndpointHandler.handle_request(
-        "qwen-test", "q", stream=False, is_openai_request=openai), openai)
+        return answer_of(sm, lambda: route_answer(sm.ChatEndpointHandler.handle_request(
+            "qwen-test", [{"role": "user", "content": "q"}], stream=False, api=api), openai, False, is_chat=True), openai)
+    return answer_of(sm, lambda: route_answer(sm.GenerateEndpointHandler.handle_request(
+        "qwen-test", "q", stream=False, api=api), openai, False, is_chat=False), openai)
 
 
 ROUTES = [("chat", False), ("chat", True), ("generate", False), ("generate", True)]

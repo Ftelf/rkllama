@@ -6,7 +6,7 @@ import re
 import copy
 import uuid
 import time
-from flask import jsonify
+from flask import jsonify, Response, stream_with_context
 import cv2
 import numpy as np
 import os
@@ -832,6 +832,25 @@ def handle_ollama_embedding_response(response):
 
     # CHeck if cht or generate response
     return jsonify(ollama_embedding_to_openai_v1_embeddingns(ollama_response))
+
+
+def openai_answer(answer, stream, is_chat):
+    """The /v1 answer of a chat (``is_chat``) or generate request, from the Ollama answer of its
+    endpoint handler; the route converts it (issue #71).
+
+    - stream: the Ollama stream (a Response) as OpenAI SSE chunks. A (response, status) tuple is
+      the answer of a stream whose client left before it started: passed on as it is.
+    - non-stream: (response, status); only a 200 body is converted.
+    """
+    if stream:
+        if isinstance(answer, tuple):
+            return answer
+        return Response(stream_with_context(handle_ollama_response(answer, stream=True, is_chat=is_chat)),
+                        mimetype="text/event-stream")
+    response, code = answer
+    if code == 200:
+        response = handle_ollama_response(response, stream=False, is_chat=is_chat)
+    return response, code
 
 
 

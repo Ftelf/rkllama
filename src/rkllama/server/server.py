@@ -14,14 +14,14 @@ from rkllama.api.rkllm import *
 from rkllama.api.process import Request
 import rkllama.api.variables as variables
 from rkllama.api.debug_utils import check_response_format
-from rkllama.api.format_utils import strtobool, openai_to_ollama_chat_request, openai_to_ollama_generate_request, ollama_to_openai_chat, openai_to_ollama_response, OpenAIToOllamaStreamConverter
+from rkllama.api.format_utils import strtobool, openai_to_ollama_chat_request, openai_to_ollama_generate_request, ollama_to_openai_chat, openai_to_ollama_response, OpenAIToOllamaStreamConverter, openai_answer, handle_ollama_embedding_response
 from rkllama.api.model_utils import (
     extract_model_details, 
     get_huggingface_model_info,
     get_property_modelfile, get_model_full_options, modelfile_context_length, find_rkllm_model_name, is_rkllm_model, is_gguf_model, get_gguf_model_path
 )
 from rkllama.api.worker import WorkerManager
-from rkllama.api.errors import ApiError, protocol_of, error_body
+from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI
 
 # Import the config module
 import rkllama.config
@@ -1108,7 +1108,7 @@ def generate_ollama():
 
         # DIRECTLY use the GenerateEndpointHandler instead of the process_ollama_generate_request wrapper
         from rkllama.api.server_utils import GenerateEndpointHandler
-        return GenerateEndpointHandler.handle_request(
+        answer = GenerateEndpointHandler.handle_request(
             model_name=model_name,
             prompt=prompt,
             system=system,
@@ -1116,9 +1116,13 @@ def generate_ollama():
             format_spec=format_spec,
             options=options,
             enable_thinking=enable_thinking,
-            is_openai_request=is_openai_request,
-            images=images
+            images=images,
+            api=OPENAI if is_openai_request else OLLAMA
         )
+        if is_openai_request:
+            # The handler answers in Ollama's format: convert it to OpenAI's
+            answer = openai_answer(answer, stream, is_chat=False)
+        return answer
     except ApiError:
         raise   # answered by handle_api_error
     except Exception as e:
@@ -1213,7 +1217,7 @@ def chat_ollama():
 
         # Process the request
         from rkllama.api.server_utils import ChatEndpointHandler
-        return ChatEndpointHandler.handle_request(
+        answer = ChatEndpointHandler.handle_request(
               model_name=model_name,
               messages=messages,
               system=system,
@@ -1222,8 +1226,12 @@ def chat_ollama():
               options=options,
               tools=tools,
               enable_thinking=enable_thinking,
-              is_openai_request=is_openai_request,
-              images=images)
+              images=images,
+              api=OPENAI if is_openai_request else OLLAMA)
+        if is_openai_request:
+            # The handler answers in Ollama's format: convert it to OpenAI's
+            answer = openai_answer(answer, stream, is_chat=True)
+        return answer
 
     except ApiError:
         raise   # answered by handle_api_error
@@ -1299,14 +1307,18 @@ def embeddings_ollama():
 
         # DIRECTLY use the EmbedEndpointHandler instead of the process_ollama_generate_request wrapper
         from rkllama.api.server_utils import EmbedEndpointHandler
-        return EmbedEndpointHandler.handle_request(
+        answer, code = EmbedEndpointHandler.handle_request(
             model_name=model_name,
             input_text=input_text,
             truncate=truncate,
             keep_alive=keep_alive,
             options=options,
-            is_openai_request=is_openai_request
+            api=OPENAI if is_openai_request else OLLAMA
         )
+        if is_openai_request and code == 200:
+            # The handler answers in Ollama's format: convert it to OpenAI's
+            answer = handle_ollama_embedding_response(answer)
+        return answer, code
     except ApiError:
         raise   # answered by handle_api_error
     except Exception as e:

@@ -15,7 +15,7 @@ import sys
 
 import pytest
 
-from test_tool_calls import _server_utils, answer_of
+from test_tool_calls import _server_utils, answer_of, route_answer
 
 FINISHED = "<RKLLM_TASK_FINISHED>"
 ERROR_SENTINEL = "<RKLLM_TASK_ERROR>"
@@ -133,17 +133,18 @@ def one_start_and_one_end(caplog):
     return starts[0], ends[0]
 
 
-def chat(sm, manager, stream, tokens=("a", "b"), options=None, **kwargs):
+def chat(sm, manager, stream, tokens=("a", "b"), options=None, openai=False, **kwargs):
     sm.variables.worker_manager_rkllm = manager
-    return answer_of(sm, lambda: sm.ChatEndpointHandler.handle_request(
-        "qwen-test", [{"role": "user", "content": "q"}], stream=stream, options=options, **kwargs),
-        kwargs.get("is_openai_request", False))
+    return answer_of(sm, lambda: route_answer(sm.ChatEndpointHandler.handle_request(
+        "qwen-test", [{"role": "user", "content": "q"}], stream=stream, options=options,
+        api="openai" if openai else "ollama", **kwargs), openai, stream, is_chat=True), openai)
 
 
-def generate(sm, manager, stream, options=None, **kwargs):
+def generate(sm, manager, stream, options=None, openai=False, **kwargs):
     sm.variables.worker_manager_rkllm = manager
-    return answer_of(sm, lambda: sm.GenerateEndpointHandler.handle_request(
-        "qwen-test", "q", stream=stream, options=options, **kwargs), kwargs.get("is_openai_request", False))
+    return answer_of(sm, lambda: route_answer(sm.GenerateEndpointHandler.handle_request(
+        "qwen-test", "q", stream=stream, options=options, api="openai" if openai else "ollama", **kwargs),
+        openai, stream, is_chat=False), openai)
 
 
 def drain(result, stream):
@@ -247,7 +248,7 @@ def test_end_line_of_a_stream_comes_when_it_is_over_not_when_the_handler_returns
 
 
 def test_openai_requests_are_marked(sm, caplog):
-    chat(sm, ScriptedManager(["a"], "finished"), False, is_openai_request=True)
+    chat(sm, ScriptedManager(["a"], "finished"), False, openai=True)
     start, _ = one_start_and_one_end(caplog)
     assert start["api"] == "openai"
 

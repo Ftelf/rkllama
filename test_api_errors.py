@@ -209,6 +209,9 @@ def test_a_client_gone_before_the_first_token_is_still_a_returned_499(sm, monkey
     "ChatEndpointHandler.handle_streaming", "ChatEndpointHandler.handle_complete",
     "GenerateEndpointHandler.handle_streaming", "GenerateEndpointHandler.handle_complete",
     "EmbedEndpointHandler.handle_complete",
+    # issue #71: the handlers answer in Ollama's format only, the route converts a /v1 answer
+    "ChatEndpointHandler.handle_request", "GenerateEndpointHandler.handle_request",
+    "EmbedEndpointHandler.handle_request",
 ])
 def test_the_openai_flag_is_gone_from_the_error_paths(sm, function):
     target = sm
@@ -441,3 +444,40 @@ def test_an_openai_model_without_a_models_directory_is_404_invalid_request(serve
     with pytest.raises(server.ApiError) as info:
         server.list_openai_model("known")
     assert_api_error(info.value, 404, "Model 'known' not found", "invalid_request_error")
+
+
+# --- server.py: the /v1 conversion at the route (issue #71) ------------------------------
+
+CONVERTING_ROUTES = [
+    ("chat_ollama", "ChatEndpointHandler", "/v1/chat/completions", "openai_answer",
+     {"model": "m", "stream": True, "think": False, "messages": [{"role": "user", "content": "q"}]}),
+    ("generate_ollama", "GenerateEndpointHandler", "/v1/completions", "openai_answer",
+     {"model": "m", "stream": False, "think": False, "prompt": "q"}),
+    ("embeddings_ollama", "EmbedEndpointHandler", "/v1/embeddings", "handle_ollama_embedding_response",
+     {"model": "m", "input": "q"}),
+]
+
+
+@pytest.mark.parametrize("route, handler_name, path, converter, data", CONVERTING_ROUTES,
+                         ids=[r[0] for r in CONVERTING_ROUTES])
+def test_a_failing_openai_conversion_ends_in_the_route_catch_all(server, monkeypatch, route, handler_name,
+                                                                 path, converter, data):
+    """Issue #71: the route converts /v1 answers inside its try, so a conversion error still
+    becomes the catch-all's ApiError(500) instead of escaping as a bare exception."""
+    monkeypatch.setattr(server, "request", FakeRequest(path, data))
+    monkeypatch.setattr(server, "is_gguf_model", lambda name: False)
+    monkeypatch.setattr(server, "get_model_full_options", lambda name, path, options: options)
+    monkeypatch.setattr(server, "openai_to_ollama_chat_request", lambda d: d)
+    monkeypatch.setattr(server, "openai_to_ollama_generate_request", lambda d: d)
+    monkeypatch.setattr(sys.modules["rkllama.api.server_utils"], handler_name,
+                        types.SimpleNamespace(handle_request=lambda *a, **kw: ("body", 200)), raising=False)
+    failure = RuntimeError("convert failed")
+
+    def convert(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(server, converter, convert)
+    with pytest.raises(server.ApiError) as info:
+        getattr(server, route)()
+    assert (info.value.status, info.value.message, info.value.type) == (500, "convert failed", "server_error")
+    assert info.value.__cause__ is failure
