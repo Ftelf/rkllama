@@ -201,7 +201,7 @@ def test_a_client_gone_before_the_first_token_is_still_a_returned_499(sm, monkey
 
 
 @pytest.mark.parametrize("function", [
-    "worker_timeout_response", "wait_for_first_message",
+    "worker_timeout_error", "wait_for_first_message",
     "ChatEndpointHandler.handle_streaming", "ChatEndpointHandler.handle_complete",
     "GenerateEndpointHandler.handle_streaming", "GenerateEndpointHandler.handle_complete",
     "EmbedEndpointHandler.handle_complete",

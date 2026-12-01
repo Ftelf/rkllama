@@ -48,7 +48,7 @@ def worker_timeout_message(model_name, timeout):
             f"try again later, or raise the limit.")
 
 
-def worker_timeout_response(model_name, timeout):
+def worker_timeout_error(model_name, timeout):
     """The error for a worker that did not answer in time, for the caller to raise: status
     WORKER_TIMEOUT_STATUS, OpenAI type ``server_error`` and code ``timeout`` (issue #69:
     the server's error handler picks the body shape).
@@ -138,7 +138,7 @@ def wait_for_first_message(parent_pipe, model_name, trace):
     trace.tokens = 0  # no answer token came, never the timeout itself (issue #44)
     logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
     parent_pipe.close()
-    raise worker_timeout_response(model_name, timeout)
+    raise worker_timeout_error(model_name, timeout)
 
 
 def embed_too_long_message(n_tokens, fit, context_length):
@@ -796,7 +796,7 @@ class ChatEndpointHandler(EndpointHandler):
                 trace.tokens = count  # answer tokens read before the timeout, never the timeout itself (issue #44)
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                 parent_pipe.close()
-                raise worker_timeout_response(model_name, timeout)
+                raise worker_timeout_error(model_name, timeout)
  
             # Worker reported an error (e.g. prompt longer than the context)
             worker_error = worker_error_message(token)
@@ -1172,7 +1172,7 @@ class GenerateEndpointHandler(EndpointHandler):
                 trace.tokens = count  # answer tokens read before the timeout, never the timeout itself (issue #44)
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                 parent_pipe.close()
-                raise worker_timeout_response(model_name, timeout)
+                raise worker_timeout_error(model_name, timeout)
 
             # Worker reported an error (e.g. prompt longer than the context)
             worker_error = worker_error_message(token)
@@ -1398,7 +1398,7 @@ class EmbedEndpointHandler(EndpointHandler):
                 trace.tokens = total_tokens  # input tokens of the entries embedded before the timeout, never the timeout itself (issue #44)
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                 parent_pipe.close()
-                raise worker_timeout_response(model_name, timeout)
+                raise worker_timeout_error(model_name, timeout)
 
             # Close the parent pipe
             parent_pipe.close()
