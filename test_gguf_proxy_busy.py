@@ -156,7 +156,8 @@ def _load_server(monkeypatch, tmp_path, manager):
     _stub_module(monkeypatch, "rkllama.api.debug_utils", check_response_format=None)
     _stub_module(monkeypatch, "rkllama.api.format_utils", strtobool=None, openai_to_ollama_chat_request=None,
                  openai_to_ollama_generate_request=None, ollama_to_openai_chat=lambda data: data,
-                 openai_to_ollama_response=lambda content: content, OpenAIToOllamaStreamConverter=object)
+                 openai_to_ollama_response=lambda content: content, OpenAIToOllamaStreamConverter=object,
+                 openai_answer=None, handle_ollama_embedding_response=None)
     _stub_module(monkeypatch, "rkllama.api.model_utils", extract_model_details=None,
                  get_huggingface_model_info=None, get_property_modelfile=None, get_model_full_options=None,
                  modelfile_context_length=None, find_rkllm_model_name=None, is_rkllm_model=None,
