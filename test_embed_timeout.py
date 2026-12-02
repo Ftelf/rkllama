@@ -135,3 +135,14 @@ def test_an_embed_that_answers_in_time_is_unchanged_openai(sm):
     assert code == 200
     assert body["object"] == "list"
     assert [d["embedding"] for d in body["data"]] == [[0.0, 0.2]]
+
+
+def test_a_list_input_answers_one_openai_item_per_input(sm):
+    """Issue #74: N inputs give N data items in input order, not one merged vector."""
+    _, _, code, body = embed(sm, ["answer", "answer"], ["a", "b"], openai=True)
+    assert code == 200
+    assert body["data"] == [
+        {"object": "embedding", "embedding": [0.0, 0.2], "index": 0},
+        {"object": "embedding", "embedding": [0.1, 0.2], "index": 1},
+    ]
+    assert body["usage"] == {"prompt_tokens": 6, "total_tokens": 6}
