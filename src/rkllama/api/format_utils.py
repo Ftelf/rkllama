@@ -579,12 +579,11 @@ def ollama_embedding_to_openai_v1_embeddingns(ollama_response: dict) -> dict:
     # Generated text
     embeddings = ollama_response.get("embeddings", "")
 
-    # Build choice
-    data = {
-        "object": "embedding",
-        "embedding": [item for embedding in embeddings for item in embedding],
-        "index": 0
-    }
+    # One item per input vector, in input order (OpenAI CreateEmbeddingResponse.data)
+    data = [
+        {"object": "embedding", "embedding": embedding, "index": index}
+        for index, embedding in enumerate(embeddings)
+    ]
 
     # Usage
     usage = {}
@@ -596,7 +595,7 @@ def ollama_embedding_to_openai_v1_embeddingns(ollama_response: dict) -> dict:
     # Assemble OpenAI-style response
     openai_completion_response = {
         "object": "list",
-        "data": [data],
+        "data": data,
         "model": model
     }
 
