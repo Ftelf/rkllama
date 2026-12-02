@@ -1068,6 +1068,10 @@ def generate_ollama():
         if is_openai_request:
            if DEBUG_MODE:
               logger.debug(f"API OpenAI completions request data: {data}")
+           # OpenAI requires the prompt key; "", null and [] are valid and generate (issue #75).
+           # Checked before the conversion, which turns a missing prompt into ""
+           if "prompt" not in data:
+              raise ApiError(400, "Missing prompt", type="invalid_request_error", param="prompt")
            data = openai_to_ollama_generate_request(data)
 
         model_name = data.get('model')
@@ -1090,8 +1094,8 @@ def generate_ollama():
         if not model_name:
             raise ApiError(400, "Missing model name", type="invalid_request_error", param="model")
 
-        if not prompt:
-            # Ollama Unload model Standard when no prompt in generate
+        if not prompt and not is_openai_request:
+            # Ollama Unload model Standard when no prompt in generate (only /api: issue #75)
             variables.worker_manager_rkllm.stop_worker(model_name, reason="api")
             return jsonify({"unload": True, "model" : model_name}), 200
 
