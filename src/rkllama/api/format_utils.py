@@ -369,6 +369,9 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
     """
     # Handle "prompt": could be a string or an array
     prompt = openai_payload.get("prompt", "")
+    if prompt is None:
+        # null is a valid OpenAI prompt; a chat template may concatenate the content (issue #75)
+        prompt = ""
     if isinstance(prompt, list):
         # Join multi-part array into a single string
         prompt = "\n".join([str(part) for part in prompt])
