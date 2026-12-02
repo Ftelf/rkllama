@@ -4,6 +4,8 @@ Route-level characterization of the rkllm answers (issue #71).
 What a client gets from the chat, generate and embed routes of server.py, on /api and /v1,
 stream and non-stream, pinned byte for byte before the OpenAI conversion moves out of the
 endpoint handlers (server_utils.py) into the routes. The refactor must not change this file.
+Issue #76 changed the two /v1 stream answers on purpose: one id per stream, and
+/v1/completions streams completion chunks (cmpl-, text_completion, logprobs).
 
 The REAL route runs (server.py on the stubbed-import harness of test_gguf_proxy_busy.py)
 and calls the REAL endpoint handlers (server_utils.py, harness of test_tool_calls.py) with
@@ -21,8 +23,10 @@ and after the refactor, so equal bytes mean equal answers.
 """
 import datetime
 import itertools
+import json
 import logging
 import sys
+import time
 import types
 import uuid
 
@@ -125,7 +129,8 @@ def _request(endpoint, stream):
     return {"model": MODEL, "input": "text"}
 
 
-# The answers on main 584ea37, before the refactor (issue #71)
+# The answers on main 584ea37, before the refactor (issue #71); chat-openai-stream and
+# generate-openai-stream as fixed by issue #76
 GOLDEN = {
     'chat-ollama-complete': (200, (
         b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", '
@@ -156,15 +161,15 @@ GOLDEN = {
         b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, "delta": {"content": "a", '
         b'"role": "assistant"}, "finish_reason": null}]}\n'
         b'\n'
-        b'data: {"id": "chatcmpl-00000000000000000000000000000001", "object": "chat.completion.chunk", '
+        b'data: {"id": "chatcmpl-00000000000000000000000000000000", "object": "chat.completion.chunk", '
         b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, "delta": {"content": "b", '
         b'"role": "assistant"}, "finish_reason": null}]}\n'
         b'\n'
-        b'data: {"id": "chatcmpl-00000000000000000000000000000002", "object": "chat.completion.chunk", '
+        b'data: {"id": "chatcmpl-00000000000000000000000000000000", "object": "chat.completion.chunk", '
         b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, "delta": {"content": "", '
         b'"role": "assistant"}, "finish_reason": "stop"}]}\n'
         b'\n'
-        b'data: {"id": "chatcmpl-00000000000000000000000000000002", "object": "chat.completion.chunk", '
+        b'data: {"id": "chatcmpl-00000000000000000000000000000000", "object": "chat.completion.chunk", '
         b'"created": 1700000000, "model": "qwen-test", "choices": [], "usage": {"prompt_tokens": 7, '
         b'"completion_tokens": 5, "total_tokens": 12, "tokens_per_second": 250000000.0, '
         b'"prompt_eval_duration": 0.0, "eval_duration": 0.0, "total_duration": 0, "load_duration": 0.1}}\n'
@@ -194,19 +199,19 @@ GOLDEN = {
         b'"completion_tokens": 5, "total_tokens": 12}}'
     ), None),
     'generate-openai-stream': (200, (
-        b'data: {"id": "chatcmpl-00000000000000000000000000000000", "object": "chat.completion.chunk", '
-        b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, "text": "a", '
-        b'"finish_reason": null}]}\n'
+        b'data: {"id": "cmpl-00000000000000000000000000000000", "object": "text_completion", '
+        b'"created": 1700000000, "model": "qwen-test", "choices": [{"text": "a", "index": 0, '
+        b'"logprobs": null, "finish_reason": null}]}\n'
         b'\n'
-        b'data: {"id": "chatcmpl-00000000000000000000000000000001", "object": "chat.completion.chunk", '
-        b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, "text": "b", '
-        b'"finish_reason": null}]}\n'
+        b'data: {"id": "cmpl-00000000000000000000000000000000", "object": "text_completion", '
+        b'"created": 1700000000, "model": "qwen-test", "choices": [{"text": "b", "index": 0, '
+        b'"logprobs": null, "finish_reason": null}]}\n'
         b'\n'
-        b'data: {"id": "chatcmpl-00000000000000000000000000000002", "object": "chat.completion.chunk", '
-        b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, "text": "", '
-        b'"finish_reason": "stop"}]}\n'
+        b'data: {"id": "cmpl-00000000000000000000000000000000", "object": "text_completion", '
+        b'"created": 1700000000, "model": "qwen-test", "choices": [{"text": "", "index": 0, '
+        b'"logprobs": null, "finish_reason": "stop"}]}\n'
         b'\n'
-        b'data: {"id": "chatcmpl-00000000000000000000000000000002", "object": "chat.completion.chunk", '
+        b'data: {"id": "cmpl-00000000000000000000000000000000", "object": "text_completion", '
         b'"created": 1700000000, "model": "qwen-test", "choices": []}\n'
         b'\n'
         b'data: [DONE]\n'
@@ -266,3 +271,28 @@ def test_v1_stream_whose_client_left_before_the_first_token_answers_499_unconver
     assert wrapped == []
     start, end = one_start_and_one_end(caplog)
     assert (start["endpoint"], start["api"], end["outcome"]) == (endpoint, "openai", "client gone")
+
+
+@pytest.mark.parametrize("endpoint, prefix, obj", [("chat", "chatcmpl-", "chat.completion.chunk"),
+                                                   ("generate", "cmpl-", "text_completion")])
+def test_one_id_and_created_per_v1_stream(monkeypatch, tmp_path, endpoint, prefix, obj):
+    """Issue #76: every chunk of one /v1 stream has the same id and created, and
+    /v1/completions streams completion chunks, not chat chunks."""
+    server, _ = _route(monkeypatch, tmp_path, ScriptedManager(["a", "b"], "finished"))
+    clock = itertools.count(1700000000)
+    # _route froze time.time for the process; here every call is one second later,
+    # so a timestamp taken per chunk shows up
+    monkeypatch.setattr(time, "time", lambda: float(next(clock)))
+    route, _, openai_path = ROUTES[endpoint]
+    monkeypatch.setattr(server, "request", FakeRequest(openai_path, _request(endpoint, True)))
+
+    _, body, _, _ = _answer(getattr(server, route)())
+
+    chunks = [json.loads(event[len("data: "):]) for event in body.decode().split("\n\n")
+              if event.startswith("data: {")]
+    assert len(chunks) == 4
+    assert len({chunk["id"] for chunk in chunks}) == 1 and chunks[0]["id"].startswith(prefix)
+    assert len({chunk["created"] for chunk in chunks}) == 1
+    assert {chunk["object"] for chunk in chunks} == {obj}
+    if endpoint == "generate":
+        assert all("logprobs" in choice for chunk in chunks for choice in chunk["choices"])

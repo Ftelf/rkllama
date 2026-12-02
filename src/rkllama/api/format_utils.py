@@ -612,7 +612,7 @@ def ollama_stream_error_to_openai(ollama_chunk):
     return {"error": {"message": str(ollama_chunk.get("error")), "type": "server_error", "param": None, "code": None}}
 
 
-def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines):
+def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, completion_id=None, created=None):
     """
     Converts an iterable of Ollama stream JSON lines to OpenAI SSE streaming chunks.
 
@@ -623,8 +623,8 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines):
         str: OpenAI-compatible `data: ...\n\n` formatted SSE chunks.
     """
 
-    completion_id = f"chatcmpl-{uuid.uuid4().hex}"
-    created = int(time.time())
+    completion_id = completion_id or f"chatcmpl-{uuid.uuid4().hex}"
+    created = created if created is not None else int(time.time())
     for line in ollama_stream_lines:
         line = str(line).strip()
         if not line or line.startswith("data:"):
@@ -713,7 +713,7 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines):
             break
 
 
-def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines):
+def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines, completion_id=None, created=None):
     """
     Converts an iterable of Ollama stream JSON lines to OpenAI SSE streaming chunks.
 
@@ -724,8 +724,8 @@ def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines):
         str: OpenAI-compatible `data: ...\n\n` formatted SSE chunks.
     """
 
-    completion_id = f"chatcmpl-{uuid.uuid4().hex}"
-    created = int(time.time())
+    completion_id = completion_id or f"cmpl-{uuid.uuid4().hex}"
+    created = created if created is not None else int(time.time())
     for line in ollama_stream_lines:
         line = str(line).strip()
         if not line or line.startswith("data:"):
@@ -748,12 +748,13 @@ def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines):
 
         chunk = {
             "id": completion_id,
-            "object": "chat.completion.chunk",
+            "object": "text_completion",
             "created": created,
             "model": model,
             "choices": [{
-                "index": 0,
                 "text": content_piece,
+                "index": 0,
+                "logprobs": None,
                 "finish_reason": finish_reason
             }]
         }
@@ -764,7 +765,7 @@ def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines):
             # Final chunk — stop streaming
             final_chunk = {
                 "id": completion_id,
-                "object": "chat.completion.chunk",
+                "object": "text_completion",
                 "created": created,
                 "model": model,
                 "choices": []
@@ -790,6 +791,10 @@ def handle_ollama_response(response, stream=False, is_chat=True):
     if stream:
         # Generator that yields OpenAI-style SSE chunks
         def stream_chunks():
+            # One id and one timestamp for the whole stream (OpenAI: "Each chunk has the same ID");
+            # the converters below run once per line
+            completion_id = f"{'chatcmpl' if is_chat else 'cmpl'}-{uuid.uuid4().hex}"
+            created = int(time.time())
             # Read the Flask Response iterable (bytes or str)
             for raw in response.response:
                 # Ensure bytes are decoded
@@ -799,9 +804,9 @@ def handle_ollama_response(response, stream=False, is_chat=True):
                 if raw:
                     # CHeck if cht or generate response
                     if is_chat:
-                        yield from ollama_chat_stream_to_openai_chat_completions_chunks([raw])
+                        yield from ollama_chat_stream_to_openai_chat_completions_chunks([raw], completion_id, created)
                     else:
-                        yield from ollama_generate_stream_to_openai_completions_chunks([raw])
+                        yield from ollama_generate_stream_to_openai_completions_chunks([raw], completion_id, created)
                         
         return stream_chunks()
     else:
