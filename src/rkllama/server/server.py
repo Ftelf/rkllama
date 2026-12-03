@@ -1052,6 +1052,15 @@ def delete_model_ollama():
         return jsonify({"error": f"Failed to delete model: {str(e)}"}), 500
 
 
+def _require_model_name(data):
+    """A missing, null, empty or non-string model answers 400 before any model lookup (issue #91).
+    Ollama and OpenAI both require a string model; checked before the .gguf lookup, which
+    would crash on None and walk the whole models dir on ""."""
+    model = data.get('model')
+    if not isinstance(model, str) or not model:
+        raise ApiError(400, "Missing model name", type="invalid_request_error", param="model")
+
+
 @app.route('/api/generate', methods=['POST'])
 @app.route('/v1/completions', methods=['POST'])
 def generate_ollama():
@@ -1060,6 +1069,8 @@ def generate_ollama():
 
     try:
         data = request.get_json(force=True)
+
+        _require_model_name(data)
 
         # Check if the model is GGFU to forward the request to the corresponding llama.cpp worker       
         if is_gguf_model(data.get('model')):
@@ -1144,6 +1155,8 @@ def chat_ollama():
     try:
         data = request.get_json(force=True)
         
+        _require_model_name(data)
+
         # Check if the model is GGFU to forward the request to the corresponding llama.cpp worker     
         if is_gguf_model(data.get('model')):
             return forward_request_to_llama_cpp_worker(is_openai_request , request)
@@ -1162,6 +1175,9 @@ def chat_ollama():
         
         # Remove possible namespace in model name. Ollama API allows namespace/model
         model_name = re.search(r'/(.*)', model_name).group(1) if re.search(r'/', model_name) else model_name
+
+        if not model_name:
+            raise ApiError(400, "Missing model name", type="invalid_request_error", param="model")
 
         # Extract format parameters - can be object or string
         format_spec = data.get('format')
@@ -1273,6 +1289,8 @@ def embeddings_ollama():
 
     try:
         data = request.get_json(force=True)
+
+        _require_model_name(data)
 
         # Check if the model is GGFU to forward the request to the corresponding llama.cpp worker       
         if is_gguf_model(data.get('model')):

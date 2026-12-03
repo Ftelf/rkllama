@@ -347,6 +347,89 @@ def test_a_missing_model_or_input_is_400_invalid_request(server, monkeypatch, ro
     assert_api_error(info.value, 400, message, "invalid_request_error", param)
 
 
+# --- all model routes: a missing or non-string model (issue #91) ---------------------------
+# Ollama docs/specs ollama docs/openapi.yaml GenerateRequest / ChatRequest / EmbedRequest and
+# OpenAI openapi.yaml CreateChatCompletionRequest / CreateCompletionRequest /
+# CreateEmbeddingRequest all require a string `model`; Ollama docs/api/errors.mdx: 400 for
+# missing parameters. The check runs before the .gguf lookup, which crashed on None (500)
+# and walked the whole models dir on "" (proxying the request when any .gguf existed).
+
+MODEL_ROUTES = [("generate_ollama", "GenerateEndpointHandler", "/api/generate", {"prompt": "q"}),
+                ("generate_ollama", "GenerateEndpointHandler", "/v1/completions", {"prompt": "q"}),
+                ("chat_ollama", "ChatEndpointHandler", "/api/chat", {"messages": [{"role": "user", "content": "q"}]}),
+                ("chat_ollama", "ChatEndpointHandler", "/v1/chat/completions", {"messages": [{"role": "user", "content": "q"}]}),
+                ("embeddings_ollama", "EmbedEndpointHandler", "/api/embed", {"input": "q"}),
+                ("embeddings_ollama", "EmbedEndpointHandler", "/v1/embeddings", {"input": "q"})]
+
+BAD_MODELS = [("missing", {}), ("null", {"model": None}), ("empty", {"model": ""}),
+              ("number", {"model": 123}), ("list", {"model": ["a"]})]
+
+
+def _model_route_spied(server, monkeypatch, route, handler_name, path, data):
+    """Run ``route`` with the REAL /v1 converters; record every .gguf lookup, .gguf proxy call
+    and endpoint handler call. Unlike _route, the .gguf lookup is a spy, not a silent stub."""
+    from test_tool_calls import _load_format_utils
+    format_utils = _load_format_utils(monkeypatch)
+    calls = {"gguf_lookup": [], "gguf_proxy": [], "handler": []}
+
+    def is_gguf_model(name):
+        calls["gguf_lookup"].append(name)
+        return False
+
+    monkeypatch.setattr(server, "request", FakeRequest(path, data))
+    monkeypatch.setattr(server, "is_gguf_model", is_gguf_model)
+    monkeypatch.setattr(server, "forward_request_to_llama_cpp_worker",
+                        lambda *args, **kwargs: calls["gguf_proxy"].append(args))
+    monkeypatch.setattr(server, "get_model_full_options", lambda name, path, options: options)
+    monkeypatch.setattr(server, "openai_to_ollama_chat_request", format_utils.openai_to_ollama_chat_request)
+    monkeypatch.setattr(server, "openai_to_ollama_generate_request", format_utils.openai_to_ollama_generate_request)
+    monkeypatch.setattr(server, "get_property_modelfile", lambda *args: "")
+    monkeypatch.setattr(sys.modules["rkllama.api.server_utils"], handler_name,
+                        types.SimpleNamespace(handle_request=lambda **kwargs: calls["handler"].append(kwargs)),
+                        raising=False)
+    return calls
+
+
+@pytest.mark.parametrize("bad_id, bad", BAD_MODELS, ids=[b[0] for b in BAD_MODELS])
+@pytest.mark.parametrize("route, handler_name, path, body", MODEL_ROUTES, ids=[r[2] for r in MODEL_ROUTES])
+def test_a_missing_or_non_string_model_is_400_before_any_model_lookup(server, monkeypatch, route, handler_name,
+                                                                      path, body, bad_id, bad):
+    calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {**body, **bad})
+    with pytest.raises(server.ApiError) as info:
+        getattr(server, route)()
+    assert_api_error(info.value, 400, "Missing model name", "invalid_request_error", "model")
+    assert calls == {"gguf_lookup": [], "gguf_proxy": [], "handler": []}
+
+
+@pytest.mark.parametrize("path", ["/api/chat", "/v1/chat/completions"])
+def test_a_chat_model_that_is_only_a_namespace_is_400(server, monkeypatch, path):
+    """Chat had no check after the namespace strip: "ns/" reached the handler as ''."""
+    calls = _model_route_spied(server, monkeypatch, "chat_ollama", "ChatEndpointHandler", path,
+                               {"model": "ns/", "messages": [{"role": "user", "content": "q"}]})
+    with pytest.raises(server.ApiError) as info:
+        server.chat_ollama()
+    assert_api_error(info.value, 400, "Missing model name", "invalid_request_error", "model")
+    assert calls["handler"] == []
+
+
+@pytest.mark.parametrize("route, handler_name, path, body", MODEL_ROUTES, ids=[r[2] for r in MODEL_ROUTES])
+def test_a_named_model_still_reaches_the_gguf_lookup_and_the_handler(server, monkeypatch, route, handler_name,
+                                                                     path, body):
+    """Control: a valid model name passes the check; the spies see it."""
+    calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {**body, "model": "m"})
+    getattr(server, route)()
+    assert calls["gguf_lookup"] == ["m"]
+    assert [c["model_name"] for c in calls["handler"]] == ["m"]
+
+
+@pytest.mark.parametrize("converter, body", [("openai_to_ollama_chat_request", {"messages": []}),
+                                             ("openai_to_ollama_generate_request", {"prompt": "q"})])
+def test_the_v1_converters_do_not_make_up_a_model(monkeypatch, converter, body):
+    """Both specs require `model` and define no default; the converters used to fill in "llama3"."""
+    from test_tool_calls import _load_format_utils
+    assert getattr(_load_format_utils(monkeypatch), converter)(body)["model"] is None
+
+
 # --- generate route: an empty prompt (issue #75) -------------------------------------------
 # docs/specs openai openapi.yaml CreateCompletionRequest: `prompt` is required, but "", null and
 # [] (array of strings without minItems) are valid values. Ollama /api/generate unloads the
