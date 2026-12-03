@@ -297,7 +297,7 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
         dict: Ollama-compatible request payload.
     """
     messages = openai_payload.get("messages", [])
-    model = openai_payload.get("model", "llama3")
+    model = openai_payload.get("model")
     stream = openai_payload.get("stream", False)
 
     # Base Ollama payload
@@ -376,7 +376,7 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
         # Join multi-part array into a single string
         prompt = "\n".join([str(part) for part in prompt])
     
-    model = openai_payload.get("model", "llama3")
+    model = openai_payload.get("model")
     stream = openai_payload.get("stream", False)
     images = openai_payload.get("images", [])
 
