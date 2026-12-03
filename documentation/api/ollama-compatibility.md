@@ -183,6 +183,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | Empty `model` (`""`) (`/v1/completions`, `/v1/embeddings`; see below the table) | 400 | `invalid_request_error` | `"model"` | `null` |
 | No or empty `input` (`/v1/embeddings`) | 400 | `invalid_request_error` | `"input"` | `null` |
 | No `prompt` field (`/v1/completions`, rkllm models; `""`, `null` and `[]` generate from an empty prompt and keep the model loaded) | 400 | `invalid_request_error` | `"prompt"` | `null` |
+| No, `null`, non-list or empty `messages` (`/v1/chat/completions`, rkllm models; the model is not loaded. `/api/chat` with no or empty `messages` still loads the model, as in Ollama) | 400 | `invalid_request_error` | `"messages"` | `null` |
 | Any other error before the answer starts (message: the error's text) | 500 | `server_error` | `null` | `null` |
 | `.gguf` model, but the server was started without `--llamacpp` | 404 | `server_error` | `null` | `null` |
 | `.gguf` model unloaded right after it was loaded for this request | 500 | `server_error` | `null` | `null` |
