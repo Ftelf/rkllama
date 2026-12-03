@@ -430,6 +430,55 @@ def test_the_v1_converters_do_not_make_up_a_model(monkeypatch, converter, body):
     assert getattr(_load_format_utils(monkeypatch), converter)(body)["model"] is None
 
 
+# --- /v1/chat/completions: missing or empty messages (issue #114) --------------------------
+# OpenAI openapi.yaml CreateChatCompletionRequest: `messages` is required, `type: array`,
+# `minItems: 1`. Ollama /api/chat keeps its load convention (docs/specs ollama docs/api.md
+# "Load a model": an empty messages array loads the model), so only /v1 is checked.
+
+BAD_MESSAGES = [("missing", {}), ("empty", {"messages": []}), ("null", {"messages": None}),
+                ("string", {"messages": "hi"}), ("object", {"messages": {}})]
+
+
+def _chat_spied(server, manager, monkeypatch, path, data):
+    """_model_route_spied for chat_ollama, plus spies on the /v1 chat converter and stop_worker."""
+    calls = _model_route_spied(server, monkeypatch, "chat_ollama", "ChatEndpointHandler", path, data)
+    calls["converter"], calls["stop_worker"] = [], []
+    converter = server.openai_to_ollama_chat_request
+
+    def spy(payload):
+        calls["converter"].append(payload)
+        return converter(payload)
+
+    monkeypatch.setattr(server, "openai_to_ollama_chat_request", spy)
+    manager.stop_worker = lambda *args, **kwargs: calls["stop_worker"].append(args)
+    return calls
+
+
+@pytest.mark.parametrize("bad_id, bad", BAD_MESSAGES, ids=[b[0] for b in BAD_MESSAGES])
+def test_v1_chat_without_messages_is_400_and_loads_nothing(server, manager, monkeypatch, bad_id, bad):
+    calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions", {"model": "m", **bad})
+    with pytest.raises(server.ApiError) as info:
+        server.chat_ollama()
+    assert_api_error(info.value, 400, "Missing messages", "invalid_request_error", "messages")
+    assert (calls["converter"], calls["handler"], calls["stop_worker"]) == ([], [], [])
+
+
+def test_v1_chat_without_model_and_messages_reports_the_model(server, manager, monkeypatch):
+    """The issue #91 model check runs first; OpenAI's Error has one param."""
+    _chat_spied(server, manager, monkeypatch, "/v1/chat/completions", {})
+    with pytest.raises(server.ApiError) as info:
+        server.chat_ollama()
+    assert info.value.param == "model"
+
+
+@pytest.mark.parametrize("data", [{"model": "m"}, {"model": "m", "messages": []}], ids=["missing", "empty"])
+def test_api_chat_with_no_messages_still_reaches_the_handler(server, manager, monkeypatch, data):
+    """Control: Ollama's /api/chat load convention is unchanged."""
+    calls = _chat_spied(server, manager, monkeypatch, "/api/chat", data)
+    server.chat_ollama()
+    assert [c["messages"] for c in calls["handler"]] == [[]]
+
+
 # --- generate route: an empty prompt (issue #75) -------------------------------------------
 # docs/specs openai openapi.yaml CreateCompletionRequest: `prompt` is required, but "", null and
 # [] (array of strings without minItems) are valid values. Ollama /api/generate unloads the
