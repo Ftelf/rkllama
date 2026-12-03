@@ -180,7 +180,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | Worker timeout (see "Worker timeouts") | 504 | `server_error` | `null` | `"timeout"` |
 | Embedding input too long with `"truncate": false` | 400 | `invalid_request_error` | `"input"` | `null` |
 | Embedding failed, or the worker closed its connection | 500 | `server_error` | `null` | `null` |
-| Empty `model` (`""`) (`/v1/completions`, `/v1/embeddings`; see below the table) | 400 | `invalid_request_error` | `"model"` | `null` |
+| No, `null`, empty (`""`) or non-string `model`, or a model that is only a namespace (`"ns/"`) (all three routes; see below the table) | 400 | `invalid_request_error` | `"model"` | `null` |
 | No or empty `input` (`/v1/embeddings`) | 400 | `invalid_request_error` | `"input"` | `null` |
 | No `prompt` field (`/v1/completions`, rkllm models; `""`, `null` and `[]` generate from an empty prompt and keep the model loaded) | 400 | `invalid_request_error` | `"prompt"` | `null` |
 | No, `null`, non-list or empty `messages` (`/v1/chat/completions`, rkllm models; the model is not loaded. `/api/chat` with no or empty `messages` still loads the model, as in Ollama) | 400 | `invalid_request_error` | `"messages"` | `null` |
@@ -190,7 +190,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | `.gguf` model: the request to its llama-server failed (non-stream) | 500 | `server_error` | `null` | `null` |
 | `/v1/models/<id>`: no such model | 404 | `invalid_request_error` | `null` | `null` |
 
-A request without a `model` field fails before the empty-`model` check and gets the 500 "any other error". An empty `model` reaches that check only when no `.gguf` model is in the models directory; otherwise the request goes to the `.gguf` path.
+The `model` check runs first, before any model lookup: such a request never reaches a `.gguf` model's llama-server and never loads a model. When both `model` and `messages` are missing, the error names `model`.
 
 An error after a stream has started stays an error line of the stream (see "Worker timeouts").
 
