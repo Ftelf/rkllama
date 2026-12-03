@@ -1164,6 +1164,11 @@ def chat_ollama():
         if is_openai_request:
            if DEBUG_MODE:
               logger.debug(f"API OpenAI chat request data: {data}")
+           # OpenAI requires messages: an array with at least one item (issue #114).
+           # Checked before the conversion, which turns a missing list into []
+           messages = data.get('messages')
+           if not isinstance(messages, list) or not messages:
+              raise ApiError(400, "Missing messages", type="invalid_request_error", param="messages")
            data = openai_to_ollama_chat_request(data)
         
         model_name = data.get('model')
