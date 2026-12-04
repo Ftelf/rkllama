@@ -63,6 +63,17 @@ def print_color(message, color):
 variables.worker_manager_rkllm = WorkerManager()
 
 
+def _model_dir(model_name):
+    """The directory of ``model_name`` inside the models dir. A name that is not a single
+    directory name directly inside it (not a string, "", ".", "..", or any "/" left after the
+    namespace strip) answers 400 before any filesystem access (issue #122): delete, create,
+    pull and load would otherwise act on a path outside the models dir. Ollama model names
+    are [namespace/]model[:tag] (docs/specs ollama docs/api.md "Model names")."""
+    if not isinstance(model_name, str) or model_name in ("", ".", "..") or "/" in model_name:
+        raise ApiError(400, "Invalid model name", type="invalid_request_error", param="model")
+    return os.path.join(rkllama.config.get_path("models"), model_name)
+
+
 def create_modelfile(huggingface_path, From, system="", model_name=None):
     struct_modelfile = f"""
 FROM="{From}"
@@ -240,7 +251,7 @@ def rm_model():
 
     model_name = data['model']
 
-    model_path = os.path.join(rkllama.config.get_path("models"), model_name)
+    model_path = _model_dir(model_name)
     if not os.path.exists(model_path):
         return jsonify({"error": f"Model directory for '{model_name}' not found"}), 404
 
@@ -279,6 +290,11 @@ def pull_model():
 
         # Check if custom name provided:
         model_name = splitted[len(splitted)-1] if "model_name" not in data else data["model_name"]
+        try:
+            _model_dir(model_name)
+        except ApiError as e:
+            yield f"Error: {e.message}\n"
+            return
         file = splitted[2]
         repo = f"{splitted[0]}/{splitted[1]}"
 
@@ -341,6 +357,7 @@ def load_model_route():
     model_name = data.get('model_name', None)
     if model_name is None:
         return jsonify({"error": "Please enter the name of the model to be loaded."}), 400
+    _model_dir(model_name)
     
     # Check if a model is currently loaded
     if variables.worker_manager_rkllm.exists_model_loaded(model_name):    
@@ -979,7 +996,7 @@ def create_model():
     if not model_name:
         return jsonify({"error": "Missing model name"}), 400
     
-    model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
+    model_dir = _model_dir(model_name)
     os.makedirs(model_dir, exist_ok=True)
     
     with open(os.path.join(model_dir, "Modelfile"), "w") as f:
@@ -1031,7 +1048,7 @@ def delete_model_ollama():
     if not model_name:
         return jsonify({"error": "Missing model name"}), 400
 
-    model_path = os.path.join(rkllama.config.get_path("models"), model_name)
+    model_path = _model_dir(model_name)
     if not os.path.exists(model_path):
         return jsonify({"error": f"Model directory for '{model_name}' not found"}), 404
 
