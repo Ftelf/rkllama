@@ -2,7 +2,7 @@
 
 /api/delete, legacy /rm, /api/create, /pull + /api/pull and legacy /load_model join the
 request's model name onto the models dir. A name that is not a single directory name
-(".", "..", a "/" left after the namespace strip, "") must answer 400 before any filesystem
+(".", "..", a "/" left after the namespace strip, "", a NUL byte) must answer 400 before any filesystem
 access, and nothing may be deleted, created or written anywhere.
 
 Layout: tmp_path/root/models/good and a sibling tmp_path/root/victim/keep.txt. Every name
@@ -72,9 +72,10 @@ def _victim_abs(tree):
 # Names as sent. The /api routes strip a namespace first (everything up to the first "/"),
 # so "ns/.." reaches the path code as "..", "a/../.." as "../..", and "x/<abs>" as an absolute
 # path (os.path.join would drop the models dir).
-API_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "a/../victim", "ns/../nope", "x/{victim}"]
+API_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "a/../victim", "ns/../nope", "x/{victim}",
+           "a\0b", "ns/a\0b"]  # a NUL byte would crash the filesystem call (issue #128)
 # /rm takes the name raw.
-RM_BAD = ["", ".", "..", "../victim", "../nope", "{victim}", "a/b", 5]
+RM_BAD = ["", ".", "..", "../victim", "../nope", "{victim}", "a/b", 5, "a\0b"]
 
 
 def _name(template, tree):
@@ -113,8 +114,8 @@ def test_api_create_rejects_a_name_outside_the_models_dir(server, monkeypatch, t
     assert _snapshot(tmp_path) == before
 
 
-PULL_BAD = [{"model": "o/r/f.rkllm", "model_name": n} for n in ("", ".", "..", "../victim", "{victim}")] + \
-           [{"model": "o/r/.."}, {"model": "o/r/."}]
+PULL_BAD = [{"model": "o/r/f.rkllm", "model_name": n} for n in ("", ".", "..", "../victim", "{victim}", "a\0b")] + \
+           [{"model": "o/r/.."}, {"model": "o/r/."}, {"model": "o/r/a\0b"}]
 
 
 @pytest.fixture
@@ -140,7 +141,7 @@ def test_pull_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_pat
     assert _snapshot(tmp_path) == before
 
 
-@pytest.mark.parametrize("name", ["", ".", "..", "../victim", "{victim}", 5])
+@pytest.mark.parametrize("name", ["", ".", "..", "../victim", "{victim}", 5, "a\0b"])
 def test_load_model_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, manager, name):
     before = _snapshot(tmp_path)
     with pytest.raises(server.ApiError) as info:
