@@ -431,6 +431,7 @@ curl -X GET http://localhost:8080/
 
 ## **Error Handling**
 - **400**: Bad Request due to incorrect parameters, e.g. a prompt longer than the model's context, or an embedding input longer than the context with `"truncate": false` (details in `ollama-compatibility.md`, "Embedding input longer than the context").  
+- **400 `Invalid model name`**: on every route that takes a model name (chat, generate, embed, `/api/show`, `/load_model`, `/rm`, create, pull, delete, the audio and image routes, and `GET /files/<model>/images/<file>`), when the namespace or the model name is not a single directory name: `.`, `..`, empty, or more than one `/`. The request is rejected before anything is read, loaded or written.
 - **404**: Resource not found.  
 - **500**: Internal server error.
 - **504**: the model's worker did not answer within `max_seconds_waiting_worker_response` (Ollama `/api/*` and OpenAI `/v1/*` endpoints; a stream gets it only if no token was sent yet, later it ends with an error line). Sent with the header `x-should-retry: false`; details in `ollama-compatibility.md`, "Worker timeouts".
