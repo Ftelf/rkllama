@@ -89,6 +89,13 @@ Content-Type: application/json
   }
   ```
 
+- **400 Bad Request**: The name is not a model directory name (empty, `.`, `..`, or containing `/`).
+  ```json
+  {
+    "error": "Invalid model name"
+  }
+  ```
+
 - **400 Bad Request**: Model not found.
   ```json
   {
