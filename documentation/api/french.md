@@ -284,6 +284,13 @@ Content-Type: application/json
   }
   ```
 
+- **Code 400** : Le nom n'est pas un nom de répertoire de modèle (vide, `.`, `..` ou contenant `/`).
+  ```json
+  {
+    "error": "Invalid model name"
+  }
+  ```
+
 - **Code 404** : Modèle introuvable.
   ```json
   {
