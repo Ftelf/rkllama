@@ -74,6 +74,22 @@ def _model_dir(model_name):
     return os.path.join(rkllama.config.get_path("models"), model_name)
 
 
+def _request_model_name(name):
+    """The model name of a request with its optional namespace stripped ([namespace/]model).
+    Both parts must be single directory names, or the request answers 400 before any
+    filesystem access (issue #123): loads, /api/show and the .gguf check, which takes the
+    name as sent, would otherwise read outside the models dir. Same check as _model_dir."""
+    if not isinstance(name, str):
+        raise ApiError(400, "Invalid model name", type="invalid_request_error", param="model")
+    namespace, sep, model = name.partition("/")
+    if not sep:
+        model = namespace
+    elif namespace in ("", ".", ".."):
+        raise ApiError(400, "Invalid model name", type="invalid_request_error", param="model")
+    _model_dir(model)
+    return model
+
+
 def create_modelfile(huggingface_path, From, system="", model_name=None):
     struct_modelfile = f"""
 FROM="{From}"
@@ -592,14 +608,14 @@ def show_model_info():
     model_name = data.get('name') if "name" in data else data.get('model')
     ##### # Github Copilot End
 
-    # Remove possible namespace in model name. Ollama API allows namespace/model
-    model_name = re.search(r'/(.*)', model_name).group(1) if re.search(r'/', model_name) else model_name
-
     if DEBUG_MODE:
         logger.debug(f"API show request data: {data}")
     
     if not model_name:
         return jsonify({"error": "Missing model name"}), 400
+
+    # Remove possible namespace in model name. Ollama API allows namespace/model
+    model_name = _request_model_name(model_name)
     
     model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
     model_rkllm = find_rkllm_model_name(model_dir)
@@ -1099,6 +1115,7 @@ def generate_ollama():
         data = _json_object_body()
 
         _require_model_name(data)
+        _request_model_name(data.get('model'))
 
         # Check if the model is GGFU to forward the request to the corresponding llama.cpp worker       
         if is_gguf_model(data.get('model')):
@@ -1184,6 +1201,7 @@ def chat_ollama():
         data = _json_object_body()
         
         _require_model_name(data)
+        _request_model_name(data.get('model'))
 
         # Check if the model is GGFU to forward the request to the corresponding llama.cpp worker     
         if is_gguf_model(data.get('model')):
@@ -1324,6 +1342,7 @@ def embeddings_ollama():
         data = _json_object_body()
 
         _require_model_name(data)
+        _request_model_name(data.get('model'))
 
         # Check if the model is GGFU to forward the request to the corresponding llama.cpp worker       
         if is_gguf_model(data.get('model')):
@@ -1424,7 +1443,7 @@ def generate_image_openai():
         
         
         # Remove possible namespace in model name. Ollama API allows namespace/model
-        model_name = re.search(r'/(.*)', model_name).group(1) if re.search(r'/', model_name) else model_name
+        model_name = _request_model_name(model_name)
 
         
         if DEBUG_MODE:
@@ -1452,6 +1471,8 @@ def generate_image_openai():
               num_inference_steps=num_inference_steps,
               guidance_scale=guidance_scale)
 
+    except ApiError:
+        raise
     except Exception as e:
         logger.exception("Error in generate_image_openai")
         return jsonify({"error": str(e)}), 500
@@ -1462,7 +1483,7 @@ def generate_image_openai():
 def get_generated_image(model_name, file_name):
     
     # Get the model directory
-    model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
+    model_dir = _model_dir(model_name)
 
     # Get the file path
     file_path = f"{model_dir}/images/{file_name}"
@@ -1489,7 +1510,7 @@ def generate_speech_openai():
         instructions = data.get('instructions', None)
 
         # Remove possible namespace in model name. Ollama API allows namespace/model
-        model_name = re.search(r'/(.*)', model_name).group(1) if re.search(r'/', model_name) else model_name
+        model_name = _request_model_name(model_name)
 
         if DEBUG_MODE:
             logger.debug(f"API OpenAI Generate Speech request data: {data}")
@@ -1511,6 +1532,8 @@ def generate_speech_openai():
               stream_format=stream_format,
               speed=speed)
 
+    except ApiError:
+        raise
     except Exception as e:
         logger.exception("Error in generate_speech_openai")
         return jsonify({"error": str(e)}), 500
@@ -1542,7 +1565,7 @@ def generate_transcriptions_openai():
         timestamp_granularities = form.get('timestamp_granularities', None)
 
         # Remove possible namespace in model name. Ollama API allows namespace/model
-        model_name = re.search(r'/(.*)', model_name).group(1) if re.search(r'/', model_name) else model_name
+        model_name = _request_model_name(model_name)
 
         # Format bool values
         stream = strtobool(stream) if bool(stream) else False # Disabled by default
@@ -1568,6 +1591,8 @@ def generate_transcriptions_openai():
               response_format=response_format,
               stream=stream)
 
+    except ApiError:
+        raise
     except Exception as e:
         logger.exception("Error in generate_transcriptions_openai")
         return jsonify({"error": str(e)}), 500
@@ -1594,7 +1619,7 @@ def generate_translations_openai():
         temperature = form.get('temperature', None)
         
         # Remove possible namespace in model name. Ollama API allows namespace/model
-        model_name = re.search(r'/(.*)', model_name).group(1) if re.search(r'/', model_name) else model_name
+        model_name = _request_model_name(model_name)
 
         if DEBUG_MODE:
             logger.debug(f"API OpenAI Generate Transcription request data: {form}")
@@ -1613,6 +1638,8 @@ def generate_translations_openai():
               language=language,
               response_format=response_format)
 
+    except ApiError:
+        raise
     except Exception as e:
         logger.exception("Error in generate_translations_openai")
         return jsonify({"error": str(e)}), 500
