@@ -95,7 +95,7 @@ class FakeRequest:
         self.path = path
         self._body = body
 
-    def get_json(self, force=False):
+    def get_json(self, force=False, silent=False):
         return dict(self._body)
 
 

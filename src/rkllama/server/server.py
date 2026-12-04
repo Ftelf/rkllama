@@ -1061,6 +1061,17 @@ def _require_model_name(data):
         raise ApiError(400, "Missing model name", type="invalid_request_error", param="model")
 
 
+def _json_object_body():
+    """The request body as a dict; invalid JSON, an empty body or JSON that is not an object
+    answers 400 before any model lookup (issue #118). Ollama docs/api/errors.mdx: 400 for
+    invalid JSON; both specs define the request body as an object. silent=True, because the
+    route catch-alls would turn Werkzeug's BadRequest into a 500."""
+    data = request.get_json(force=True, silent=True)
+    if not isinstance(data, dict):
+        raise ApiError(400, "Request body must be a JSON object", type="invalid_request_error")
+    return data
+
+
 @app.route('/api/generate', methods=['POST'])
 @app.route('/v1/completions', methods=['POST'])
 def generate_ollama():
@@ -1068,7 +1079,7 @@ def generate_ollama():
     is_openai_request = request.path.startswith('/v1/completions')
 
     try:
-        data = request.get_json(force=True)
+        data = _json_object_body()
 
         _require_model_name(data)
 
@@ -1153,7 +1164,7 @@ def chat_ollama():
     is_openai_request = request.path.startswith('/v1/chat/completions')
         
     try:
-        data = request.get_json(force=True)
+        data = _json_object_body()
         
         _require_model_name(data)
 
@@ -1293,7 +1304,7 @@ def embeddings_ollama():
     is_openai_request = request.path.startswith('/v1/embeddings')
 
     try:
-        data = request.get_json(force=True)
+        data = _json_object_body()
 
         _require_model_name(data)
 

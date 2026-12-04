@@ -422,6 +422,57 @@ def test_a_named_model_still_reaches_the_gguf_lookup_and_the_handler(server, mon
     assert [c["model_name"] for c in calls["handler"]] == ["m"]
 
 
+# --- all model routes: a body that is not a JSON object (issue #118) -----------------------
+# Ollama docs/api/errors.mdx: "400: Bad Request (missing parameters, invalid JSON, etc.)";
+# Ollama openapi.yaml GenerateRequest / ChatRequest / EmbedRequest and the OpenAI request
+# schemas are objects; OpenAI answers a bad request with 400 ErrorResponse. Before the fix
+# the route catch-alls turned Werkzeug's BadRequest (invalid JSON) and the AttributeError
+# of data.get (null, [], "x") into 500.
+
+class RawBodyRequest:
+    """Werkzeug's get_json(force=True) on a raw body: invalid JSON (including an empty body)
+    raises its 400 BadRequest, an Exception, unless silent=True, which answers None; valid
+    JSON comes back as parsed, whatever its type."""
+
+    def __init__(self, path, raw):
+        self.path = path
+        self._raw = raw
+
+    def get_json(self, force=False, silent=False):
+        try:
+            return json.loads(self._raw)
+        except ValueError:
+            if silent:
+                return None
+            raise Exception("400 Bad Request: The browser (or proxy) sent a request that this server could not understand.")
+
+
+BAD_BODIES = [("invalid", b'{"model":'), ("empty", b""), ("null", b"null"), ("list", b"[]"), ("string", b'"x"')]
+
+BODY_ROUTES = MODEL_ROUTES + [("embeddings_ollama", "EmbedEndpointHandler", "/api/embeddings", {"input": "q"})]
+
+
+@pytest.mark.parametrize("bad_id, raw", BAD_BODIES, ids=[b[0] for b in BAD_BODIES])
+@pytest.mark.parametrize("route, handler_name, path, body", BODY_ROUTES, ids=[r[2] for r in BODY_ROUTES])
+def test_a_body_that_is_not_a_json_object_is_400_before_any_model_lookup(server, monkeypatch, route, handler_name,
+                                                                        path, body, bad_id, raw):
+    calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {})
+    monkeypatch.setattr(server, "request", RawBodyRequest(path, raw))
+    with pytest.raises(server.ApiError) as info:
+        getattr(server, route)()
+    assert_api_error(info.value, 400, "Request body must be a JSON object", "invalid_request_error")
+    assert calls == {"gguf_lookup": [], "gguf_proxy": [], "handler": []}
+
+
+@pytest.mark.parametrize("route, handler_name, path, body", BODY_ROUTES, ids=[r[2] for r in BODY_ROUTES])
+def test_a_raw_json_object_body_still_reaches_the_handler(server, monkeypatch, route, handler_name, path, body):
+    """Control: the same raw-body fake with a valid object passes the body check."""
+    calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {})
+    monkeypatch.setattr(server, "request", RawBodyRequest(path, json.dumps({**body, "model": "m"}).encode()))
+    getattr(server, route)()
+    assert [c["model_name"] for c in calls["handler"]] == ["m"]
+
+
 @pytest.mark.parametrize("converter, body", [("openai_to_ollama_chat_request", {"messages": []}),
                                              ("openai_to_ollama_generate_request", {"prompt": "q"})])
 def test_the_v1_converters_do_not_make_up_a_model(monkeypatch, converter, body):
