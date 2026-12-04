@@ -180,6 +180,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | Worker timeout (see "Worker timeouts") | 504 | `server_error` | `null` | `"timeout"` |
 | Embedding input too long with `"truncate": false` | 400 | `invalid_request_error` | `"input"` | `null` |
 | Embedding failed, or the worker closed its connection | 500 | `server_error` | `null` | `null` |
+| Body that is not valid JSON, empty, or JSON that is not an object (`null`, `[]`, `"x"`) (all three routes; message `Request body must be a JSON object`) | 400 | `invalid_request_error` | `null` | `null` |
 | No, `null`, empty (`""`) or non-string `model`, or a model that is only a namespace (`"ns/"`) (all three routes; see below the table) | 400 | `invalid_request_error` | `"model"` | `null` |
 | No or empty `input` (`/v1/embeddings`) | 400 | `invalid_request_error` | `"input"` | `null` |
 | No `prompt` field (`/v1/completions`, rkllm models; `""`, `null` and `[]` generate from an empty prompt and keep the model loaded) | 400 | `invalid_request_error` | `"prompt"` | `null` |
@@ -190,7 +191,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | `.gguf` model: the request to its llama-server failed (non-stream) | 500 | `server_error` | `null` | `null` |
 | `/v1/models/<id>`: no such model | 404 | `invalid_request_error` | `null` | `null` |
 
-The `model` check runs first, before any model lookup: such a request never reaches a `.gguf` model's llama-server and never loads a model. When both `model` and `messages` are missing, the error names `model`.
+The body check runs first, then the `model` check, both before any model lookup: such a request never reaches a `.gguf` model's llama-server and never loads a model. When both `model` and `messages` are missing, the error names `model`.
 
 An error after a stream has started stays an error line of the stream (see "Worker timeouts").
 
