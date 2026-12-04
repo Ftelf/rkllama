@@ -1028,23 +1028,21 @@ def create_model():
         return jsonify({"error": "Missing model name"}), 400
     
     model_dir = _model_dir(model_name)
-    os.makedirs(model_dir, exist_ok=True)
-    
-    with open(os.path.join(model_dir, "Modelfile"), "w") as f:
-        f.write(modelfile)
-    
-    # Parse the modelfile to extract parameters
+
+    # Check the modelfile before anything is written: a rejected create must not leave a
+    # directory behind or replace an existing model's Modelfile (issue #129)
     modelfile_lines = modelfile.strip().split('\n')
     from_line = next((line for line in modelfile_lines if line.startswith('FROM=')), None)
     huggingface_path = next((line for line in modelfile_lines if line.startswith('HUGGINGFACE_PATH=')), None)
-    
+
     if not from_line or not huggingface_path:
         return jsonify({"error": "Invalid Modelfile: missing FROM or HUGGINGFACE_PATH"}), 400
-    
-    # Extract values
-    from_value = from_line.split('=')[1].strip('"\'')
-    huggingface_path = huggingface_path.split('=')[1].strip('"\'')
-    
+
+    os.makedirs(model_dir, exist_ok=True)
+
+    with open(os.path.join(model_dir, "Modelfile"), "w") as f:
+        f.write(modelfile)
+
     # For compatibility with existing implementation
     return jsonify({"status": "success", "model": model_name}), 200
 
