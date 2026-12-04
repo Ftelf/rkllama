@@ -74,6 +74,19 @@ def _model_dir(model_name):
     return os.path.join(rkllama.config.get_path("models"), model_name)
 
 
+def _model_or_name(data):
+    """The model of an /api/create or /api/delete body: ``model`` (Ollama's CreateRequest and
+    DeleteRequest require it, docs/specs ollama docs/openapi.yaml), falling back to the legacy
+    ``name`` these routes read before (issue #121). A missing, null, empty or non-string value
+    answers 400 before the namespace strip, which would crash on it."""
+    model = data.get('model')
+    if model is None:
+        model = data.get('name')
+    if not isinstance(model, str) or not model:
+        raise ApiError(400, "Missing model name", type="invalid_request_error", param="model")
+    return model
+
+
 def _request_model_name(name):
     """The model name of a request with its optional namespace stripped ([namespace/]model).
     Both parts must be single directory names, or the request answers 400 before any
@@ -999,8 +1012,8 @@ def show_model_info():
 
 @app.route('/api/create', methods=['POST'])
 def create_model():
-    data = request.get_json(force=True)
-    model_name = data.get('name')
+    data = _json_object_body()
+    model_name = _model_or_name(data)
     modelfile = data.get('modelfile', '')
     
     # Remove possible namespace in model name. Ollama API allows namespace/model
@@ -1036,7 +1049,7 @@ def create_model():
 @app.route('/api/pull', methods=['POST'])
 def pull_model_ollama():
     # TODO: Implement the pull model
-    data = request.get_json(force=True)
+    data = _json_object_body()
     model = data.get('name',data.get('model'))
     
     if DEBUG_MODE:
@@ -1052,8 +1065,8 @@ def pull_model_ollama():
 
 @app.route('/api/delete', methods=['DELETE'])
 def delete_model_ollama():
-    data = request.get_json(force=True)
-    model_name = data.get('name')
+    data = _json_object_body()
+    model_name = _model_or_name(data)
 
     # Remove possible namespace in model name. Ollama API allows namespace/model
     model_name = re.search(r'/(.*)', model_name).group(1) if re.search(r'/', model_name) else model_name
