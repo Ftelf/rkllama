@@ -403,12 +403,13 @@ def test_a_missing_or_non_string_model_is_400_before_any_model_lookup(server, mo
 
 @pytest.mark.parametrize("path", ["/api/chat", "/v1/chat/completions"])
 def test_a_chat_model_that_is_only_a_namespace_is_400(server, monkeypatch, path):
-    """Chat had no check after the namespace strip: "ns/" reached the handler as ''."""
+    """Chat had no check after the namespace strip: "ns/" reached the handler as ''.
+    Since issue #123 the model-name check answers it as an invalid name."""
     calls = _model_route_spied(server, monkeypatch, "chat_ollama", "ChatEndpointHandler", path,
                                {"model": "ns/", "messages": [{"role": "user", "content": "q"}]})
     with pytest.raises(server.ApiError) as info:
         server.chat_ollama()
-    assert_api_error(info.value, 400, "Missing model name", "invalid_request_error", "model")
+    assert_api_error(info.value, 400, "Invalid model name", "invalid_request_error", "model")
     assert calls["handler"] == []
 
 
