@@ -1,0 +1,184 @@
+"""Model names on write and delete paths must name a directory directly inside the models dir (issue #122).
+
+/api/delete, legacy /rm, /api/create, /pull + /api/pull and legacy /load_model join the
+request's model name onto the models dir. A name that is not a single directory name
+(".", "..", a "/" left after the namespace strip, "") must answer 400 before any filesystem
+access, and nothing may be deleted, created or written anywhere.
+
+Layout: tmp_path/root/models/good and a sibling tmp_path/root/victim/keep.txt. Every name
+used here resolves inside tmp_path, so even a broken check only touches the test's own tree.
+Each bad case snapshots the whole tmp_path tree before and after the request.
+
+Off-device: the server module is loaded with the fake-module pattern of test_gguf_proxy_busy.
+"""
+import json
+
+import pytest
+
+from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server
+
+
+class ManagerSpy(FakeManager):
+    def __init__(self):
+        super().__init__()
+        self.loaded_checks = []
+
+    def exists_model_loaded(self, model_name):
+        self.loaded_checks.append(model_name)
+        return False
+
+
+@pytest.fixture
+def manager():
+    return ManagerSpy()
+
+
+@pytest.fixture
+def tree(tmp_path):
+    root = tmp_path / "root"
+    (root / "models" / "good").mkdir(parents=True)
+    (root / "models" / "good" / "good.rkllm").write_bytes(b"")
+    (root / "victim").mkdir()
+    (root / "victim" / "keep.txt").write_text("keep")
+    return root
+
+
+@pytest.fixture
+def server(monkeypatch, tmp_path, manager, tree):
+    mod = _load_server(monkeypatch, tmp_path, manager)
+    import rkllama.config
+    models = str(tree / "models")
+    monkeypatch.setattr(rkllama.config, "get_path", lambda key: models if key == "models" else str(tmp_path / key))
+    return mod
+
+
+def _snapshot(path):
+    return sorted(str(p.relative_to(path)) for p in path.rglob("*"))
+
+
+def _call(server, monkeypatch, route, path, body):
+    monkeypatch.setattr(server, "request", FakeRequest(path, body))
+    return getattr(server, route)()
+
+
+def assert_invalid_name(err):
+    assert (err.status, err.message, err.type, err.param) == (400, "Invalid model name", "invalid_request_error", "model")
+
+
+def _victim_abs(tree):
+    return str(tree / "victim")
+
+
+# Names as sent. The /api routes strip a namespace first (everything up to the first "/"),
+# so "ns/.." reaches the path code as "..", "a/../.." as "../..", and "x/<abs>" as an absolute
+# path (os.path.join would drop the models dir).
+API_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "a/../victim", "ns/../nope", "x/{victim}"]
+# /rm takes the name raw.
+RM_BAD = ["", ".", "..", "../victim", "../nope", "{victim}", "a/b", 5]
+
+
+def _name(template, tree):
+    return template.format(victim=_victim_abs(tree)) if isinstance(template, str) else template
+
+
+@pytest.mark.parametrize("name", API_BAD)
+def test_api_delete_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, manager, name):
+    before = _snapshot(tmp_path)
+    with pytest.raises(server.ApiError) as info:
+        _call(server, monkeypatch, "delete_model_ollama", "/api/delete", {"name": _name(name, tree)})
+    assert_invalid_name(info.value)
+    assert _snapshot(tmp_path) == before
+    assert manager.loaded_checks == []
+
+
+@pytest.mark.parametrize("name", RM_BAD)
+def test_rm_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, manager, name):
+    before = _snapshot(tmp_path)
+    with pytest.raises(server.ApiError) as info:
+        _call(server, monkeypatch, "rm_model", "/rm", {"model": _name(name, tree)})
+    assert_invalid_name(info.value)
+    assert _snapshot(tmp_path) == before
+    assert manager.loaded_checks == []
+
+
+MODELFILE = 'FROM="a.rkllm"\nHUGGINGFACE_PATH="o/r"'
+
+
+@pytest.mark.parametrize("name", API_BAD)
+def test_api_create_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, name):
+    before = _snapshot(tmp_path)
+    with pytest.raises(server.ApiError) as info:
+        _call(server, monkeypatch, "create_model", "/api/create", {"name": _name(name, tree), "modelfile": MODELFILE})
+    assert_invalid_name(info.value)
+    assert _snapshot(tmp_path) == before
+
+
+PULL_BAD = [{"model": "o/r/f.rkllm", "model_name": n} for n in ("", ".", "..", "../victim", "{victim}")] + \
+           [{"model": "o/r/.."}, {"model": "o/r/."}]
+
+
+@pytest.fixture
+def hf_spy(server, monkeypatch):
+    calls = []
+
+    def hf_file_system():
+        calls.append(True)
+        raise RuntimeError("no network in tests")
+
+    monkeypatch.setattr(server, "HfFileSystem", hf_file_system)
+    return calls
+
+
+@pytest.mark.parametrize("route, path", [("pull_model", "/pull"), ("pull_model_ollama", "/api/pull")])
+@pytest.mark.parametrize("body", PULL_BAD, ids=[json.dumps(b) for b in PULL_BAD])
+def test_pull_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, hf_spy, route, path, body):
+    body = {k: _name(v, tree) for k, v in body.items()}
+    before = _snapshot(tmp_path)
+    stream = _call(server, monkeypatch, route, path, body)
+    assert list(stream.response) == ["Error: Invalid model name\n"]
+    assert hf_spy == []
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("name", ["", ".", "..", "../victim", "{victim}", 5])
+def test_load_model_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, manager, name):
+    before = _snapshot(tmp_path)
+    with pytest.raises(server.ApiError) as info:
+        _call(server, monkeypatch, "load_model_route", "/load_model",
+              {"model_name": _name(name, tree), "from": "a.rkllm", "huggingface_path": "o/r"})
+    assert_invalid_name(info.value)
+    assert _snapshot(tmp_path) == before
+    assert manager.loaded_checks == []
+
+
+# --- controls: valid names behave as before ----------------------------------------------
+
+@pytest.mark.parametrize("name", ["good", "library/good"])
+def test_api_delete_still_deletes_a_model(server, monkeypatch, tree, name):
+    _, status = _call(server, monkeypatch, "delete_model_ollama", "/api/delete", {"name": name})
+    assert status == 200
+    assert not (tree / "models" / "good").exists()
+    assert (tree / "victim" / "keep.txt").exists()
+
+
+def test_rm_still_deletes_a_model(server, monkeypatch, tree):
+    _, status = _call(server, monkeypatch, "rm_model", "/rm", {"model": "good"})
+    assert status == 200
+    assert not (tree / "models" / "good").exists()
+
+
+def test_api_delete_of_a_missing_model_is_still_404(server, monkeypatch):
+    _, status = _call(server, monkeypatch, "delete_model_ollama", "/api/delete", {"name": "missing"})
+    assert status == 404
+
+
+def test_api_create_still_writes_a_namespaced_tagged_model(server, monkeypatch, tree):
+    _, status = _call(server, monkeypatch, "create_model", "/api/create", {"name": "ns/new:tag", "modelfile": MODELFILE})
+    assert status == 200
+    assert (tree / "models" / "new:tag" / "Modelfile").read_text() == MODELFILE
+
+
+def test_pull_still_reaches_the_download_for_a_valid_name(server, monkeypatch, hf_spy):
+    stream = _call(server, monkeypatch, "pull_model", "/pull", {"model": "o/r/f.rkllm", "model_name": "new:tag"})
+    assert list(stream.response) == ["Error: no network in tests\n"]
+    assert hf_spy == [True]
