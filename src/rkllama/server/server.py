@@ -67,9 +67,11 @@ def _model_dir(model_name):
     """The directory of ``model_name`` inside the models dir. A name that is not a single
     directory name directly inside it (not a string, "", ".", "..", or any "/" left after the
     namespace strip) answers 400 before any filesystem access (issue #122): delete, create,
-    pull and load would otherwise act on a path outside the models dir. Ollama model names
-    are [namespace/]model[:tag] (docs/specs ollama docs/api.md "Model names")."""
-    if not isinstance(model_name, str) or model_name in ("", ".", "..") or "/" in model_name:
+    pull and load would otherwise act on a path outside the models dir. A NUL byte cannot be
+    part of a path; the filesystem call would raise ValueError, a 500 (issue #128). Ollama model
+    names are [namespace/]model[:tag] (docs/specs ollama docs/api.md "Model names")."""
+    if (not isinstance(model_name, str) or model_name in ("", ".", "..") or "/" in model_name
+            or "\0" in model_name):
         raise ApiError(400, "Invalid model name", type="invalid_request_error", param="model")
     return os.path.join(rkllama.config.get_path("models"), model_name)
 

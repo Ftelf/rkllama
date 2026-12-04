@@ -22,7 +22,8 @@ from test_model_path_containment import ManagerSpy, assert_invalid_name, manager
 
 # Raw names as sent. The namespace (up to the first "/") and the model part must each be a
 # single directory name; "/abs" and "x//abs" would make os.path.join drop the models dir.
-READ_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "../victim", "/", "ns/", "/{victim}", "x/{victim}", 5]
+READ_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "../victim", "/", "ns/", "/{victim}", "x/{victim}", 5,
+            "a\0b", "ns/a\0b"]  # a NUL byte would crash the filesystem call (issue #128)
 # chat/generate/embed answer a non-string model with "Missing model name" first (issue #91)
 READ_BAD_STR = [n for n in READ_BAD if isinstance(n, str)]
 
@@ -148,7 +149,7 @@ def test_show_still_looks_up_a_valid_name_in_the_models_dir(server, monkeypatch,
 
 # --- GET /files/<model_name>/images/<file_name> -----------------------------------------------
 
-@pytest.mark.parametrize("name", ["", ".", ".."])
+@pytest.mark.parametrize("name", ["", ".", "..", "a\0b"])
 def test_files_rejects_a_model_name_outside_the_models_dir(server, monkeypatch, spies, name):
     monkeypatch.setattr(server, "request", FakeRequest("/files", {}))
     with pytest.raises(server.ApiError) as info:
