@@ -121,18 +121,12 @@ def test_the_400_has_the_error_shape_of_the_path(server, monkeypatch, spies, pat
 
 # --- /api/show --------------------------------------------------------------------------------
 
-class ShowRequest:
-    path = "/api/show"
-
-    def __init__(self, body):
-        self._raw = json.dumps(body).encode("utf-8")
-
-    def get_data(self):
-        return self._raw
+def ShowRequest(body):
+    return FakeRequest("/api/show", body)
 
 
 @pytest.mark.parametrize("key", ["name", "model"])
-@pytest.mark.parametrize("name", READ_BAD)
+@pytest.mark.parametrize("name", READ_BAD_STR)  # a non-string is "Missing model name" (issue #120)
 def test_show_rejects_a_name_outside_the_models_dir(server, monkeypatch, tree, spies, key, name):
     with pytest.raises(server.ApiError) as info:
         _call(server, monkeypatch, "show_model_info", ShowRequest({key: _name(name, tree)}))

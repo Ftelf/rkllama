@@ -10,11 +10,10 @@ The REAL server.py is loaded with the stubbed-import harness of test_gguf_proxy_
 the model folders live in tmp_path (the harness's models dir).
 """
 import json
-import types
 
 import pytest
 
-from test_gguf_proxy_busy import FakeManager, _load_server
+from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server
 
 LOADED_CTX = 2048  # differs from every per-family constant
 
@@ -34,8 +33,7 @@ def _show(server, monkeypatch, tmp_path, model_name, model_file, modelfile=None)
     (model_dir / model_file).write_bytes(b"\0" * 16)
     if modelfile is not None:
         (model_dir / "Modelfile").write_text(modelfile)
-    body = json.dumps({"model": model_name}).encode()
-    monkeypatch.setattr(server, "request", types.SimpleNamespace(get_data=lambda: body))
+    monkeypatch.setattr(server, "request", FakeRequest("/api/show", {"model": model_name}))
 
     response, status = server.show_model_info()
 
