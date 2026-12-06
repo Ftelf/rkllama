@@ -318,6 +318,10 @@ class RKLLM(object):
             prompt_postfix = ""
             self.set_chat_template(self.handle, ctypes.c_char_p(system_prompt.encode('utf-8')), ctypes.c_char_p(prompt_prefix.encode('utf-8')), ctypes.c_char_p(prompt_postfix.encode('utf-8')))
 
+        # A run without a cache file saves no prompt cache: NULL, as after init (issue #139).
+        # The infer params live as long as the model, so the save path of an earlier chat would stay set
+        self.rkllm_infer_params.prompt_cache_params = None
+
         # Prepare prompt caching
         if prompt_cache_file:
 
