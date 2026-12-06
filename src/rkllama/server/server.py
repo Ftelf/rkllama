@@ -1017,6 +1017,9 @@ def create_model():
     data = _json_object_body()
     model_name = _model_or_name(data)
     modelfile = data.get('modelfile', '')
+    # A non-string modelfile counts as missing, so it gets the invalid-Modelfile 400 below (issue #134)
+    if not isinstance(modelfile, str):
+        modelfile = ''
     
     # Remove possible namespace in model name. Ollama API allows namespace/model
     model_name = _request_model_name(model_name)

@@ -20,6 +20,13 @@ BAD_MODELFILES = {
     "from-only": {"modelfile": 'FROM="a.rkllm"'},
     "hf-only": {"modelfile": 'HUGGINGFACE_PATH="o/r"'},
     "no-modelfile-key": {},
+    # A non-string modelfile counts as missing (issue #134)
+    "int": {"modelfile": 1},
+    "null": {"modelfile": None},
+    "list": {"modelfile": ['FROM="a.rkllm"', 'HUGGINGFACE_PATH="o/r"']},
+    "object": {"modelfile": {"a": 1}},
+    "bool": {"modelfile": True},
+    "float": {"modelfile": 1.5},
 }
 
 
