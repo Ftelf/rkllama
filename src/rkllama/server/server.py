@@ -625,27 +625,22 @@ def list_ollama_models():
 @app.route('/api/show', methods=['POST'])
 def show_model_info():
 
-    ##### Github Copilot Start Workaround
-    request_data = request.get_data().decode('UTF-8')
-    request_data = request_data.replace("\'", "\"")  
-    data = json.loads(request_data) if request_data else {}
-    model_name = data.get('name') if "name" in data else data.get('model')
-    ##### # Github Copilot End
+    data = _json_object_body()
+    model_name = _model_or_name(data)
 
     if DEBUG_MODE:
         logger.debug(f"API show request data: {data}")
-    
-    if not model_name:
-        return jsonify({"error": "Missing model name"}), 400
 
     # Remove possible namespace in model name. Ollama API allows namespace/model
     model_name = _request_model_name(model_name)
     
     model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
-    model_rkllm = find_rkllm_model_name(model_dir)
 
-    if not os.path.exists(model_dir):
+    # Before any listing of the dir: a missing model, or a plain file of that name, would raise (issue #120)
+    if not os.path.isdir(model_dir):
         return jsonify({"error": f"Model '{model_name}' not found"}), 404
+
+    model_rkllm = find_rkllm_model_name(model_dir)
 
     # Read modelfile content if available
     modelfile_path = os.path.join(model_dir, "Modelfile")
