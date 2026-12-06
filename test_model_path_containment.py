@@ -69,13 +69,17 @@ def _victim_abs(tree):
     return str(tree / "victim")
 
 
+# Names over the filesystem limit of 255 bytes (counted in UTF-8, "é" is 2 bytes) and a name
+# that cannot be encoded at all (a lone surrogate) would make the filesystem call raise (issue #137).
+LONG_BAD = ["a" * 256, "é" * 128, "\ud800"]
+
 # Names as sent. The /api routes strip a namespace first (everything up to the first "/"),
 # so "ns/.." reaches the path code as "..", "a/../.." as "../..", and "x/<abs>" as an absolute
 # path (os.path.join would drop the models dir).
 API_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "a/../victim", "ns/../nope", "x/{victim}",
-           "a\0b", "ns/a\0b"]  # a NUL byte would crash the filesystem call (issue #128)
+           "a\0b", "ns/a\0b"] + LONG_BAD  # a NUL byte would crash the filesystem call (issue #128)
 # /rm takes the name raw.
-RM_BAD = ["", ".", "..", "../victim", "../nope", "{victim}", "a/b", 5, "a\0b"]
+RM_BAD = ["", ".", "..", "../victim", "../nope", "{victim}", "a/b", 5, "a\0b"] + LONG_BAD
 
 
 def _name(template, tree):
@@ -139,7 +143,8 @@ def test_create_and_delete_reject_a_bad_namespace(server, monkeypatch, tmp_path,
     assert manager.loaded_checks == []
 
 
-PULL_BAD = [{"model": "o/r/f.rkllm", "model_name": n} for n in ("", ".", "..", "../victim", "{victim}", "a\0b")] + \
+PULL_BAD = [{"model": "o/r/f.rkllm", "model_name": n}
+            for n in ("", ".", "..", "../victim", "{victim}", "a\0b", *LONG_BAD)] + \
            [{"model": "o/r/.."}, {"model": "o/r/."}, {"model": "o/r/a\0b"}]
 
 
@@ -166,7 +171,7 @@ def test_pull_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_pat
     assert _snapshot(tmp_path) == before
 
 
-@pytest.mark.parametrize("name", ["", ".", "..", "../victim", "{victim}", 5, "a\0b"])
+@pytest.mark.parametrize("name", ["", ".", "..", "../victim", "{victim}", 5, "a\0b", *LONG_BAD])
 def test_load_model_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, manager, name):
     before = _snapshot(tmp_path)
     with pytest.raises(server.ApiError) as info:
@@ -178,6 +183,17 @@ def test_load_model_rejects_a_name_outside_the_models_dir(server, monkeypatch, t
 
 
 # --- controls: valid names behave as before ----------------------------------------------
+
+# Issue #137: the limit is 255 bytes, not 255 characters.
+@pytest.mark.parametrize("name", ["a" * 255, "é" * 127], ids=["255 bytes", "127 chars 254 bytes"])
+def test_a_name_of_up_to_255_bytes_passes_and_one_more_char_does_not(server, monkeypatch, tree, name):
+    assert server._model_dir(name) == str(tree / "models" / name)
+    _, status = _call(server, monkeypatch, "rm_model", "/rm", {"model": name})
+    assert status == 404  # the normal answer for a missing model
+    with pytest.raises(server.ApiError) as info:
+        server._model_dir(name + name[0])  # one character more: 256 bytes ("é" * 128 is 128 characters)
+    assert_invalid_name(info.value)
+
 
 @pytest.mark.parametrize("name", ["good", "library/good"])
 def test_api_delete_still_deletes_a_model(server, monkeypatch, tree, name):
