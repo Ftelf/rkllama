@@ -160,8 +160,36 @@ def test_files_rejects_a_model_name_outside_the_models_dir(server, monkeypatch, 
 
 
 def test_files_still_sends_an_image_of_a_valid_model(server, spies, tree):
+    (tree / "models" / "good" / "images").mkdir()
+    (tree / "models" / "good" / "images" / "a.png").write_bytes(b"png")
     server.get_generated_image("good", "a.png")
     assert spies["send_file"].calls == [(str(tree / "models" / "good" / "images" / "a.png"),)]
+
+
+# A file name that is not a regular file in <model>/images/ made send_file raise: an HTML 500
+# (issue #135). "bare" is a model dir without an images folder.
+@pytest.mark.parametrize("model, file_name", [("good", "nope.png"), ("good", "a\0b.png"), ("good", "."),
+                                              ("good", ".."), ("good", "subdir"), ("good", "a" * 300 + ".png"),
+                                              ("absent", "a.png"), ("bare", "a.png")],
+                         ids=["missing", "nul", "dot", "dotdot", "subdir", "too-long", "no-model-dir",
+                              "no-images-dir"])
+def test_files_answers_404_for_a_name_that_is_not_an_image_file(server, spies, tree, model, file_name):
+    (tree / "models" / "good" / "images" / "subdir").mkdir(parents=True)
+    (tree / "models" / "good" / "images" / "a.png").write_bytes(b"png")
+    (tree / "models" / "bare").mkdir()
+    with pytest.raises(server.ApiError) as info:
+        server.get_generated_image(model, file_name)
+    assert (info.value.status, info.value.message) == (404, "Image not found")
+    assert spies["send_file"].calls == []
+
+
+def test_the_files_404_has_the_ollama_error_shape(server, monkeypatch, spies, tree):
+    monkeypatch.setattr(server, "request", FakeRequest("/files/good/images/nope.png", {}))
+    with pytest.raises(server.ApiError) as info:
+        server.get_generated_image("good", "nope.png")
+    response, status = server.handle_api_error(info.value)
+    assert status == 404
+    assert json.loads(response.response) == {"error": "Image not found"}
 
 
 # --- RKNN routes ------------------------------------------------------------------------------
