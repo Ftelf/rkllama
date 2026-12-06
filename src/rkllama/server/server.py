@@ -1505,7 +1505,12 @@ def get_generated_image(model_name, file_name):
     model_dir = _model_dir(model_name)
 
     # Get the file path
-    file_path = f"{model_dir}/images/{file_name}"
+    file_path = os.path.join(model_dir, "images", file_name)
+
+    # Not a regular file in the images dir (missing, a directory, "." / "..", a NUL byte or a
+    # too-long name): send_file would raise, a 500 (issue #135). isfile never raises for these.
+    if not os.path.isfile(file_path):
+        raise ApiError(404, "Image not found", type="invalid_request_error")
 
     # Return File as attachment
     return send_file(file_path, as_attachment=True)
