@@ -114,6 +114,31 @@ def test_api_create_rejects_a_name_outside_the_models_dir(server, monkeypatch, t
     assert _snapshot(tmp_path) == before
 
 
+# Issue #138: create and delete stripped the namespace with a raw regex and never checked it,
+# so "../good" reached the models dir as "good": delete removed models/good and create replaced
+# its Modelfile, both with 200. They now check it like the read routes (_request_model_name).
+NAMESPACE_BAD = ["../good", "./good", "/good", "ns/", "./"]
+WRITE_ROUTES = [("create_model", "/api/create"), ("delete_model_ollama", "/api/delete")]
+
+
+def _snapshot_with_content(path):
+    return sorted((str(p.relative_to(path)), p.read_bytes() if p.is_file() else None) for p in path.rglob("*"))
+
+
+@pytest.mark.parametrize("field", ["model", "name"])
+@pytest.mark.parametrize("name", NAMESPACE_BAD)
+@pytest.mark.parametrize("route, path", WRITE_ROUTES, ids=[p for _, p in WRITE_ROUTES])
+def test_create_and_delete_reject_a_bad_namespace(server, monkeypatch, tmp_path, tree, manager, route, path, name,
+                                                  field):
+    (tree / "models" / "good" / "Modelfile").write_text('FROM="good.rkllm"\nHUGGINGFACE_PATH="o/good"')
+    before = _snapshot_with_content(tmp_path)
+    with pytest.raises(server.ApiError) as info:
+        _call(server, monkeypatch, route, path, {field: name, "modelfile": MODELFILE})
+    assert_invalid_name(info.value)
+    assert _snapshot_with_content(tmp_path) == before
+    assert manager.loaded_checks == []
+
+
 PULL_BAD = [{"model": "o/r/f.rkllm", "model_name": n} for n in ("", ".", "..", "../victim", "{victim}", "a\0b")] + \
            [{"model": "o/r/.."}, {"model": "o/r/."}, {"model": "o/r/a\0b"}]
 
