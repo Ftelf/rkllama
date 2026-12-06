@@ -1019,14 +1019,11 @@ def create_model():
     modelfile = data.get('modelfile', '')
     
     # Remove possible namespace in model name. Ollama API allows namespace/model
-    model_name = re.search(r'/(.*)', model_name).group(1) if re.search(r'/', model_name) else model_name
+    model_name = _request_model_name(model_name)
 
     if DEBUG_MODE:
         logger.debug(f"API create request data: {data}")
 
-    if not model_name:
-        return jsonify({"error": "Missing model name"}), 400
-    
     model_dir = _model_dir(model_name)
 
     # Check the modelfile before anything is written: a rejected create must not leave a
@@ -1069,13 +1066,10 @@ def delete_model_ollama():
     model_name = _model_or_name(data)
 
     # Remove possible namespace in model name. Ollama API allows namespace/model
-    model_name = re.search(r'/(.*)', model_name).group(1) if re.search(r'/', model_name) else model_name
+    model_name = _request_model_name(model_name)
 
     if DEBUG_MODE:
         logger.debug(f"API delete request data: {data}")
-
-    if not model_name:
-        return jsonify({"error": "Missing model name"}), 400
 
     model_path = _model_dir(model_name)
     if not os.path.exists(model_path):
