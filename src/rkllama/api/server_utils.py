@@ -1402,7 +1402,7 @@ class GenerateImageEndpointHandler(EndpointHandler):
     """Handler for v1/images/generations endpoint requests"""
     
     @staticmethod
-    def format_complete_response(image_list, model_name, model_dir, output_format, response_format, metrics):
+    def format_complete_response(image_list, model_name, model_dir, output_format, response_format, metrics, base_url):
         """Format a complete non-streaming response for generate endpoint"""
 
         # Construct the default base64 response format
@@ -1413,7 +1413,7 @@ class GenerateImageEndpointHandler(EndpointHandler):
             output_dir = f"{model_dir}/images"
 
             # Construct the url response format
-            data = [{"url": get_url_image_from_pil(img, model_name, output_dir, output_format)} for img in image_list]
+            data = [{"url": get_url_image_from_pil(img, model_name, output_dir, output_format, base_url)} for img in image_list]
 
         response = {
             "created": int(time.time()),
@@ -1432,7 +1432,7 @@ class GenerateImageEndpointHandler(EndpointHandler):
         return response
     
     @classmethod
-    def handle_request(cls,  model_name, prompt, stream, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale):
+    def handle_request(cls,  model_name, prompt, stream, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale, base_url):
         """Process a generate request with proper format handling"""
 
         if DEBUG_MODE:
@@ -1441,7 +1441,7 @@ class GenerateImageEndpointHandler(EndpointHandler):
         # Check if streaming or not
         if not stream:
             # Ollama request handling 
-            ollama_response, code =  cls.handle_complete(model_name, prompt, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale)
+            ollama_response, code =  cls.handle_complete(model_name, prompt, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale, base_url)
         
             # Return Ollama response
             return ollama_response, code
@@ -1451,7 +1451,7 @@ class GenerateImageEndpointHandler(EndpointHandler):
         
     
     @classmethod
-    def handle_complete(cls, model_name, prompt, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale):
+    def handle_complete(cls, model_name, prompt, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale, base_url):
         """Handle complete generate image response"""
 
 
@@ -1468,7 +1468,7 @@ class GenerateImageEndpointHandler(EndpointHandler):
         metrics = cls.calculate_durations(start_time, prompt_eval_time)
         
         # Format response
-        response = cls.format_complete_response(image_list, model_name, model_dir, output_format, response_format, metrics)
+        response = cls.format_complete_response(image_list, model_name, model_dir, output_format, response_format, metrics, base_url)
 
         # Return response
         return jsonify(response), 200

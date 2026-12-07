@@ -388,6 +388,11 @@ curl -X GET http://localhost:8080/
 
 ---
 
+### **8. URL des images de POST /v1/images/generations**
+Avec `"response_format": "url"`, chaque image est enregistrée sous `<models>/<model>/images/out_image_<secondes unix>_<hex aléatoire>.<format>` et la réponse contient son URL `<scheme>://<host>/files/<model>/images/<file>`, que `GET /files/<model>/images/<file>` sert. Le schéma et l'hôte sont ceux auxquels la requête est arrivée (Flask `request.host_url`, construit à partir de l'en-tête `Host`) : une requête vers `http://rkllama:8080` reçoit `http://rkllama:8080/files/...`, et l'URL ne contient `localhost` que si la requête est allée vers `localhost`. Derrière un reverse proxy, l'URL contient l'en-tête `Host` que le proxy envoie à rkllama, avec le schéma `http` ; les en-têtes `X-Forwarded-*` ne sont pas lus. rkllama ne supprime jamais ces fichiers : ils restent dans le répertoire images jusqu'à ce qu'on les supprime à la main ou que le modèle soit supprimé (`/rm`, `/api/delete`).
+
+---
+
 ## **Gestion des erreurs**
 - **400** : Erreur liée à une mauvaise requête, par exemple un prompt plus long que le contexte du modèle, ou une entrée d'embedding plus longue que le contexte avec `"truncate": false` (détails dans `ollama-compatibility.md`, section "Embedding input longer than the context").  
 - **400 `Invalid model name`** : sur toutes les routes qui prennent un nom de modèle (chat, generate, embed, `/api/show`, `/load_model`, `/rm`, create, delete, les routes audio et image, et `GET /files/<model>/images/<file>`), quand l'espace de noms ou le nom du modèle n'est pas un simple nom de répertoire : `.`, `..`, vide, ou plus d'un `/`, ou quand le nom du modèle contient un octet NUL (`\u0000`), dépasse 255 octets (comptés en UTF-8, donc `é` compte double) ou ne peut pas être encodé (un surrogate isolé comme `\ud800`). La requête est rejetée avant toute lecture, tout chargement ou toute écriture ; delete et `/rm` répondent donc 400, et non 404, pour un tel nom. `/pull` et `/api/pull` rejettent de la même façon un nom de modèle local invalide, mais sans HTTP 400 : ils répondent 200 avec la ligne `Error: Invalid model name` dans le flux texte et ne téléchargent rien.

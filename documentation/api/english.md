@@ -388,6 +388,11 @@ curl -X GET http://localhost:8080/
 
 ---
 
+### **8. Image URLs of POST /v1/images/generations**
+With `"response_format": "url"`, each image is saved as `<models>/<model>/images/out_image_<unix seconds>_<random hex>.<format>` and the answer holds its URL `<scheme>://<host>/files/<model>/images/<file>`, which `GET /files/<model>/images/<file>` serves. Scheme and host are those the request came to (Flask `request.host_url`, built from the `Host` header): a request to `http://rkllama:8080` gets `http://rkllama:8080/files/...`, and the URL names `localhost` only when the request went to `localhost`. Behind a reverse proxy the URL holds the `Host` header the proxy sends to rkllama, with the scheme `http`; `X-Forwarded-*` headers are not read. rkllama never deletes these files: they stay in the images directory until they are removed by hand or the model is deleted (`/rm`, `/api/delete`).
+
+---
+
 ## **Error Handling**
 - **400**: Bad Request due to incorrect parameters, e.g. a prompt longer than the model's context, or an embedding input longer than the context with `"truncate": false` (details in `ollama-compatibility.md`, "Embedding input longer than the context").  
 - **400 `Invalid model name`**: on every route that takes a model name (chat, generate, embed, `/api/show`, `/load_model`, `/rm`, create, delete, the audio and image routes, and `GET /files/<model>/images/<file>`), when the namespace or the model name is not a single directory name: `.`, `..`, empty, or more than one `/`, or when the model name contains a NUL byte (`\u0000`), is longer than 255 bytes (counted in UTF-8, so `é` counts twice) or cannot be encoded (a lone surrogate such as `\ud800`). The request is rejected before anything is read, loaded or written, so delete and `/rm` answer 400, not 404, for such a name. `/pull` and `/api/pull` reject an invalid local model name the same way, but not with an HTTP 400: they answer 200 with the text stream line `Error: Invalid model name` and download nothing.

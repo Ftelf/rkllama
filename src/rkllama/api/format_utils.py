@@ -15,8 +15,6 @@ import requests
 from PIL import Image
 import io
 
-import rkllama.config
-
 try:
     from pydantic import BaseModel, ValidationError, create_model
     from pydantic.fields import FieldInfo
@@ -1498,12 +1496,13 @@ def get_base64_image_from_pil(image: Image.Image, output_format) -> str:
     return base64.b64encode(img_bytes).decode("utf-8")
 
 
-def get_url_image_from_pil(image: Image.Image, model_name, output_dir, output_format) -> str:
+def get_url_image_from_pil(image: Image.Image, model_name, output_dir, output_format, base_url) -> str:
     """Convert a PIL Image to a base64-encoded string.
     Args:
         image (PIL.Image.Image): The PIL Image to convert.
         output_dir (str): The directory to save the image file.
         output_format (str): The desired output format, either "png" or "jpg".
+        base_url (str): The host URL the request came to (Flask request.host_url, e.g. "http://rkllama:8080/").
     Returns:
         str: The url string representation of the image.
     """
@@ -1518,11 +1517,8 @@ def get_url_image_from_pil(image: Image.Image, model_name, output_dir, output_fo
     # Save the image to a file
     image.save(out_path) 
 
-    # Get port from config
-    port = rkllama.config.get("server", "port", "8080")
-
-    # Encode to base64
-    return f"http://localhost:{port}/files/{model_name}/images/{file_name}"
+    # The URL names the host the client reached, not localhost (issue #151)
+    return f"{base_url.rstrip('/')}/files/{model_name}/images/{file_name}"
 
 
 

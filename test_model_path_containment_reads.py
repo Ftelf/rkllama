@@ -203,7 +203,9 @@ class FormRequest:
 def _rknn_request(path, name):
     if path in ("/v1/audio/transcriptions", "/v1/audio/translations"):
         return FormRequest(path, {"model": name})
-    return FakeRequest(path, {"model": name, "prompt": "x", "input": "x"})
+    request = FakeRequest(path, {"model": name, "prompt": "x", "input": "x"})
+    request.host_url = "http://rkllama:8080/"   # the image route passes it on (issue #151)
+    return request
 
 
 RKNN_ROUTES = [
