@@ -115,7 +115,7 @@ def _server_utils(monkeypatch, tokens):
     _install_fakes()
     _load_format_utils(monkeypatch, "rkllama.api.format_utils")   # restored after the test
     _stub_module(monkeypatch, "transformers", AutoTokenizer=object)
-    _stub_module(monkeypatch, "rkllama.api.variables", system="", global_status=-1,
+    _stub_module(monkeypatch, "rkllama.api.variables",
                  worker_manager_rkllm=FakeManager(tokens))
     _load_worker_module()
     spec = importlib.util.spec_from_file_location("rkllama.api.server_utils", str(SERVER_UTILS))

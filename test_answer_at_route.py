@@ -68,7 +68,12 @@ class WithContext:
 
 def _route(monkeypatch, tmp_path, worker, client_gone=False):
     """server.py with the REAL handlers and converters; ``worker`` is the handlers' manager.
-    Returns (server, the list stream_with_context records its wrappers in)."""
+    Returns (server, the list stream_with_context records its wrappers in).
+
+    The handlers and the server each get their own ``rkllama.api.variables`` stub (the handlers'
+    from ``_server_utils``, the server's from ``_load_server``). Since issue #162 that module
+    holds only ``worker_manager_rkllm`` and the two stubs share no state; their values differ on
+    purpose: ``worker`` for the handlers, ``FakeManager()`` for the server (issue #161 (c))."""
     sm = _server_utils(monkeypatch, [])
     fu = sys.modules["rkllama.api.format_utils"]     # the REAL format_utils behind server_utils
     sys.modules["rkllama.api.variables"].worker_manager_rkllm = worker

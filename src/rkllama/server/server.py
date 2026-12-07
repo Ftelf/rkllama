@@ -197,9 +197,6 @@ def load_model(model_name, huggingface_path=None, system="", From=None, request_
         if not from_value or not huggingface_path:
             return None, "FROM or HUGGINGFACE_PATH not defined in Modelfile."
 
-        # Change value of model_id with huggingface_path
-        variables.model_id = huggingface_path
-
         # Construct the rkllm model path
         model_path = os.path.join(model_dir, from_value)
 
@@ -1145,9 +1142,6 @@ def generate_ollama():
         if DEBUG_MODE:
             logger.debug(f"API generate request data: {data}")
 
-        if not model_name:
-            raise ApiError(400, "Missing model name", type="invalid_request_error", param="model")
-
         if not prompt and not is_openai_request:
             # Ollama Unload model Standard when no prompt in generate (only /api: issue #75)
             variables.worker_manager_rkllm.stop_worker(model_name, reason="api")
@@ -1225,9 +1219,6 @@ def chat_ollama():
         # Remove possible namespace in model name. Ollama API allows namespace/model
         model_name = re.search(r'/(.*)', model_name).group(1) if re.search(r'/', model_name) else model_name
 
-        if not model_name:
-            raise ApiError(400, "Missing model name", type="invalid_request_error", param="model")
-
         # Extract format parameters - can be object or string
         format_spec = data.get('format')
         options = data.get('options', {})
@@ -1243,16 +1234,6 @@ def chat_ollama():
         # Get all model options
         options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
 
-        # Check if we're starting a new conversation
-        # A new conversation is one that doesn't include any assistant messages
-        is_new_conversation = not any(msg.get('role') == 'assistant' for msg in messages)
-        
-        # Always reset system prompt for new conversations
-        if is_new_conversation:
-            variables.system = ""
-            if DEBUG_MODE:
-                logger.debug("New conversation detected, resetting system prompt")
-        
         # Extract system message from messages array if present
         system_in_messages = False
         filtered_messages = []
@@ -1275,7 +1256,6 @@ def chat_ollama():
 
         # Only use the extracted system message or explicit system parameter if provided
         if system_in_messages or system:
-            variables.system = system
             messages = filtered_messages
             if DEBUG_MODE:
                 logger.debug(f"Using system message: {system}")
@@ -1362,9 +1342,6 @@ def embeddings_ollama():
 
         if DEBUG_MODE:
             logger.debug(f"API embedding request data: {data}")
-
-        if not model_name:
-            raise ApiError(400, "Missing model name", type="invalid_request_error", param="model")
 
         if not input_text:
             raise ApiError(400, "Missing input", type="invalid_request_error", param="input")

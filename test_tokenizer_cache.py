@@ -193,7 +193,7 @@ def test_get_tokenizer_reuses_the_loaded_models_tokenizer(env, monkeypatch, tmp_
 
     _load_format_utils(monkeypatch, "rkllama.api.format_utils")
     _stub_module(monkeypatch, "transformers", AutoTokenizer=FakeAutoTokenizer)
-    _stub_module(monkeypatch, "rkllama.api.variables", system="", global_status=-1,
+    _stub_module(monkeypatch, "rkllama.api.variables",
                  worker_manager_rkllm=env.manager)
     spec = importlib.util.spec_from_file_location("rkllama.api.server_utils", str(SERVER_UTILS))
     server_utils = importlib.util.module_from_spec(spec)

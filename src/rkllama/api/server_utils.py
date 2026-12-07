@@ -491,62 +491,53 @@ class ChatEndpointHandler(EndpointHandler):
         """Process a chat request with proper format handling. Answers in Ollama's format; the route
         converts a /v1 answer (format_utils.openai_answer)."""
         trace = _trace if _trace is not None else NULL_TRACE
+
+        if format_spec:
+            format_instruction = create_format_instruction(format_spec)
+            if format_instruction:
+                for i in range(len(messages) - 1, -1, -1):
+                    if messages[i]["role"] == "user":
+                        messages[i]["content"] += format_instruction
+                        break
         
-        original_system = variables.system
-        if system:
-            variables.system = system
-            
-        try:
-            variables.global_status = -1
-            
-            if format_spec:
-                format_instruction = create_format_instruction(format_spec)
-                if format_instruction:
-                    for i in range(len(messages) - 1, -1, -1):
-                        if messages[i]["role"] == "user":
-                            messages[i]["content"] += format_instruction
-                            break
-            
-            
-            # If Multimodal request, do not use tokenizer
-            final_prompt = None
-            prompt_cache_file = None
-            if not images:    
-                # Create the final prompt for token input requests
-                final_prompt, prompt_cache_file, _ = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images)
+        
+        # If Multimodal request, do not use tokenizer
+        final_prompt = None
+        prompt_cache_file = None
+        if not images:    
+            # Create the final prompt for token input requests
+            final_prompt, prompt_cache_file, _ = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images)
 
-                # Reject an over-long prompt before the response starts: a client gets an HTTP error it
-                # can show, while an error line inside an already started 200 stream is dropped by some
-                # clients (Open WebUI shows an empty answer)
-                context_error = cls.prompt_context_error(final_prompt, options,
-                                                         variables.worker_manager_rkllm.loaded_context_length(model_name))
-                if context_error:
-                    logger.error(f"Rejected request for model {model_name}: {context_error}")
-                    raise ApiError(400, context_error, type="invalid_request_error", param="messages")
+            # Reject an over-long prompt before the response starts: a client gets an HTTP error it
+            # can show, while an error line inside an already started 200 stream is dropped by some
+            # clients (Open WebUI shows an empty answer)
+            context_error = cls.prompt_context_error(final_prompt, options,
+                                                     variables.worker_manager_rkllm.loaded_context_length(model_name))
+            if context_error:
+                logger.error(f"Rejected request for model {model_name}: {context_error}")
+                raise ApiError(400, context_error, type="invalid_request_error", param="messages")
+        
+        else:
+            if DEBUG_MODE:
+                logger.debug(f"Multimodal request detected. Skipping tokenization.")
             
-            else:
-                if DEBUG_MODE:
-                    logger.debug(f"Multimodal request detected. Skipping tokenization.")
-                
-                # Create the final prompt for text only requests
-                _ , prompt_cache_file , final_prompt = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images)
-            
-            # Ollama request handling 
-            if stream:
-                ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
-                                          format_spec, tools, enable_thinking, images, prompt_cache_file, options, trace)
-                # Return Ollama streaming response, or the (response, status) tuple of a client
-                # that left before the stream started
-                return ollama_chunk
-            else:
-                ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
-                                         format_spec, tools, enable_thinking,images, prompt_cache_file, options, trace)
+            # Create the final prompt for text only requests
+            _ , prompt_cache_file , final_prompt = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images)
+        
+        # Ollama request handling 
+        if stream:
+            ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
+                                      format_spec, tools, enable_thinking, images, prompt_cache_file, options, trace)
+            # Return Ollama streaming response, or the (response, status) tuple of a client
+            # that left before the stream started
+            return ollama_chunk
+        else:
+            ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
+                                     format_spec, tools, enable_thinking,images, prompt_cache_file, options, trace)
 
-                # Return Ollama response
-                return ollama_response, code
+            # Return Ollama response
+            return ollama_response, code
 
-        finally:
-            variables.system = original_system
             
     @classmethod
     def handle_streaming(cls, model_name, final_prompt, format_spec, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None):
@@ -668,27 +659,18 @@ class ChatEndpointHandler(EndpointHandler):
                     
                     if not tool_calls:
                         if len(final_response_tokens) > max_token_to_wait_for_tool_call or not tools:
-                            if variables.global_status != 1:
-                                chunk = cls.format_streaming_chunk(model_name=model_name, token=token)
-                                yield f"{json.dumps(chunk)}\n"
-                            else:
-                                pass
+                            chunk = cls.format_streaming_chunk(model_name=model_name, token=token)
+                            yield f"{json.dumps(chunk)}\n"
                         elif len(final_response_tokens) == max_token_to_wait_for_tool_call:
-                            if variables.global_status != 1:
-                                
-                                for temp_token in response_tokens:
-                                    time.sleep(0.1) # Simulate delay to stream previos tokens
-                                    chunk = cls.format_streaming_chunk(model_name=model_name, token=temp_token)
-                                    yield f"{json.dumps(chunk)}\n"
-                            else:
-                                pass 
+                            
+                            for temp_token in response_tokens:
+                                time.sleep(0.1) # Simulate delay to stream previos tokens
+                                chunk = cls.format_streaming_chunk(model_name=model_name, token=temp_token)
+                                yield f"{json.dumps(chunk)}\n"
                         elif len(final_response_tokens)  < max_token_to_wait_for_tool_call:
-                            if variables.global_status != 1:
-                                # Check if tool call founded in th first tokens in the response
-                                tool_calls = "<tool_call>" in token
-                                
-                            else:
-                                pass 
+                            # Check if tool call founded in th first tokens in the response
+                            tool_calls = "<tool_call>" in token
+                            
             
                 if thread_finished and not final_sent:
                     final_sent = True
@@ -932,63 +914,54 @@ class GenerateEndpointHandler(EndpointHandler):
         converts a /v1 answer (format_utils.openai_answer)."""
         trace = _trace if _trace is not None else NULL_TRACE
         messages = [{"role": "user", "content": prompt}]
-        
-        original_system = variables.system
-        if system:
-            variables.system = system
-        
+
         if DEBUG_MODE:
             logger.debug(f"GenerateEndpointHandler: processing request for {model_name}")
             logger.debug(f"Format spec: {format_spec}")
-        
-        try:
-            variables.global_status = -1
-            
-            if format_spec:
-                format_instruction = create_format_instruction(format_spec)
-                if format_instruction and messages:
-                    if DEBUG_MODE:
-                        logger.debug(f"Adding format instruction to prompt: {format_instruction}")
-                    messages[0]["content"] += format_instruction
 
-            
-            # If Multimodal request, do not use tokenizer
-            final_prompt = None
-            if not images:    
-                # Create the final prompts for token input requests
-                final_prompt, _, _ = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
-
-                # Reject an over-long prompt before the response starts: a client gets an HTTP error it
-                # can show, while an error line inside an already started 200 stream is dropped by some
-                # clients (Open WebUI shows an empty answer)
-                context_error = cls.prompt_context_error(final_prompt, options,
-                                                         variables.worker_manager_rkllm.loaded_context_length(model_name))
-                if context_error:
-                    logger.error(f"Rejected request for model {model_name}: {context_error}")
-                    raise ApiError(400, context_error, type="invalid_request_error", param="prompt")
-            else:
+        if format_spec:
+            format_instruction = create_format_instruction(format_spec)
+            if format_instruction and messages:
                 if DEBUG_MODE:
-                    logger.debug(f"Multimodal request detected. Skipping tokenization.")
+                    logger.debug(f"Adding format instruction to prompt: {format_instruction}")
+                messages[0]["content"] += format_instruction
 
-                # Create the final prompt for text only requests
-                _ , _, final_prompt = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
-                
-            # Ollama request handling 
-            if stream:
-                ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
-                                           format_spec, enable_thinking, images, None, options, trace) # No cache for generation (it is not a chat conversation)
-                # Return Ollama streaming response, or the (response, status) tuple of a client
-                # that left before the stream started
-                return ollama_chunk
-            else:
-                ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
-                                          format_spec, enable_thinking, images, None, options, trace) # No cache for generation (it is not a chat conversation)
+        
+        # If Multimodal request, do not use tokenizer
+        final_prompt = None
+        if not images:    
+            # Create the final prompts for token input requests
+            final_prompt, _, _ = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
 
-                # Return Ollama response
-                return ollama_response, code
+            # Reject an over-long prompt before the response starts: a client gets an HTTP error it
+            # can show, while an error line inside an already started 200 stream is dropped by some
+            # clients (Open WebUI shows an empty answer)
+            context_error = cls.prompt_context_error(final_prompt, options,
+                                                     variables.worker_manager_rkllm.loaded_context_length(model_name))
+            if context_error:
+                logger.error(f"Rejected request for model {model_name}: {context_error}")
+                raise ApiError(400, context_error, type="invalid_request_error", param="prompt")
+        else:
+            if DEBUG_MODE:
+                logger.debug(f"Multimodal request detected. Skipping tokenization.")
+
+            # Create the final prompt for text only requests
+            _ , _, final_prompt = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
             
-        finally:
-            variables.system = original_system
+        # Ollama request handling 
+        if stream:
+            ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
+                                       format_spec, enable_thinking, images, None, options, trace) # No cache for generation (it is not a chat conversation)
+            # Return Ollama streaming response, or the (response, status) tuple of a client
+            # that left before the stream started
+            return ollama_chunk
+        else:
+            ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
+                                      format_spec, enable_thinking, images, None, options, trace) # No cache for generation (it is not a chat conversation)
+
+            # Return Ollama response
+            return ollama_response, code
+        
     
     @classmethod
     def handle_streaming(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None):
@@ -1086,11 +1059,8 @@ class GenerateEndpointHandler(EndpointHandler):
                     
                     complete_text += token
                     
-                    if variables.global_status != 1:
-                        chunk = cls.format_streaming_chunk(model_name, token)
-                        yield f"{json.dumps(chunk)}\n"
-                    else:
-                        pass
+                    chunk = cls.format_streaming_chunk(model_name, token)
+                    yield f"{json.dumps(chunk)}\n"
                 
                 if thread_finished and not final_sent:
                     final_sent = True
@@ -1307,8 +1277,6 @@ class EmbedEndpointHandler(EndpointHandler):
 
         if DEBUG_MODE:
             logger.debug(f"EmbedEndpointHandler: processing request for {model_name}")
-        
-        variables.global_status = -1
 
         # Ollama request handling
         ollama_response, code =  cls.handle_complete(model_name, input_text, options, trace, truncate)
