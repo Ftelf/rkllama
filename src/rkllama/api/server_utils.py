@@ -591,7 +591,16 @@ class ChatEndpointHandler(EndpointHandler):
             response_tokens = [] # All tokens from response
             thinking_response_tokens = [] # Thinking tokens from response
             final_response_tokens = [] # Final answer tokens from response
-            
+            sent = 0 # How many of response_tokens are already sent to the client
+
+            def flush(tool_calls=None):
+                # Send the tokens not sent yet, each token once (issue #192)
+                nonlocal sent
+                while sent < len(response_tokens):
+                    token = response_tokens[sent]
+                    sent += 1
+                    chunk = cls.format_streaming_chunk(model_name=model_name, token=token, tool_calls=tool_calls)
+                    yield f"{json.dumps(chunk)}\n"
 
             while not thread_finished or not final_sent:
                 if pending:
@@ -660,12 +669,10 @@ class ChatEndpointHandler(EndpointHandler):
                     if not tool_calls:
                         if len(final_response_tokens) > max_token_to_wait_for_tool_call or not tools:
                             chunk = cls.format_streaming_chunk(model_name=model_name, token=token)
+                            sent = len(response_tokens)
                             yield f"{json.dumps(chunk)}\n"
                         elif len(final_response_tokens) == max_token_to_wait_for_tool_call:
-                            
-                            for temp_token in response_tokens:
-                                chunk = cls.format_streaming_chunk(model_name=model_name, token=temp_token)
-                                yield f"{json.dumps(chunk)}\n"
+                            yield from flush()
                         elif len(final_response_tokens)  < max_token_to_wait_for_tool_call:
                             # Check if tool call founded in th first tokens in the response
                             tool_calls = "<tool_call>" in token
@@ -688,17 +695,13 @@ class ChatEndpointHandler(EndpointHandler):
                     if tools and tool_calls and not json_tool_calls:
                         logger.info(f"Streamed answer of model {model_name} has a <tool_call> tag but no parsable call; sending it as text")
                         tool_calls = False
-                        for temp_token in response_tokens:
-                            chunk = cls.format_streaming_chunk(model_name=model_name, token=temp_token)
-                            yield f"{json.dumps(chunk)}\n"
+                        yield from flush()
                     # If tool calls detected, send them as final response
                     elif tools and tool_calls:
                         chunk_tool_call = cls.format_streaming_chunk(model_name=model_name, token=json_tool_calls, tool_calls=tool_calls)
                         yield f"{json.dumps(chunk_tool_call)}\n"
                     elif len(final_response_tokens)  < max_token_to_wait_for_tool_call: 
-                        for temp_token in response_tokens:
-                              chunk = cls.format_streaming_chunk(model_name=model_name, token=temp_token,tool_calls=tool_calls)
-                              yield f"{json.dumps(chunk)}\n"
+                        yield from flush(tool_calls=tool_calls)
 
                     metrics = cls.calculate_durations(start_time, prompt_eval_time)
                     metrics["prompt_tokens"] = prompt_token_count
