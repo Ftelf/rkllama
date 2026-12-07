@@ -17,7 +17,7 @@ class RKLLM(object):
     # Calls of rkllm_run so far: the worker tells from it whether a run reached the runtime (issue #39)
     runs_started = 0
 
-    def __init__(self, callback, model_path, model_dir, options=None, lora_model_path = None, prompt_cache_path = None, base_domain_id = 1):
+    def __init__(self, callback, model_path, model_dir, options=None, prompt_cache_path = None, base_domain_id = 1):
         
         logger.debug(f"Initializing RKLLM model from {model_path} with options: {options}")
 
@@ -118,30 +118,8 @@ class RKLLM(object):
             prompt_postfix = options.get("prompt_postfix")
             self.set_chat_template(self.handle, ctypes.c_char_p(system_prompt.encode('utf-8')), ctypes.c_char_p(prompt_prefix.encode('utf-8')), ctypes.c_char_p(prompt_postfix.encode('utf-8')))
 
-        self.lora_adapter_path = None
-        self.lora_model_name = None
-        self.rkllm_lora_params = None
-        if lora_model_path:
-            self.lora_adapter_path = lora_model_path
-            self.lora_adapter_name = "test"
-
-            lora_adapter = RKLLMLoraAdapter()
-            ctypes.memset(ctypes.byref(lora_adapter), 0, ctypes.sizeof(RKLLMLoraAdapter))
-            lora_adapter.lora_adapter_path = ctypes.c_char_p((self.lora_adapter_path).encode('utf-8'))
-            lora_adapter.lora_adapter_name = ctypes.c_char_p((self.lora_adapter_name).encode('utf-8'))
-            lora_adapter.scale = 1.0
-
-            rkllm_load_lora = rkllm_lib.rkllm_load_lora
-            rkllm_load_lora.argtypes = [RKLLM_Handle_t, ctypes.POINTER(RKLLMLoraAdapter)]
-            rkllm_load_lora.restype = ctypes.c_int
-            rkllm_load_lora(self.handle, ctypes.byref(lora_adapter))
-            rkllm_lora_params = RKLLMLoraParam()
-            rkllm_lora_params.lora_adapter_name = ctypes.c_char_p((self.lora_adapter_name).encode('utf-8'))
-        
-
         self.rkllm_infer_params = RKLLMInferParam()
         ctypes.memset(ctypes.byref(self.rkllm_infer_params), 0, ctypes.sizeof(RKLLMInferParam))
-        self.rkllm_infer_params.lora_params = ctypes.pointer(self.rkllm_lora_params) if self.rkllm_lora_params else None
         self.rkllm_infer_params.keep_history = 0
         self.rkllm_infer_params.max_new_tokens = int(options.get("max_new_tokens", rkllama.config.get("model", "default_max_new_tokens")))
         
