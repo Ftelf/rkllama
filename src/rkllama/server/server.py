@@ -126,6 +126,24 @@ def _modelfile_value(modelfile_lines, key):
     return value
 
 
+def modelfile_system(modelfile_content):
+    """The SYSTEM="..." value of a Modelfile's text, stripped; "" without one. /api/show reports
+    it and the chat and generate routes use it as the default system prompt (issue #154)."""
+    system_match = re.search(r'SYSTEM="(.*?)"', modelfile_content, re.DOTALL)
+    return system_match.group(1).strip() if system_match else ""
+
+
+def _default_system(model_name):
+    """The Modelfile system prompt of ``model_name``; "" without a Modelfile or SYSTEM value.
+    Ollama docs/specs ollama docs/api.md "Generate a completion": the request's `system`
+    "overrides what is defined in the `Modelfile`" (issue #154)."""
+    modelfile_path = os.path.join(rkllama.config.get_path("models"), model_name, "Modelfile")
+    if not os.path.isfile(modelfile_path):
+        return ""
+    with open(modelfile_path, "r") as f:
+        return modelfile_system(f.read())
+
+
 def create_modelfile(huggingface_path, From, system="", model_name=None):
     struct_modelfile = f"""
 FROM="{From}"
@@ -640,9 +658,7 @@ def show_model_info():
             modelfile_content = f.read()
             
             # Extract system prompt if available
-            system_match = re.search(r'SYSTEM="(.*?)"', modelfile_content, re.DOTALL)
-            if system_match:
-                system_prompt = system_match.group(1).strip()
+            system_prompt = modelfile_system(modelfile_content)
             
             # Check for template pattern
             template_match = re.search(r'TEMPLATE="(.*?)"', modelfile_content, re.DOTALL)
@@ -1151,6 +1167,10 @@ def generate_ollama():
             variables.worker_manager_rkllm.stop_worker(model_name, reason="api")
             return jsonify({"unload": True, "model" : model_name}), 200
 
+        # A non-empty request system overrides the Modelfile SYSTEM, which is the default (issue #154)
+        if not system:
+            system = _default_system(model_name) or system
+
         # Get Thinking setting from modelfile if not provided
         if enable_thinking is None:
             model_thinking_enabled = get_property_modelfile(model_name, 'ENABLE_THINKING', rkllama.config.get_path("models"))
@@ -1237,6 +1257,11 @@ def chat_ollama():
 
         # Get all model options
         options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
+
+        # Without a non-empty system field the Modelfile SYSTEM is the default (issue #154). The loop below
+        # takes any system message over it, so a leading one (also an empty one) suppresses the default
+        if not system:
+            system = _default_system(model_name) or system
 
         # Extract system message from messages array if present
         system_in_messages = False
