@@ -121,7 +121,6 @@ def _server_utils(monkeypatch, tokens):
     spec = importlib.util.spec_from_file_location("rkllama.api.server_utils", str(SERVER_UTILS))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    monkeypatch.setattr(mod.time, "sleep", lambda seconds: None)   # the stream replays held tokens with 0.1 s gaps
     monkeypatch.setattr(mod.EndpointHandler, "prepare_prompt",
                         staticmethod(lambda *args, **kwargs: ([1, 2, 3], "prompt-cache-file", "prompt")))
     return mod
@@ -824,3 +823,20 @@ def test_a_tool_call_start_in_the_first_tokens_gives_one_tool_chunk_whatever_fol
     assert len(chunks) == 2
     assert chunks[0]["message"]["tool_calls"] == PARIS_CALL
     assert chunks[-1]["done"] is True
+
+
+@pytest.mark.parametrize("tokens", [
+    [f"w{i} " for i in range(150)],                    # held past 100 answer tokens, no tool call
+    ["<tool_call>", "no json here", " at all"],        # a <tool_call> tag, no parsable call, the answer ends
+    ["Hel", "lo"],                                     # a short answer, under 100 tokens
+], ids=["held-past-100", "tag-without-call", "short"])
+def test_held_tokens_are_replayed_in_order_without_a_pause(monkeypatch, tokens):
+    """Issue #186: the stream sends the held tokens once each, in order, as a burst (no time.sleep)."""
+    pauses = []
+    monkeypatch.setattr(time, "sleep", pauses.append)   # record, do not wait; the module under test shares this `time`
+
+    chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True)
+
+    assert [c["message"]["content"] for c in chunks[:-1]] == tokens
+    assert chunks[-1]["done"] is True
+    assert pauses == []

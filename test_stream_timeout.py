@@ -144,8 +144,8 @@ def test_a_stream_that_finishes_in_time_is_unchanged(sm, name, openai):
 
 class SlowFirstAnswerPipe(ScriptedPipe):
     """The first poll takes FIRST_WAIT seconds on the test's clock, as a prefill does: the
-    reported durations must include it. (The harness makes time.sleep a no-op, so the wait
-    is a step of a fake clock.)"""
+    reported durations must include it. (The wait is a step of a fake clock, not a real
+    sleep.)"""
     FIRST_WAIT = 30.0
     clock = None
 
