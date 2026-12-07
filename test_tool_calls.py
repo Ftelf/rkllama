@@ -797,3 +797,30 @@ def test_call_with_thinking_off_is_still_found_after_a_think_block(monkeypatch):
     body = _chat(monkeypatch, [THINKING, JSON_CALL], WEATHER_TOOLS)
 
     assert (body["message"]["tool_calls"], body["done_reason"]) == (PARIS_CALL, "tool_calls")
+
+
+# --- the 100-token wait for a tool call, streamed (issue #162) ---------------------------
+# With tools the stream holds the first 100 tokens (max_token_to_wait_for_tool_call) to see
+# whether a <tool_call> starts, replays them at the 100th token if none did, and streams
+# every later token as text. These pin the two branches that no other test reaches.
+
+def test_a_long_text_answer_with_tools_streams_every_token_in_order(monkeypatch):
+    tokens = [f"w{i} " for i in range(150)]
+
+    chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True)
+
+    # the 100 held tokens are replayed, then the other 50 follow; nothing is lost or reordered
+    assert [c["message"]["content"] for c in chunks[:-1]] == tokens
+    assert chunks[-1]["done"] is True
+
+
+def test_a_tool_call_start_in_the_first_tokens_gives_one_tool_chunk_whatever_follows(monkeypatch):
+    # more than 100 tokens after the start: the check at the end of the answer alone would
+    # not hide a broken check on the early tokens
+    tokens = ["<tool_call>", JSON_CALL[len("<tool_call>"):]] + [" "] * 120
+
+    chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True)
+
+    assert len(chunks) == 2
+    assert chunks[0]["message"]["tool_calls"] == PARIS_CALL
+    assert chunks[-1]["done"] is True
