@@ -13,7 +13,7 @@ http://localhost:8080/
 - **List available models**: `GET /models`  
 - **Load a model**: `POST /load_model`  
 - **Unload the current model**: `POST /unload_model`  
-- **Get the current loaded model**: `GET /current_model`  
+- **Get the currently loaded models**: `GET /current_models`  
 - **Download a model from Hugging Face**: `POST /pull`  
 - **Delete a model**: `POST /rm`  
 
@@ -142,33 +142,47 @@ curl -X POST http://localhost:8080/unload_model
 
 ---
 
-### **4. GET /current_model**
+### **4. GET /current_models**
 #### **Description**
-Returns the name of the currently loaded model.
+Returns the models currently loaded in memory. `GET /api/ps` answers the same.
 
 #### **Request**
 ```http
-GET /current_model
+GET /current_models
 ```
 
 #### **Response**
-- **200 OK**: Success.
+- **200 OK**: Success. The `models` list is empty when no model is loaded.
   ```json
   {
-    "model_name": "model_name"
-  }
-  ```
-
-- **404 Not Found**: No model is loaded.
-  ```json
-  {
-    "error": "No model is currently loaded."
+    "models": [
+      {
+        "name": "qwen2.5:3b",
+        "model": "qwen2.5:3b",
+        "size": 3606720000,
+        "digest": "",
+        "details": {
+          "parent_model": "",
+          "format": "rkllm",
+          "family": "llama",
+          "families": ["llama"],
+          "parameter_size": "3B",
+          "quantization_level": "Q8_0"
+        },
+        "expires_at": "2026-12-07 11:30:00.000000",
+        "context_length": 4096,
+        "loaded_at": "2026-12-07 11:00:00.000000",
+        "base_domain_id": [0],
+        "last_call": "2026-12-07 11:00:00.000000",
+        "loaded_by": "curl/8.5.0"
+      }
+    ]
   }
   ```
 
 #### **Example**
 ```bash
-curl -X GET http://localhost:8080/current_model
+curl -X GET http://localhost:8080/current_models
 ```
 
 ---

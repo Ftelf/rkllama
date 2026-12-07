@@ -13,7 +13,7 @@ http://localhost:8080/
 - **Lister les modèles disponibles** : `GET /models`  
 - **Charger un modèle** : `POST /load_model`  
 - **Décharger le modèle** : `POST /unload_model`  
-- **Obtenir le modèle chargé** : `GET /current_model`  
+- **Obtenir les modèles chargés** : `GET /current_models`  
 - **Télécharger un modèle depuis Hugging Face** : `POST /pull`  
 - **Supprimer un modèle** : `POST /rm`
 
@@ -142,33 +142,47 @@ curl -X POST http://localhost:8080/unload_model
 
 ---
 
-### **4. GET /current_model**
+### **4. GET /current_models**
 #### **Description**
-Retourne le nom du modèle actuellement chargé.
+Retourne les modèles actuellement chargés en mémoire. `GET /api/ps` renvoie la même réponse.
 
 #### **Requête**
 ```http
-GET /current_model
+GET /current_models
 ```
 
 #### **Réponse**
-- **Code 200** : Succès.
+- **Code 200** : Succès. La liste `models` est vide quand aucun modèle n'est chargé.
   ```json
   {
-    "model_name": "nom_du_modèle"
-  }
-  ```
-
-- **Code 404** : Aucun modèle n'est chargé.
-  ```json
-  {
-    "error": "Aucun modèle n'est actuellement chargé."
+    "models": [
+      {
+        "name": "qwen2.5:3b",
+        "model": "qwen2.5:3b",
+        "size": 3606720000,
+        "digest": "",
+        "details": {
+          "parent_model": "",
+          "format": "rkllm",
+          "family": "llama",
+          "families": ["llama"],
+          "parameter_size": "3B",
+          "quantization_level": "Q8_0"
+        },
+        "expires_at": "2026-12-07 11:30:00.000000",
+        "context_length": 4096,
+        "loaded_at": "2026-12-07 11:00:00.000000",
+        "base_domain_id": [0],
+        "last_call": "2026-12-07 11:00:00.000000",
+        "loaded_by": "curl/8.5.0"
+      }
+    ]
   }
   ```
 
 #### **Exemple**
 ```bash
-curl -X GET http://localhost:8080/current_model
+curl -X GET http://localhost:8080/current_models
 ```
 
 ---
