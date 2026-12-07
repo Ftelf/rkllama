@@ -148,7 +148,7 @@ Enter selection (1-2):
 1. **Model Format**: RKLLAMA uses `.rkllm` files optimized for Rockchip NPUs, not Ollama's format
 2. **Modelfile Requirements**: RKLLAMA Modelfiles require a `HUGGINGFACE_PATH` parameter
 3. **NPU Acceleration**: RKLLAMA runs on NPU hardware rather than CPU/GPU
-4. **External Tokenizers**: RKLLAMA uses HuggingFace tokenizers fetched at runtime
+4. **External Tokenizers**: RKLLAMA uses HuggingFace tokenizers, fetched once from the repository in `HUGGINGFACE_PATH` and saved in the model's `tokenizer/` directory, or read from that directory when it already exists
 
 ## Context length reported by the model endpoints
 
