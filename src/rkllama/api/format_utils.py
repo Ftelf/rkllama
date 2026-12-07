@@ -332,6 +332,11 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
         if passthrough_key in openai_payload:
             ollama_payload[passthrough_key] = openai_payload[passthrough_key]
 
+    # OpenAI's developer role replaces system for newer models; the chat route reads only system (issue #169)
+    for message in ollama_payload["messages"]:
+        if message.get("role") == "developer":
+            message["role"] = "system"
+
     # Multimodal Support: handle images in messages
     for message in ollama_payload["messages"]:
         if message.get("role") in ["user"]:
