@@ -1001,6 +1001,12 @@ def show_model_info():
     
     return jsonify(response), 200
 
+# Fields of Ollama's CreateRequest that /api/create does not implement (docs/specs ollama
+# docs/api.md "Create a Model"), in the order the unsupported-field 400 checks them (issue #146)
+_UNSUPPORTED_CREATE_FIELDS = ("from", "files", "template", "system", "parameters", "messages",
+                              "license", "quantize")
+
+
 @app.route('/api/create', methods=['POST'])
 def create_model():
     data = _json_object_body()
@@ -1020,6 +1026,15 @@ def create_model():
 
     # Check the modelfile before anything is written: a rejected create must not leave a
     # directory behind or replace an existing model's Modelfile (issue #129)
+    # Without a modelfile, a field of Ollama's CreateRequest that rkllama does not implement
+    # answers 400 instead of the invalid-Modelfile one; the first in this order is named. Ollama's
+    # `from` is an existing model to create from, not FROM= (issue #146). With a modelfile they
+    # are ignored.
+    if not modelfile.strip():
+        for field in _UNSUPPORTED_CREATE_FIELDS:
+            if data.get(field) is not None:
+                return jsonify({"error": f"Unsupported field: {field}"}), 400
+
     modelfile_lines = modelfile.strip().split('\n')
     from_value = _modelfile_value(modelfile_lines, 'FROM')
     huggingface_path = _modelfile_value(modelfile_lines, 'HUGGINGFACE_PATH')

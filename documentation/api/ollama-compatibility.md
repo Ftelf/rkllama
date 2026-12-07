@@ -11,7 +11,7 @@ RKLLAMA now implements an Ollama-compatible API, providing an interface that mat
 | `/api/tags` | GET | List available models | ✅ |
 | `/api/version` | GET | Get API version (Dummy version to fix some apps) | ✅ |
 | `/api/show` | POST | Show model information | ✅ |
-| `/api/create` | POST | Create model from Modelfile | ⚠️ Basic implementation |
+| `/api/create` | POST | Create model from Modelfile (`model` + `modelfile` only, see "Important Differences") | ⚠️ Basic implementation |
 | `/api/pull` | POST | Pull a model | ⚠️ Basic implementation |
 | `/api/delete` | DELETE | Delete a model | ✅ |
 | `/api/generate` | POST | Generate a completion | ✅ |
@@ -149,6 +149,7 @@ Enter selection (1-2):
 2. **Modelfile Requirements**: RKLLAMA Modelfiles require a `HUGGINGFACE_PATH` parameter
 3. **NPU Acceleration**: RKLLAMA runs on NPU hardware rather than CPU/GPU
 4. **External Tokenizers**: RKLLAMA uses HuggingFace tokenizers, fetched once from the repository in `HUGGINGFACE_PATH` and saved in the model's `tokenizer/` directory, or read from that directory when it already exists
+5. **`/api/create` fields**: only `model` (or the legacy `name`) and `modelfile` are read; the Modelfile needs `FROM=` (the `.rkllm` file name) and `HUGGINGFACE_PATH=`. Ollama's `from` (an existing model to create from), `files`, `template`, `system`, `parameters`, `messages`, `license` and `quantize` are not implemented. When `modelfile` is missing, null, not a string, empty or only whitespace, a request with one of them (not `null`) answers **HTTP 400** `{"error": "Unsupported field: <name>"}`, naming the first present one in that order, and writes nothing. With a `modelfile` they are ignored, as are other fields such as `stream`
 
 ## Context length reported by the model endpoints
 
