@@ -21,6 +21,7 @@ import importlib.util
 import inspect
 import json
 import logging
+import os
 import sys
 import types
 
@@ -686,6 +687,36 @@ def test_an_openai_model_without_a_models_directory_is_404_invalid_request(serve
     with pytest.raises(server.ApiError) as info:
         server.list_openai_model("known")
     assert_api_error(info.value, 404, "Model 'known' not found", "invalid_request_error")
+
+
+MODEL_MARKERS = ["x.rkllm", "x.rknn", "x.gguf", "unet", "whisper.ini", "mms_tts.json", "omniasr.txt", "piper.json"]
+
+
+@pytest.mark.parametrize("marker", MODEL_MARKERS)
+def test_a_listed_openai_model_is_retrieved_as_its_list_entry(server, tmp_path, marker):
+    """Issue #107: every folder /v1/models lists is found by /v1/models/<id>, with the same object."""
+    model = tmp_path / "m"
+    model.mkdir()
+    (model / marker).write_bytes(b"")
+    os.utime(model / marker, (1700000000, 1700000000))
+    response, status = server.list_openai_models()
+    assert status == 200
+    listed = [entry for entry in json.loads(response.response)["data"] if entry["id"] == "m"]
+    assert listed == [{"id": "m", "object": "model", "created": 1700000000, "owned_by": "rkllama"}]
+    response, status = server.list_openai_model("m")
+    assert status == 200
+    assert json.loads(response.response) == listed[0]
+
+
+def test_a_folder_without_a_model_file_is_not_listed_and_is_404(server, tmp_path):
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "plain" / "Modelfile").write_text("FROM=x.rkllm\n")
+    response, status = server.list_openai_models()
+    assert status == 200
+    assert "plain" not in [entry["id"] for entry in json.loads(response.response)["data"]]
+    with pytest.raises(server.ApiError) as info:
+        server.list_openai_model("plain")
+    assert_api_error(info.value, 404, "Model 'plain' not found", "invalid_request_error")
 
 
 # --- server.py: the /v1 conversion at the route (issue #71) ------------------------------

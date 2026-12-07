@@ -504,14 +504,13 @@ def get_current_models():
 
 # OpenAI API compatibility routes
 
-@app.route('/v1/models', methods=['GET'])
-def list_openai_models():
-    # Return models in OpenAI API format
+def _openai_models():
+    # Models in OpenAI API format, one entry per folder of the models directory that holds a model file
     models_dir = rkllama.config.get_path("models")
     
     # Check if models exists
     if not os.path.exists(models_dir):
-        return jsonify({"object": "list", "data": []}), 200
+        return []
 
     # Loop over the available models 
     models = []
@@ -530,36 +529,23 @@ def list_openai_models():
                     })
                     break
 
-    return jsonify({"object": "list", "data": models}), 200
+    return models
+
+
+@app.route('/v1/models', methods=['GET'])
+def list_openai_models():
+    # Return models in OpenAI API format
+    return jsonify({"object": "list", "data": _openai_models()}), 200
 
 
 # Default route
 @app.route('/v1/models/<model_name>', methods=['GET'])
 def list_openai_model(model_name):
-    
-    # Return models in OpenAI API format
-    models_dir = rkllama.config.get_path("models")
-    
-    # Check if models exists
-    if not os.path.exists(models_dir):
-        raise ApiError(404, f"Model '{model_name}' not found", type="invalid_request_error")
+    # Return the listed model whose id is the requested name (issue #107: same lookup as /v1/models)
+    for model in _openai_models():
+        if model["id"] == model_name:
+            return jsonify(model), 200
 
-    # Loop over the available models to search for the required one
-    for subdir in os.listdir(models_dir):
-        subdir_path = os.path.join(models_dir, subdir)
-        if os.path.isdir(subdir_path):
-            for file in os.listdir(subdir_path):
-                if file.endswith(".rkllm") or file.endswith(".gguf") or file == "unet": # Include Stable Diffusion models
-                    if subdir == model_name:
-                       return jsonify({
-                          "id": subdir,      
-                          "object": "model",      
-                          "created": int(datetime.datetime.fromtimestamp(
-                            os.path.getmtime(os.path.join(subdir_path, file))
-                           ).timestamp()),
-                          "owned_by": "rkllama"
-                    }), 200     
-                    
     raise ApiError(404, f"Model '{model_name}' not found", type="invalid_request_error")
 
 
