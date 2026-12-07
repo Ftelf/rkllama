@@ -353,8 +353,9 @@ class RKLLM(object):
         if ret != 0:
             self.last_run_error = f"The RKLLM runtime failed to run the inference (rkllm_run returned {ret}). Check the 'E rkllm:' lines in the rkllama server log."
 
-        # Delete previous old prompt cache if exists
-        if os.path.exists(f"{self.prompt_cache_dir}/{prompt_cache_file}"):
+        # Delete previous old prompt cache only once its successor was saved: a run without a
+        # cache file, a failed run and an aborted run keep it (issue #156)
+        if prompt_cache_file and os.path.exists(new_prompt_cache_file_path) and os.path.exists(f"{self.prompt_cache_dir}/{prompt_cache_file}"):
             logger.debug(f"Removing old prompt cache file: {prompt_cache_file}")
             os.remove(f"{self.prompt_cache_dir}/{prompt_cache_file}")
 

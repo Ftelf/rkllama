@@ -12,6 +12,8 @@ rkllm_run records the prompt-cache parameters each run hands to the runtime.
 """
 import sys
 
+import pytest
+
 from test_prompt_context import _real_rkllm
 
 
@@ -49,3 +51,62 @@ def test_only_a_run_with_a_cache_file_saves_a_prompt_cache(monkeypatch, tmp_path
         None,
         (1, f"{tmp_path}/chatB_007"),
     ]
+
+
+# Issue #156: after the run, RKLLM.run removed "<dir>/<prompt_cache_file>" in every case:
+# also "<dir>/None" on a run without a cache file, and the chat's only cache file when
+# the run failed or was aborted and no successor was saved. The old file may go only
+# once its successor exists.
+
+def _cache_run(monkeypatch, tmp_path, ret, save_successor):
+    """The REAL rkllm.py with a fake rkllm_run that returns `ret` and, when
+    `save_successor` is set, writes the prompt-cache file the run asked for."""
+    model, _, _ = _real_rkllm(monkeypatch, tmp_path, max_context=4096)
+    classes = sys.modules["rkllama.api.classes"]
+    model.has_vision_encoder = False
+    model.rkllm_load_prompt_cache = lambda handle, path: 0
+
+    def fake_rkllm_run(handle, rkllm_input, infer_params, userdata):
+        params = infer_params._obj.prompt_cache_params
+        if params and save_successor:
+            with open(params.contents.prompt_cache_path.decode("utf-8"), "w") as f:
+                f.write("successor")
+        return ret
+
+    model.rkllm_run = fake_rkllm_run
+
+    def run(prompt_cache_file):
+        model.run(classes.RKLLMInferMode.RKLLM_INFER_GENERATE, classes.RKLLMInputType.RKLLM_INPUT_TOKEN,
+                  ([1, 2, 3], prompt_cache_file), {})
+
+    return run
+
+
+def test_run_without_cache_file_removes_nothing(monkeypatch, tmp_path):
+    run = _cache_run(monkeypatch, tmp_path, ret=0, save_successor=True)
+    (tmp_path / "None").write_text("not a prompt cache of this run")
+
+    run(None)
+
+    assert (tmp_path / "None").exists(), "a run without a cache file removed <cache dir>/None"
+
+
+def test_failed_run_without_successor_keeps_old_cache_file(monkeypatch, tmp_path):
+    run = _cache_run(monkeypatch, tmp_path, ret=-1, save_successor=False)
+    (tmp_path / "chatA_001").write_text("old")
+
+    run("chatA_001")
+
+    assert not (tmp_path / "chatA_003").exists()
+    assert (tmp_path / "chatA_001").exists(), "the chat's only prompt cache file was removed without a successor"
+
+
+@pytest.mark.parametrize("ret", [0, -1])
+def test_run_with_saved_successor_removes_old_cache_file(monkeypatch, tmp_path, ret):
+    run = _cache_run(monkeypatch, tmp_path, ret=ret, save_successor=True)
+    (tmp_path / "chatA_001").write_text("old")
+
+    run("chatA_001")
+
+    assert (tmp_path / "chatA_003").exists()
+    assert not (tmp_path / "chatA_001").exists(), f"the old prompt cache file stayed although its successor exists (ret={ret})"
