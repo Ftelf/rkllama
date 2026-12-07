@@ -27,6 +27,17 @@ BAD_MODELFILES = {
     "object": {"modelfile": {"a": 1}},
     "bool": {"modelfile": True},
     "float": {"modelfile": 1.5},
+    # A FROM= or HUGGINGFACE_PATH= line without a value counts as missing; the load path
+    # (python-dotenv) reads these as empty and takes the last duplicate (issue #147)
+    "empty-values": {"modelfile": "FROM=\nHUGGINGFACE_PATH="},
+    "from-empty": {"modelfile": 'FROM=\nHUGGINGFACE_PATH="o/r"'},
+    "hf-empty": {"modelfile": 'FROM="a.rkllm"\nHUGGINGFACE_PATH='},
+    "from-double-quoted-empty": {"modelfile": 'FROM=""\nHUGGINGFACE_PATH="o/r"'},
+    "hf-single-quoted-empty": {"modelfile": "FROM=\"a.rkllm\"\nHUGGINGFACE_PATH=''"},
+    "from-whitespace": {"modelfile": 'FROM=   \nHUGGINGFACE_PATH="o/r"'},
+    "hf-quoted-whitespace": {"modelfile": 'FROM="a.rkllm"\nHUGGINGFACE_PATH=" "'},
+    "last-from-empty": {"modelfile": 'FROM="a.rkllm"\nHUGGINGFACE_PATH="o/r"\nFROM='},
+    "last-hf-empty": {"modelfile": 'FROM="a.rkllm"\nHUGGINGFACE_PATH="o/r"\nHUGGINGFACE_PATH=""'},
 }
 
 
@@ -63,3 +74,11 @@ def test_a_valid_create_still_writes_the_modelfile(server, monkeypatch, tree):
     assert status == 200
     assert json.loads(resp.response) == {"status": "success", "model": "alpaca"}
     assert (tree / "models" / "alpaca" / "Modelfile").read_text() == MODELFILE
+
+
+def test_a_filled_last_line_wins_over_an_earlier_empty_one(server, monkeypatch, tree):
+    # The last duplicate counts, as in the load path (issue #147)
+    modelfile = 'FROM=\nHUGGINGFACE_PATH=\nFROM="a.rkllm"\nHUGGINGFACE_PATH=o/r'
+    resp, status = _create(server, monkeypatch, {"model": "alpaca", "modelfile": modelfile})
+    assert status == 200
+    assert (tree / "models" / "alpaca" / "Modelfile").read_text() == modelfile

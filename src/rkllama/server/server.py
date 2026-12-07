@@ -113,6 +113,19 @@ def _request_model_name(name):
     return model
 
 
+def _modelfile_value(modelfile_lines, key):
+    """The value of the last ``key=`` line of a Modelfile, or None when there is no such line.
+    The last duplicate counts and a value that is empty, only whitespace or an empty pair of
+    quotes is empty, as in load_model, which reads the Modelfile with python-dotenv (issue #147)."""
+    lines = [line for line in modelfile_lines if line.startswith(key + '=')]
+    if not lines:
+        return None
+    value = lines[-1].split('=', 1)[1].strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        value = value[1:-1].strip()
+    return value
+
+
 def create_modelfile(huggingface_path, From, system="", model_name=None):
     struct_modelfile = f"""
 FROM="{From}"
@@ -1017,10 +1030,10 @@ def create_model():
     # Check the modelfile before anything is written: a rejected create must not leave a
     # directory behind or replace an existing model's Modelfile (issue #129)
     modelfile_lines = modelfile.strip().split('\n')
-    from_line = next((line for line in modelfile_lines if line.startswith('FROM=')), None)
-    huggingface_path = next((line for line in modelfile_lines if line.startswith('HUGGINGFACE_PATH=')), None)
+    from_value = _modelfile_value(modelfile_lines, 'FROM')
+    huggingface_path = _modelfile_value(modelfile_lines, 'HUGGINGFACE_PATH')
 
-    if not from_line or not huggingface_path:
+    if not from_value or not huggingface_path:
         return jsonify({"error": "Invalid Modelfile: missing FROM or HUGGINGFACE_PATH"}), 400
 
     os.makedirs(model_dir, exist_ok=True)
