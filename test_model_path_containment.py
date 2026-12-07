@@ -11,7 +11,6 @@ Each bad case snapshots the whole tmp_path tree before and after the request.
 
 Off-device: the server module is loaded with the fake-module pattern of test_gguf_proxy_busy.
 """
-import json
 
 import pytest
 
@@ -82,11 +81,16 @@ API_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "a/../victim", "ns/../nope", "
 RM_BAD = ["", ".", "..", "../victim", "../nope", "{victim}", "a/b", 5, "a\0b"] + LONG_BAD
 
 
+def _ids(values):
+    """Short, ascii node ids: the long-name cases would otherwise make ids of hundreds of characters."""
+    return [ascii(v)[:6] for v in values]
+
+
 def _name(template, tree):
     return template.format(victim=_victim_abs(tree)) if isinstance(template, str) else template
 
 
-@pytest.mark.parametrize("name", API_BAD)
+@pytest.mark.parametrize("name", API_BAD, ids=_ids(API_BAD))
 def test_api_delete_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, manager, name):
     before = _snapshot(tmp_path)
     with pytest.raises(server.ApiError) as info:
@@ -96,7 +100,7 @@ def test_api_delete_rejects_a_name_outside_the_models_dir(server, monkeypatch, t
     assert manager.loaded_checks == []
 
 
-@pytest.mark.parametrize("name", RM_BAD)
+@pytest.mark.parametrize("name", RM_BAD, ids=_ids(RM_BAD))
 def test_rm_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, manager, name):
     before = _snapshot(tmp_path)
     with pytest.raises(server.ApiError) as info:
@@ -109,7 +113,7 @@ def test_rm_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path,
 MODELFILE = 'FROM="a.rkllm"\nHUGGINGFACE_PATH="o/r"'
 
 
-@pytest.mark.parametrize("name", API_BAD)
+@pytest.mark.parametrize("name", API_BAD, ids=_ids(API_BAD))
 def test_api_create_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, name):
     before = _snapshot(tmp_path)
     with pytest.raises(server.ApiError) as info:
@@ -161,7 +165,7 @@ def hf_spy(server, monkeypatch):
 
 
 @pytest.mark.parametrize("route, path", [("pull_model", "/pull"), ("pull_model_ollama", "/api/pull")])
-@pytest.mark.parametrize("body", PULL_BAD, ids=[json.dumps(b) for b in PULL_BAD])
+@pytest.mark.parametrize("body", PULL_BAD, ids=_ids([b.get("model_name", b["model"]) for b in PULL_BAD]))
 def test_pull_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, hf_spy, route, path, body):
     body = {k: _name(v, tree) for k, v in body.items()}
     before = _snapshot(tmp_path)
@@ -171,7 +175,10 @@ def test_pull_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_pat
     assert _snapshot(tmp_path) == before
 
 
-@pytest.mark.parametrize("name", ["", ".", "..", "../victim", "{victim}", 5, "a\0b", *LONG_BAD])
+LOAD_BAD = ["", ".", "..", "../victim", "{victim}", 5, "a\0b", *LONG_BAD]
+
+
+@pytest.mark.parametrize("name", LOAD_BAD, ids=_ids(LOAD_BAD))
 def test_load_model_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, manager, name):
     before = _snapshot(tmp_path)
     with pytest.raises(server.ApiError) as info:

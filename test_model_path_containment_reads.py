@@ -7,8 +7,10 @@ proxy use the name as sent, the others after the namespace strip. A name whose n
 model part is not a single directory name must answer 400 before any of the helpers that read
 the models dir (or the load) is called.
 
-The helpers are spies on the server module, so nothing here touches the filesystem; a broken
-check shows up as a spy call or a missing 400. Valid names must still reach the same helpers.
+The helpers are spies on the server module, so nothing here touches the filesystem outside the
+test's own tmp_path tree (the "tree" fixture is tmp_path); a broken check shows up as a spy call
+or a missing 400. Valid names must still reach the same helpers. The send_file spy proves that the
+check exists, not which exception the real send_file raises for a bad file name.
 
 Off-device: the server module is loaded with the fake-module pattern of test_gguf_proxy_busy.
 """
