@@ -82,3 +82,86 @@ def test_a_filled_last_line_wins_over_an_earlier_empty_one(server, monkeypatch, 
     resp, status = _create(server, monkeypatch, {"model": "alpaca", "modelfile": modelfile})
     assert status == 200
     assert (tree / "models" / "alpaca" / "Modelfile").read_text() == modelfile
+
+
+# Ollama CreateRequest fields rkllama does not implement (issue #146; docs/specs ollama
+# docs/api.md "Create a Model"), in the fixed order of the check. Ollama's `from` names an
+# existing model to create from, not rkllama's FROM= (a .rkllm file), so it is not mapped.
+UNSUPPORTED_FIELDS = {
+    "from": "llama3.2",
+    "files": {"test.gguf": "sha256:432f"},
+    "template": "{{ .Prompt }}",
+    "system": "You are Mario.",
+    "parameters": {"temperature": 0.5},
+    "messages": [{"role": "user", "content": "hi"}],
+    "license": "MIT",
+    "quantize": "int4",
+}
+
+# A modelfile that is absent, empty or not a string counts as no modelfile (issue #134)
+NO_MODELFILE = {"absent": {}, "empty": {"modelfile": ""}, "whitespace": {"modelfile": " \n"},
+                "null": {"modelfile": None}, "int": {"modelfile": 1}}
+
+
+def _assert_unsupported_field(answer, name):
+    resp, status = answer
+    assert status == 400
+    assert json.loads(resp.response) == {"error": f"Unsupported field: {name}"}
+
+
+@pytest.mark.parametrize("no_modelfile", NO_MODELFILE.values(), ids=NO_MODELFILE.keys())
+@pytest.mark.parametrize("name", UNSUPPORTED_FIELDS.keys())
+def test_an_unsupported_field_without_a_modelfile_answers_400_and_writes_nothing(
+        server, monkeypatch, tmp_path, name, no_modelfile):
+    before = _snapshot(tmp_path)
+    body = {"model": "alpaca", name: UNSUPPORTED_FIELDS[name], **no_modelfile}
+    _assert_unsupported_field(_create(server, monkeypatch, body), name)
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("name", UNSUPPORTED_FIELDS.keys())
+def test_an_unsupported_field_keeps_the_modelfile_of_an_existing_model(server, monkeypatch, tmp_path, tree, name):
+    modelfile = tree / "models" / "good" / "Modelfile"
+    modelfile.write_text(MODELFILE)
+    before = _snapshot(tmp_path)
+    _assert_unsupported_field(_create(server, monkeypatch, {"model": "good", name: UNSUPPORTED_FIELDS[name]}), name)
+    assert modelfile.read_text() == MODELFILE
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("first,later", [("from", "quantize"), ("files", "system"), ("license", "quantize")])
+def test_two_unsupported_fields_name_the_first_in_the_fixed_order(server, monkeypatch, tmp_path, first, later):
+    before = _snapshot(tmp_path)
+    # The later field comes first in the body: the fixed order decides, not the body order
+    body = {"model": "alpaca", later: UNSUPPORTED_FIELDS[later], first: UNSUPPORTED_FIELDS[first]}
+    _assert_unsupported_field(_create(server, monkeypatch, body), first)
+    assert _snapshot(tmp_path) == before
+
+
+def test_all_unsupported_fields_in_reverse_body_order_name_from(server, monkeypatch):
+    body = {"model": "alpaca", **dict(reversed(list(UNSUPPORTED_FIELDS.items())))}
+    _assert_unsupported_field(_create(server, monkeypatch, body), "from")
+
+
+def test_a_null_unsupported_field_counts_as_absent(server, monkeypatch, tmp_path):
+    # JSON null is an unset field: without a modelfile the answer stays the invalid-Modelfile 400
+    before = _snapshot(tmp_path)
+    _assert_invalid_modelfile(_create(server, monkeypatch, {"model": "alpaca", "from": None, "system": None}))
+    assert _snapshot(tmp_path) == before
+
+
+def test_a_missing_model_name_comes_before_an_unsupported_field(server, monkeypatch, tmp_path):
+    before = _snapshot(tmp_path)
+    with pytest.raises(server.ApiError) as info:
+        _create(server, monkeypatch, {"from": "llama3.2"})
+    assert (info.value.status, info.value.message) == (400, "Missing model name")
+    assert _snapshot(tmp_path) == before
+
+
+def test_a_modelfile_with_unsupported_fields_still_writes_it(server, monkeypatch, tree):
+    # With a modelfile the spec fields are ignored, as before issue #146
+    body = {"model": "alpaca", "modelfile": MODELFILE, **UNSUPPORTED_FIELDS}
+    resp, status = _create(server, monkeypatch, body)
+    assert status == 200
+    assert json.loads(resp.response) == {"status": "success", "model": "alpaca"}
+    assert (tree / "models" / "alpaca" / "Modelfile").read_text() == MODELFILE
