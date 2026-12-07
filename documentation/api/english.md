@@ -14,7 +14,6 @@ http://localhost:8080/
 - **Load a model**: `POST /load_model`  
 - **Unload the current model**: `POST /unload_model`  
 - **Get the current loaded model**: `GET /current_model`  
-- **Generate output**: `POST /generate`  
 - **Download a model from Hugging Face**: `POST /pull`  
 - **Delete a model**: `POST /rm`  
 
@@ -174,61 +173,7 @@ curl -X GET http://localhost:8080/current_model
 
 ---
 
-### **5. POST /generate**
-#### **Description**
-Generates a response using the loaded model.
-
-#### **Request**
-```http
-POST /generate
-Content-Type: application/json
-```
-
-##### **Parameters**
-```json
-{
-  "messages": "prompt or chat_template",
-  "stream": true
-}
-```
-
-#### **Response**
-- **200 OK**: Generated response.
-  ```json
-  {
-    "id": "rkllm_chat",
-    "object": "rkllm_chat",
-    "created": null,
-    "choices": [{
-      "role": "assistant",
-      "content": "rkllama_output",
-      "finish_reason": "stop"
-    }],
-    "usage": {
-      "prompt_tokens": null,
-      "completion_tokens": null,
-      "total_tokens": null
-    }
-  }
-  ```
-
-- **400 Bad Request**: No model is loaded.
-  ```json
-  {
-    "error": "No model is currently loaded."
-  }
-  ```
-
-#### **Example**
-```bash
-curl -X POST http://localhost:8080/generate \
--H "Content-Type: application/json" \
--d '{"messages": "Hello, how are you?", "stream": false}'
-```
-
----
-
-### **6. POST /pull**
+### **5. POST /pull**
 #### **Description**
 Downloads and installs a model from Hugging Face.
 
@@ -266,7 +211,7 @@ curl -X POST http://localhost:8080/pull \
 
 ---
 
-### **7. DELETE /rm**
+### **6. DELETE /rm**
 #### **Description**
 Deletes a specific model.
 
@@ -409,7 +354,7 @@ For complete documentation, see the [Tool Calling Guide](./tools.md).
 
 ---
 
-### **8. GET /**
+### **7. GET /**
 #### **Description**
 Displays a welcome message and a link to the GitHub project.
 

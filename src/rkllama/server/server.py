@@ -11,7 +11,6 @@ import random
 # Local file
 from rkllama.api.classes import *
 from rkllama.api.rkllm import *
-from rkllama.api.process import Request
 import rkllama.api.variables as variables
 from rkllama.api.debug_utils import check_response_format
 from rkllama.api.format_utils import strtobool, openai_to_ollama_chat_request, openai_to_ollama_generate_request, ollama_to_openai_chat, openai_to_ollama_response, OpenAIToOllamaStreamConverter, openai_answer, handle_ollama_embedding_response
@@ -248,7 +247,6 @@ app.register_error_handler(ApiError, handle_api_error)
 # GET    /models
 # POST   /load_model
 # POST   /unload_model
-# POST   /generate
 # POST   /pull
 # DELETE /rm
 
@@ -506,20 +504,6 @@ def get_current_models():
     return jsonify({ "models" : models_running}), 200
     
     
-
-# Route to make a request to the model
-@app.route('/generate', methods=['POST'])
-def recevoir_message():
-    global modele_rkllm
-
-    if not modele_rkllm:
-        return jsonify({"error": "No models are currently loaded."}), 400
-
-    # define modelfile path
-    modelfile = os.path.join(modele_rkllm.model_dir, "Modelfile")
-
-    return Request(modele_rkllm, modelfile)
-
 
 # OpenAI API compatibility routes
 
