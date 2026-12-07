@@ -203,7 +203,9 @@ Each loaded model answers through its own worker process. When the worker sends 
 - `/api/generate`, `/api/chat` with `"stream": false`, and with `"stream": true` when no token was sent yet: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`, never the timeout text as the model's answer. Text generated before the timeout is dropped: a non-stream answer is complete or an error.
 - `/v1/chat/completions`, `/v1/completions`, under the same conditions: the OpenAI error object below.
 - `/api/embed`, `/api/embeddings`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`. With a list `input`, a timeout on any entry fails the whole request (no partial list of vectors) and the entries after it are not sent.
-- `/v1/embeddings`, and the non-stream `/v1` routes above: an OpenAI error object, `{"error": {"message": "...", "type": "server_error", "param": null, "code": "timeout"}}`.
+- `/v1/embeddings`, and the `/v1` routes above (non-stream, or a stream before its first token): an OpenAI error object, `{"error": {"message": "...", "type": "server_error", "param": null, "code": "timeout"}}`.
+
+`.gguf` models are outside this section: their requests are proxied to llama-server with a fixed connect/read timeout of 120 s, which `max_seconds_waiting_worker_response` does not change. The key still bounds the wait for a free model slot and for llama-server to start.
 
 `x-should-retry: false` tells the OpenAI SDKs not to retry automatically: the timed-out run keeps the NPU busy until it ends (the runtime cannot abort a prompt prefill), so an immediate retry would wait behind it. A stream waits for the worker's first token before its response starts, so a timeout before that is the HTTP error above. A stream that has already sent tokens keeps its status 200; a timeout then ends it with one error line and no final `done` chunk (Ollama's rule for errors while streaming). With `tools` on `/api/chat` and `/v1/chat/completions`, the tokens still held back are sent first, but not a pending `<tool_call>` tag and what follows it (a worker error is treated the same):
 
