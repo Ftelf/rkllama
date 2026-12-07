@@ -40,7 +40,8 @@ def _set_parent_death_signal():
     """No-op: PR_SET_PDEATHSIG is bound to the forking *thread*, not the
     process (see ``man 2 prctl``). Flask runs with ``threaded=True``, so
     enabling it kills the worker as soon as its request-thread exits
-    (issue #117). Orphan cleanup is handled by ``_kill_orphaned_workers``.
+    (upstream issue ``#117``, commit ``3b99350``). Orphan cleanup is handled by
+    ``_kill_orphaned_workers``.
     """
     return
 
