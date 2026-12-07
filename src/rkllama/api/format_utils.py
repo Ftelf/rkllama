@@ -1511,8 +1511,8 @@ def get_url_image_from_pil(image: Image.Image, model_name, output_dir, output_fo
     # Create output dir if not exists
     os.makedirs(output_dir, exist_ok=True)
 
-    # Save image to dir file
-    file_name= f"out_image_{int(time.time())}.{output_format.lower()}"
+    # Save image to dir file; the random part keeps images saved in the same second apart (issue #150)
+    file_name= f"out_image_{int(time.time())}_{uuid.uuid4().hex}.{output_format.lower()}"
     out_path = f"{output_dir}/{file_name}"
 
     # Save the image to a file
