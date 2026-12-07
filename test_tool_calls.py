@@ -840,3 +840,22 @@ def test_held_tokens_are_replayed_in_order_without_a_pause(monkeypatch, tokens):
     assert [c["message"]["content"] for c in chunks[:-1]] == tokens
     assert chunks[-1]["done"] is True
     assert pauses == []
+
+
+# --- every token is sent exactly once (issue #192) ---------------------------------------
+# Without tools every token is streamed live; at the end of an answer with no answer token
+# (thinking only, or an answer of only </think>) the replay of the short-answer branch sent
+# them all again. With thinking on, the first token gets a "<think>" prefix (count == 1).
+
+@pytest.mark.parametrize("tokens, tools, thinking, sent", [
+    (["a", " b"], None, True, ["<think>a", " b"]),                              # thinking only
+    (["</think>"], None, False, ["</think>"]),                                  # answer of only </think>
+    (["a", " b", "</think>"], None, True, ["<think>a", " b", "</think>"]),      # thinking, then </think>
+    (["a", " b"], WEATHER_TOOLS, True, ["<think>a", " b"]),                     # with tools: guard
+], ids=["thinking-only", "only-end-think", "thinking-then-end-think", "tools-thinking-only"])
+def test_each_token_is_streamed_exactly_once(monkeypatch, tokens, tools, thinking, sent):
+    """Issue #192: each token is sent exactly once."""
+    chunks = _chat(monkeypatch, tokens, tools, stream=True, enable_thinking=thinking)
+
+    assert [c["message"]["content"] for c in chunks[:-1]] == sent
+    assert chunks[-1]["done"] is True
