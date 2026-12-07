@@ -91,6 +91,13 @@ Content-Type: application/json
   }
   ```
 
+- **400 Bad Request**: The body is not a JSON object (invalid JSON, an empty body, or JSON such as `null`, a list, a string or a number). Nothing is loaded or written.
+  ```json
+  {
+    "error": "Request body must be a JSON object"
+  }
+  ```
+
 - **400 Bad Request**: `model_name` is missing.
   ```json
   {
@@ -410,7 +417,7 @@ curl -X GET http://localhost:8080/
 ## **Error Handling**
 - **400**: Bad Request due to incorrect parameters, e.g. a prompt longer than the model's context, or an embedding input longer than the context with `"truncate": false` (details in `ollama-compatibility.md`, "Embedding input longer than the context").  
 - **400 `Invalid model name`**: on every route that takes a model name (chat, generate, embed, `/api/show`, `/load_model`, `/rm`, create, delete, the audio and image routes, and `GET /files/<model>/images/<file>`), when the namespace or the model name is not a single directory name: `.`, `..`, empty, or more than one `/`, or when the model name contains a NUL byte (`\u0000`), is longer than 255 bytes (counted in UTF-8, so `é` counts twice) or cannot be encoded (a lone surrogate such as `\ud800`). The request is rejected before anything is read, loaded or written, so delete and `/rm` answer 400, not 404, for such a name. `/pull` and `/api/pull` reject an invalid local model name the same way, but not with an HTTP 400: they answer 200 with the text stream line `Error: Invalid model name` and download nothing.
-- **400** on `/api/create`, `/api/pull`, `/api/delete` and `/api/show`: `Request body must be a JSON object` for invalid JSON, an empty body or JSON that is not an object (`/api/show` no longer rewrites `'` to `"`, so a body in single quotes is invalid JSON); `Missing model name` (create, delete and show) when `model` is missing, null, empty or not a string. These three routes take `model` and fall back to the legacy `name`; `model` wins when both are sent. `/api/create` also answers 400 `Invalid Modelfile: missing FROM or HUGGINGFACE_PATH` when `modelfile` is missing, null, not a string, or has no `FROM=` or no `HUGGINGFACE_PATH=` line; it writes nothing then.
+- **400** on `/api/create`, `/api/pull`, `/api/delete`, `/api/show` and `/load_model`: `Request body must be a JSON object` for invalid JSON, an empty body or JSON that is not an object (`/api/show` no longer rewrites `'` to `"`, so a body in single quotes is invalid JSON); `Missing model name` (create, delete and show) when `model` is missing, null, empty or not a string. These three routes take `model` and fall back to the legacy `name`; `model` wins when both are sent. `/api/create` also answers 400 `Invalid Modelfile: missing FROM or HUGGINGFACE_PATH` when `modelfile` is missing, null, not a string, or has no `FROM=` or no `HUGGINGFACE_PATH=` line; it writes nothing then.
 - **404**: Resource not found.  
 - **404 `Model '<name>' not found`**: `/api/show` when the model directory does not exist (or is a plain file).
 - **404 `Image not found`**: `GET /files/<model>/images/<file>` when the model has no such image file (missing, a directory, `.` or `..`, or a name with a NUL byte).

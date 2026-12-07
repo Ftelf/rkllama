@@ -388,7 +388,7 @@ def pull_model():
 @app.route('/load_model', methods=['POST'])
 def load_model_route():
     
-    data = request.get_json(force=True)
+    data = _json_object_body()
     model_name = data.get('model_name', None)
     if model_name is None:
         return jsonify({"error": "Please enter the name of the model to be loaded."}), 400
