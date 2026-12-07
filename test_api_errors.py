@@ -475,6 +475,20 @@ def test_a_raw_json_object_body_still_reaches_the_handler(server, monkeypatch, r
     assert [c["model_name"] for c in calls["handler"]] == ["m"]
 
 
+@pytest.mark.parametrize("name, stripped", [("good", "good"), ("ns/good", "good"), ("ns/m\nx", "m\nx")],
+                         ids=["plain", "namespace", "namespace-newline"])
+@pytest.mark.parametrize("route, handler_name, path, body", BODY_ROUTES, ids=[r[2] for r in BODY_ROUTES])
+def test_the_handler_gets_the_name_without_its_namespace(server, monkeypatch, route, handler_name, path, body,
+                                                         name, stripped):
+    """Issue #155: the routes strip the namespace once, with the same split as the name check
+    (_request_model_name). The old regex strip stopped at a newline ("ns/m\\nx" gave "m"),
+    so the handler got a name the check never saw. The .gguf lookup still gets the name as sent."""
+    calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {**body, "model": name})
+    getattr(server, route)()
+    assert calls["gguf_lookup"] == [name]
+    assert [c["model_name"] for c in calls["handler"]] == [stripped]
+
+
 @pytest.mark.parametrize("converter, body", [("openai_to_ollama_chat_request", {"messages": []}),
                                              ("openai_to_ollama_generate_request", {"prompt": "q"})])
 def test_the_v1_converters_do_not_make_up_a_model(monkeypatch, converter, body):

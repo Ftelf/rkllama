@@ -1141,7 +1141,7 @@ def generate_ollama():
         options = data.get('options', {})
         
         # Remove possible namespace in model name. Ollama API allows namespace/model
-        model_name = re.search(r'/(.*)', model_name).group(1) if re.search(r'/', model_name) else model_name
+        model_name = _request_model_name(model_name)
 
         if DEBUG_MODE:
             logger.debug(f"API generate request data: {data}")
@@ -1221,7 +1221,7 @@ def chat_ollama():
         enable_thinking = data.get('enable_thinking', (data.get('think', None))) # Ollama now uses 'think' in some versions
         
         # Remove possible namespace in model name. Ollama API allows namespace/model
-        model_name = re.search(r'/(.*)', model_name).group(1) if re.search(r'/', model_name) else model_name
+        model_name = _request_model_name(model_name)
 
         # Extract format parameters - can be object or string
         format_spec = data.get('format')
@@ -1342,7 +1342,7 @@ def embeddings_ollama():
         options = data.get('options', {})
         
         # Remove possible namespace in model name. Ollama API allows namespace/model
-        model_name = re.search(r'/(.*)', model_name).group(1) if re.search(r'/', model_name) else model_name
+        model_name = _request_model_name(model_name)
 
         if DEBUG_MODE:
             logger.debug(f"API embedding request data: {data}")
