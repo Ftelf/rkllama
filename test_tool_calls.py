@@ -991,3 +991,74 @@ def test_an_error_without_tools_ends_the_live_stream_unchanged(monkeypatch, end)
 
     assert _texts(chunks) == ["Hello ", "world "]
     assert "error" in chunks[-1]
+
+
+# --- the thinking is streamed live with tools (issue #194) --------------------------------
+# With tools only answer tokens are held (up to 100, or a tool call being written); the tokens
+# of the thinking phase, before the first answer token, go out as they arrive. With thinking
+# on, the first token gets a "<think>" prefix (count == 1).
+
+def _stream_with_unread_count(monkeypatch, tokens, enable_thinking):
+    """(chunks, worker messages still unread when the first chunk was yielded) of a streamed chat with tools."""
+    server_utils = _server_utils(monkeypatch, tokens)
+    pipes = []
+    manager = sys.modules["rkllama.api.variables"].worker_manager_rkllm
+    inference = manager.inference
+
+    def recording_inference(*args, **kwargs):
+        pipes.append(inference(*args, **kwargs))
+        return pipes[-1]
+
+    monkeypatch.setattr(manager, "inference", recording_inference)
+
+    result = server_utils.ChatEndpointHandler.handle_request(
+        "qwen-test", [{"role": "user", "content": "q"}], stream=True, tools=WEATHER_TOOLS,
+        enable_thinking=enable_thinking, api="ollama")
+    lines = iter(result.response)
+    first = json.loads(next(lines))
+    unread_at_first_chunk = len(pipes[0].messages)
+    return [first] + [json.loads(line) for line in lines], unread_at_first_chunk
+
+
+def test_thinking_is_streamed_live_with_tools(monkeypatch):
+    """Issue #194: with tools the first chunk comes at the first thinking token; each token once, in order."""
+    thinking = [f"t{i} " for i in range(300)]
+    tokens = thinking + ["</think>"] + [f"w{i} " for i in range(150)]
+
+    chunks, unread_at_first_chunk = _stream_with_unread_count(monkeypatch, tokens, enable_thinking=True)
+
+    assert unread_at_first_chunk > len(thinking)
+    assert [c["message"]["content"] for c in chunks[:-1]] == ["<think>" + tokens[0]] + tokens[1:]
+    assert chunks[-1]["done"] is True
+
+
+def test_a_tool_call_after_streamed_thinking_gives_content_chunks_then_one_tool_chunk(monkeypatch):
+    """Issue #194: the thinking comes as content chunks, then one tool chunk with content "", then done_reason tool_calls."""
+    tokens = ["<think>\n", "The user wants the weather.\n", "</think>", "\n\n", JSON_CALL]
+
+    chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True, enable_thinking=True)
+
+    assert [c["message"]["content"] for c in chunks[:-2]] == tokens[:3]
+    assert all("tool_calls" not in c["message"] for c in chunks[:-2])
+    assert chunks[-2]["message"]["tool_calls"] == PARIS_CALL and chunks[-2]["message"]["content"] == ""
+    assert chunks[-1]["done"] is True and chunks[-1]["done_reason"] == "tool_calls"
+
+
+def test_a_lone_end_think_after_held_answer_tokens_does_not_lose_them(monkeypatch):
+    """Issue #194: a </think> after held answer tokens is held with them (sent counter): each token once, in order."""
+    tokens = ["Hello ", "wor", "</think>", "ld ", "again "]
+
+    chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True, enable_thinking=False)
+
+    assert [c["message"]["content"] for c in chunks[:-1]] == tokens
+    assert chunks[-1]["done"] is True
+
+
+def test_thinking_only_with_tools_sends_each_token_once(monkeypatch):
+    """Issue #194: thinking only (no answer) with tools: each token once, live, then the final chunk."""
+    tokens = ["a", " b", " c"]
+
+    chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True, enable_thinking=True)
+
+    assert [c["message"]["content"] for c in chunks[:-1]] == ["<think>a", " b", " c"]
+    assert chunks[-1]["done"] is True

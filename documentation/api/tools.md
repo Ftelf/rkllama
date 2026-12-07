@@ -210,7 +210,7 @@ Models can call multiple tools in a single response:
 
 ### Streaming Tool Calls
 
-With streaming, the server looks for a call only in the first 100 tokens of the answer (thinking text not counted) and holds those tokens back while it looks:
+With streaming, the server looks for a call only in the first 100 tokens of the answer (thinking text not counted) and holds those tokens back while it looks (thinking text is not held, it is sent as it arrives):
 
 - A `<tool_call>` tag within those 100 tokens, or an answer shorter than 100 tokens that holds a call: the call is sent as one chunk with `tool_calls` and `content: ""`, followed by the final chunk with `done_reason: "tool_calls"`.
 - A `<tool_call>` tag but no call that can be parsed from it: the answer is sent as text and ends with `done_reason: "stop"`.
@@ -244,7 +244,8 @@ With thinking on (`think` / `enable_thinking` in the request, or `ENABLE_THINKIN
 
 - A call the model only drafts inside `<think>` is not a call: no `tool_calls`, `done_reason: "stop"`.
 - An answer that ends without `</think>` (e.g. cut by the token limit while thinking) has no calls.
-- A tool-call answer has no thinking text in `content`. An answer without a call keeps it, as before.
+- Without streaming, a tool-call answer has no thinking text in `content`. An answer without a call keeps it, as before.
+- With streaming, the thinking is sent as `content` chunks as it arrives, before the tool chunk (there is no separate `thinking` field).
 
 ## Complete Examples
 

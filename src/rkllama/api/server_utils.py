@@ -676,7 +676,10 @@ class ChatEndpointHandler(EndpointHandler):
                         final_response_tokens.append(token)
                     
                     if not tool_calls:
-                        if len(final_response_tokens) > max_token_to_wait_for_tool_call or not tools:
+                        # A token of the thinking phase (no answer token seen yet) goes out live with tools too
+                        # (issue #194): every earlier token was sent then, so sent = len(response_tokens) holds
+                        thinking_phase = not is_answer_token and not final_response_tokens
+                        if len(final_response_tokens) > max_token_to_wait_for_tool_call or not tools or thinking_phase:
                             chunk = cls.format_streaming_chunk(model_name=model_name, token=token)
                             sent = len(response_tokens)
                             yield f"{json.dumps(chunk)}\n"
