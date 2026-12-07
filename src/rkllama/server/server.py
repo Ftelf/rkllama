@@ -394,6 +394,11 @@ def load_model_route():
         return jsonify({"error": "Please enter the name of the model to be loaded."}), 400
     _model_dir(model_name)
     
+    # "from" and "huggingface_path" create the Modelfile together: both or neither (issue #152)
+    if ("from" in data) != ("huggingface_path" in data):
+        missing = "huggingface_path" if "from" in data else "from"
+        return jsonify({"error": f"Missing '{missing}': send both 'from' and 'huggingface_path', or neither."}), 400
+
     # Check if a model is currently loaded
     if variables.worker_manager_rkllm.exists_model_loaded(model_name):    
         return jsonify({"error": "A model is already loaded. Nothing to do."}), 200
