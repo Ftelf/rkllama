@@ -151,7 +151,6 @@ def _load_server(monkeypatch, tmp_path, manager):
     errors_spec.loader.exec_module(errors)
     _stub_module(monkeypatch, "rkllama.api.classes")
     _stub_module(monkeypatch, "rkllama.api.rkllm")
-    _stub_module(monkeypatch, "rkllama.api.process", Request=object)
     variables = _stub_module(monkeypatch, "rkllama.api.variables")
     _stub_module(monkeypatch, "rkllama.api.debug_utils", check_response_format=None)
     _stub_module(monkeypatch, "rkllama.api.format_utils", strtobool=None, openai_to_ollama_chat_request=None,
@@ -171,7 +170,7 @@ def _load_server(monkeypatch, tmp_path, manager):
 
     _stub_module(monkeypatch, "rkllama.api.server_utils",
                  load_and_begin_request_or_error=load_and_begin_request_or_error)
-    for name in ("classes", "rkllm", "process", "variables", "debug_utils", "format_utils",
+    for name in ("classes", "rkllm", "variables", "debug_utils", "format_utils",
                  "model_utils", "worker", "server_utils", "errors"):
         setattr(api_pkg, name, sys.modules[f"rkllama.api.{name}"])
 
