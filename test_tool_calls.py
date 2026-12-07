@@ -859,3 +859,50 @@ def test_each_token_is_streamed_exactly_once(monkeypatch, tokens, tools, thinkin
 
     assert [c["message"]["content"] for c in chunks[:-1]] == sent
     assert chunks[-1]["done"] is True
+
+
+# --- the tag check looks at answer tokens only (issue #193) ------------------------------
+# Thinking tokens are not counted in final_response_tokens, so the <tool_call> check of the
+# first 100 answer tokens also ran for them: a tag the model wrote inside its thinking held
+# the whole stream and turned a call after the 100th answer token into tool_calls.
+
+THINKING_WITH_TAG = ["<think>", "maybe <tool_call> later ", "</think>"]
+
+
+def test_a_tool_call_tag_inside_the_thinking_does_not_hold_the_stream(monkeypatch):
+    """Issue #193: a tag inside the thinking does not hold the answer; the first chunk comes live."""
+    tokens = THINKING_WITH_TAG + [f"w{i} " for i in range(150)]
+    server_utils = _server_utils(monkeypatch, tokens)
+    pipes = []
+    manager = sys.modules["rkllama.api.variables"].worker_manager_rkllm
+    inference = manager.inference
+
+    def recording_inference(*args, **kwargs):
+        pipes.append(inference(*args, **kwargs))
+        return pipes[-1]
+
+    monkeypatch.setattr(manager, "inference", recording_inference)
+
+    result = server_utils.ChatEndpointHandler.handle_request(
+        "qwen-test", [{"role": "user", "content": "q"}], stream=True, tools=WEATHER_TOOLS,
+        enable_thinking=True, api="ollama")
+    lines = iter(result.response)
+    first = json.loads(next(lines))
+    unread_at_first_chunk = len(pipes[0].messages)
+    chunks = [first] + [json.loads(line) for line in lines]
+
+    assert unread_at_first_chunk > 0
+    assert all("tool_calls" not in c["message"] for c in chunks)
+    assert [c["message"]["content"] for c in chunks[:-1]] == ["<think>"] + tokens[1:]
+    assert chunks[-1]["done"] is True
+
+
+def test_a_tag_inside_the_thinking_and_a_call_after_100_answer_tokens_is_no_call(monkeypatch):
+    """Issue #193: a tag inside the thinking and a call after the 100th answer token give no tool_calls."""
+    call = ["<tool_call>", '{"name": "get_weather", "arguments": {"city": "Paris"}}', "</tool_call>"]
+    tokens = THINKING_WITH_TAG + ["w "] * 100 + call
+
+    chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True, enable_thinking=True)
+
+    assert all("tool_calls" not in c["message"] for c in chunks), chunks[-3:]
+    assert chunks[-1]["done"] is True and chunks[-1]["done_reason"] == "stop"
