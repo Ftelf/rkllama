@@ -65,7 +65,7 @@ rkllama run modelname file.rkllm huggingface_repo
 ```
 
 ### Remarques :
-- **huggingface_repo** : Il est nécessaire de fournir un lien vers un dépôt HuggingFace afin de récupérer le tokenizer et le chattemplate. Vous pouvez utiliser un dépôt différent de celui du modèle, à condition que le tokenizer corresponde et que le chattemplate convienne à vos besoins.
+- **huggingface_repo** : Le dépôt HuggingFace est écrit dans le Modelfile comme `HUGGINGFACE_PATH`, qui reste obligatoire même quand le dossier du modèle contient un dossier `tokenizer/`. Au premier chargement, le tokenizer et le chattemplate y sont téléchargés une seule fois et enregistrés dans `tokenizer/` à l'intérieur du dossier du modèle. Quand ce dossier existe, il est utilisé à la place du téléchargement et aucune connexion internet n'est nécessaire (voir le README). Vous pouvez utiliser un dépôt différent de celui du modèle, à condition que le tokenizer corresponde et que le chattemplate convienne à vos besoins.
 - Pour la version quantisée du modèle `Qwen2.5-3B`, vous pouvez utiliser le dépôt officiel comme **huggingface_repo** (exemple : [https://huggingface.co/Qwen/Qwen2.5-3B](https://huggingface.co/Qwen/Qwen2.5-3B)).
 
 ---
@@ -101,6 +101,6 @@ TEMPERATURE=1.0
 - **Nouvelle organisation** : Chaque modèle dispose désormais de son propre dossier avec un Modelfile et le fichier `.rkllm` à l'intérieur.
 - **Mise à jour automatique** : La commande `rkllama list` recrée l'arborescence pour les modèles existants.
 - **Création du Modelfile** : Si le Modelfile n'est pas présent, utilisez la commande `rkllama run modelname file.rkllm huggingface_repo` pour le générer (cette opération est nécessaire une seule fois pour chaque modèle mis à jour).
-- **Intégration avec HuggingFace** : Le chemin HuggingFace permet d'initialiser automatiquement le tokenizer et le chattemplate.
+- **Intégration avec HuggingFace** : Le tokenizer et le chattemplate proviennent du dossier `tokenizer/` du modèle quand il existe ; sinon ils sont téléchargés une seule fois depuis le chemin HuggingFace et enregistrés dans ce dossier. `HUGGINGFACE_PATH` est obligatoire dans les deux cas.
   
 Prenez en compte ces informations si vous avez des modèles installés avant la version 0.0.3.
