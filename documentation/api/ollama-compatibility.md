@@ -166,6 +166,10 @@ Enter selection (1-2):
 - `/v1/embeddings` has no `truncate` field in the OpenAI API; rkllama applies Ollama's default there too, as for any request without the field.
 - An input the runtime still rejects, or any other run without a vector: **HTTP 500** with the reason (`{"error": ...}`, or an OpenAI error object with `"type": "server_error"`). Never a vector of another input, and never a partial list.
 
+## Message roles on /v1/chat/completions
+
+- A `developer` message (OpenAI's replacement for `system` in newer models; string or text-part content) is treated as a `system` message on rkllm models. `/api/chat` has no `developer` role (Ollama defines none) and passes it to the chat template unchanged; `.gguf` models get the `/v1` request as it is.
+
 ## Errors on /v1
 
 An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message:
