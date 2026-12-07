@@ -585,6 +585,7 @@ class ChatEndpointHandler(EndpointHandler):
             # Tool calls detection
             max_token_to_wait_for_tool_call = 100 if tools else 1 # Max tokens to wait for tool call definition
             tool_calls = False
+            tag_index = None # Index in response_tokens of the token that holds the <tool_call> tag
             
             # Thinking variables
             thinking = enable_thinking
@@ -593,10 +594,12 @@ class ChatEndpointHandler(EndpointHandler):
             final_response_tokens = [] # Final answer tokens from response
             sent = 0 # How many of response_tokens are already sent to the client
 
-            def flush(tool_calls=None):
-                # Send the tokens not sent yet, each token once (issue #192)
+            def flush(tool_calls=None, upto=None):
+                # Send the tokens not sent yet, each token once (issue #192); with upto only those
+                # before response_tokens[upto]
                 nonlocal sent
-                while sent < len(response_tokens):
+                end = len(response_tokens) if upto is None else upto
+                while sent < end:
                     token = response_tokens[sent]
                     sent += 1
                     chunk = cls.format_streaming_chunk(model_name=model_name, token=token, tool_calls=tool_calls)
@@ -619,7 +622,11 @@ class ChatEndpointHandler(EndpointHandler):
                     parent_pipe.close()
                     # The stream has started (status 200 is sent): end it with an error line and no final
                     # chunk, so the client cannot take it for a finished answer (Ollama errors.mdx,
-                    # "Errors that occur while streaming")
+                    # "Errors that occur while streaming"), after the tokens it still held back (issue #100):
+                    # with a pending tool call only the text before the token that holds the <tool_call>
+                    # tag; the tag and what follows are dropped (only when one token holds the whole
+                    # tag: a tag split over several tokens is not detected, its tokens go out as text)
+                    yield from flush(upto=tag_index)
                     yield f"{json.dumps({'error': worker_timeout_message(model_name, timeout)})}\n"
                     return
 
@@ -629,6 +636,7 @@ class ChatEndpointHandler(EndpointHandler):
                     trace.set_outcome(WORKER_DEAD if getattr(parent_pipe, "worker_gone", False) else ERROR)
                     logger.error(f"Inference failed for model {model_name}: {worker_error}")
                     parent_pipe.close()
+                    yield from flush(upto=tag_index)  # the held tokens first, as on a timeout (issue #100)
                     yield f"{json.dumps({'error': worker_error})}\n"
                     return
 
@@ -677,6 +685,8 @@ class ChatEndpointHandler(EndpointHandler):
                         elif is_answer_token and len(final_response_tokens)  < max_token_to_wait_for_tool_call:
                             # Check if tool call founded in th first tokens in the response (a tag in the thinking is no call)
                             tool_calls = "<tool_call>" in token
+                            if tool_calls:
+                                tag_index = len(response_tokens) - 1
                             
             
                 if thread_finished and not final_sent:

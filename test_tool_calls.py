@@ -906,3 +906,88 @@ def test_a_tag_inside_the_thinking_and_a_call_after_100_answer_tokens_is_no_call
 
     assert all("tool_calls" not in c["message"] for c in chunks), chunks[-3:]
     assert chunks[-1]["done"] is True and chunks[-1]["done_reason"] == "stop"
+
+
+# --- issue #100: a timeout or a worker error sends the held tokens before the error line ---
+
+def _stream_ending_in(monkeypatch, tokens, end, tools=WEATHER_TOOLS, openai=False):
+    """The chunks of a stream whose worker answers `tokens` and then ends as `end`: "timeout"
+    (silence: poll() is False) or "error" (the worker reports (WORKER_TASK_ERROR, "boom"))."""
+    server_utils = _server_utils(monkeypatch, tokens)
+    init = FakePipe.__init__
+
+    def init_ending(self, tokens):
+        init(self, tokens)
+        if end == "timeout":
+            self.messages.pop()        # the finished tuple never comes
+        else:
+            self.messages[-1] = (server_utils.WORKER_TASK_ERROR, "boom")
+
+    monkeypatch.setattr(FakePipe, "__init__", init_ending)
+    monkeypatch.setattr(FakePipe, "poll", lambda self, timeout=None: bool(self.messages))
+    result = route_answer(server_utils.ChatEndpointHandler.handle_request(
+        "qwen-test", [{"role": "user", "content": "q"}], stream=True, tools=tools,
+        enable_thinking=False, api="openai" if openai else "ollama"), openai, True, is_chat=True)
+    lines = [line for line in result.response]
+    if openai:
+        payloads = [line[len("data: "):].strip() for line in lines]
+        assert "[DONE]" not in payloads    # nothing follows an error
+        return [json.loads(p) for p in payloads]
+    return [json.loads(line) for line in lines]
+
+
+def _texts(chunks):
+    """The content of the token chunks of an /api/chat stream (the chunks before its last line)."""
+    return [c["message"]["content"] for c in chunks[:-1]]
+
+
+def _openai_texts(chunks):
+    return [c["choices"][0]["delta"]["content"] for c in chunks[:-1]]
+
+
+@pytest.mark.parametrize("end, error", [("timeout", "did not answer"), ("error", "boom")])
+def test_held_tokens_are_sent_before_the_error_line(monkeypatch, end, error):
+    """Issue #100: with tools, a timeout or worker error sends the held tokens once, in order, then the error."""
+    chunks = _stream_ending_in(monkeypatch, ["Hello ", "world ", "again "], end)
+
+    assert _texts(chunks) == ["Hello ", "world ", "again "]
+    assert error in chunks[-1]["error"]
+    assert not any(c.get("done") for c in chunks)
+
+
+@pytest.mark.parametrize("end, error", [("timeout", "did not answer"), ("error", "boom")])
+def test_held_tokens_are_sent_before_the_error_on_v1(monkeypatch, end, error):
+    """Issue #100: the same on /v1/chat/completions: the held tokens as chunks, then the error object."""
+    chunks = _stream_ending_in(monkeypatch, ["Hello ", "world "], end, openai=True)
+
+    assert _openai_texts(chunks) == ["Hello ", "world "]
+    assert error in chunks[-1]["error"]["message"]
+
+
+@pytest.mark.parametrize("count", [99, 100, 150])
+@pytest.mark.parametrize("end", ["timeout", "error"])
+def test_nothing_is_sent_twice_around_the_100th_token_replay(monkeypatch, end, count):
+    """Issue #100: held (99) or replayed (100, 150) tokens are each sent exactly once, then the error."""
+    tokens = [f"w{i} " for i in range(count)]
+    chunks = _stream_ending_in(monkeypatch, tokens, end)
+
+    assert _texts(chunks) == tokens
+    assert "error" in chunks[-1]
+
+
+@pytest.mark.parametrize("end", ["timeout", "error"])
+def test_a_pending_tool_call_tag_and_what_follows_are_dropped_on_an_error(monkeypatch, end):
+    """Issue #100 (P3): the text before the <tool_call> tag token is sent, the tag and what follows are not."""
+    chunks = _stream_ending_in(monkeypatch, ["Hello ", "world ", "<tool_call>", '{"name": '], end)
+
+    assert _texts(chunks) == ["Hello ", "world "]
+    assert "error" in chunks[-1]
+
+
+@pytest.mark.parametrize("end", ["timeout", "error"])
+def test_an_error_without_tools_ends_the_live_stream_unchanged(monkeypatch, end):
+    """Issue #100 control: without tools the tokens were sent live; the error still follows them once."""
+    chunks = _stream_ending_in(monkeypatch, ["Hello ", "world "], end, tools=None)
+
+    assert _texts(chunks) == ["Hello ", "world "]
+    assert "error" in chunks[-1]
