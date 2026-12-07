@@ -664,7 +664,6 @@ class ChatEndpointHandler(EndpointHandler):
                         elif len(final_response_tokens) == max_token_to_wait_for_tool_call:
                             
                             for temp_token in response_tokens:
-                                time.sleep(0.1) # Simulate delay to stream previos tokens
                                 chunk = cls.format_streaming_chunk(model_name=model_name, token=temp_token)
                                 yield f"{json.dumps(chunk)}\n"
                         elif len(final_response_tokens)  < max_token_to_wait_for_tool_call:
@@ -690,7 +689,6 @@ class ChatEndpointHandler(EndpointHandler):
                         logger.info(f"Streamed answer of model {model_name} has a <tool_call> tag but no parsable call; sending it as text")
                         tool_calls = False
                         for temp_token in response_tokens:
-                            time.sleep(0.1) # Simulate delay to stream previos tokens
                             chunk = cls.format_streaming_chunk(model_name=model_name, token=temp_token)
                             yield f"{json.dumps(chunk)}\n"
                     # If tool calls detected, send them as final response
@@ -699,7 +697,6 @@ class ChatEndpointHandler(EndpointHandler):
                         yield f"{json.dumps(chunk_tool_call)}\n"
                     elif len(final_response_tokens)  < max_token_to_wait_for_tool_call: 
                         for temp_token in response_tokens:
-                              time.sleep(0.1) # Simulate delay to stream previos tokens
                               chunk = cls.format_streaming_chunk(model_name=model_name, token=temp_token,tool_calls=tool_calls)
                               yield f"{json.dumps(chunk)}\n"
 
