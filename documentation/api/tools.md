@@ -215,6 +215,7 @@ With streaming, the server looks for a call only in the first 100 tokens of the 
 - A `<tool_call>` tag within those 100 tokens, or an answer shorter than 100 tokens that holds a call: the call is sent as one chunk with `tool_calls` and `content: ""`, followed by the final chunk with `done_reason: "tool_calls"`.
 - A `<tool_call>` tag but no call that can be parsed from it: the answer is sent as text and ends with `done_reason: "stop"`.
 - A call that starts after the first 100 tokens is **not detected**: it is streamed as plain text, without `tool_calls`, and ends with `done_reason: "stop"`. Use `stream: false` when a model writes text before its calls.
+- A timeout or a worker error while tokens are still held back: the held tokens are sent first, then the error line. A pending tool call is not sent: the token that holds the `<tool_call>` tag and everything after it are dropped (only when one token holds the whole tag: a tag split over several tokens is not detected, so its tokens are sent as text).
 
 On `/v1/chat/completions` with `stream: true`, each tool call has an `id` (`call_...`), `type: "function"`, an `index`, and `function.arguments` as a JSON string (booleans, `null` and apostrophes included).
 
