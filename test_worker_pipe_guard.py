@@ -1,5 +1,5 @@
 """
-Regression test for issue #169: a worker process crashes with an uncaught
+Regression test for upstream issue `#169`: a worker process crashes with an uncaught
 BrokenPipeError when the API layer times out on a request, closes its end
 of the per-request Pipe, and the worker's abort/error-report path later
 tries to write to that now-dead pipe.
@@ -149,7 +149,7 @@ def test_positive_control_dead_peer_send_raises():
 
 
 def _run_one_timed_out_task(worker_mod, run_duration):
-    """Drive `run_rkllm_worker` through exactly the sequence issue #169
+    """Drive `run_rkllm_worker` through exactly the sequence upstream issue `#169`
     describes: a client sends an inference task, times out waiting on its
     pipe (client-side behavior simulated here, mirroring what
     ChatEndpointHandler.handle_complete does), and closes its end. Then
