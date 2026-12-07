@@ -84,7 +84,7 @@ def _install_fakes():
         run_duration = 0.2
 
         def __init__(self, callback, model_path, model_dir, options=None,
-                     lora_model_path=None, prompt_cache_path=None, base_domain_id=0):
+                     prompt_cache_path=None, base_domain_id=0):
             pass
 
         def run(self, inference_mode, model_input_type, model_input, options):

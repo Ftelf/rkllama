@@ -476,7 +476,7 @@ def run_translation_generator(model_runtime, model_input):
     
 
 # RKLLM Worker 
-def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, options=None, lora_model_path = None, prompt_cache_path = None, base_domain_id = 0):
+def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, options=None, prompt_cache_path = None, base_domain_id = 0):
     # First, before anything writes: a stream inherited locked would hang this process (issue #41)
     _reopen_inherited_streams()
     _reset_inherited_signal_handlers()
@@ -495,7 +495,7 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
 
     # Define the model used by the worker
     try:
-        model_rkllm = RKLLM(callback, model_path, model_dir, options, lora_model_path, prompt_cache_path, base_domain_id)
+        model_rkllm = RKLLM(callback, model_path, model_dir, options, prompt_cache_path, base_domain_id=base_domain_id)
     
         # Announce the creation of the RKLLM model failed
         result_queue.put(WORKER_TASK_FINISHED)
@@ -1502,7 +1502,7 @@ class WorkerManager:
         return model_name in self.workers.keys()
 
 
-    def add_worker(self, model_name, model_path, model_dir, options=None, lora_model_path = None, prompt_cache_path = None, loaded_by=None) -> bool:
+    def add_worker(self, model_name, model_path, model_dir, options=None, prompt_cache_path = None, loaded_by=None) -> bool:
         """
         Add a process worker to run inferences call from a specific model
 
@@ -1529,7 +1529,7 @@ class WorkerManager:
                     # RKNNLite library doesnt allow to specify base domain id
                     base_domain_ids, generation = [0], None
                 if base_domain_ids:
-                    return self._create_worker(model_name, base_domain_ids, model_path, model_dir, options, lora_model_path, prompt_cache_path, loaded_by)
+                    return self._create_worker(model_name, base_domain_ids, model_path, model_dir, options, prompt_cache_path, loaded_by)
             # Every domain is held by a busy model: wait without the load lock, so unloads,
             # the dead-worker reaper and loads of RKNN models can run meanwhile
             self._wait_for_free_domain(model_name, generation, deadline)
@@ -1670,7 +1670,7 @@ class WorkerManager:
             if self._state_generation == generation:
                 self._workers_cond.wait(timeout=remaining)
 
-    def _create_worker(self, model_name, base_domain_ids, model_path, model_dir, options, lora_model_path, prompt_cache_path, loaded_by) -> bool:
+    def _create_worker(self, model_name, base_domain_ids, model_path, model_dir, options, prompt_cache_path, loaded_by) -> bool:
         """Create and register the worker for a model on base_domain_ids. Caller must
         hold self._load_lock, not self._workers_cond: the process starts without it."""
         # Add the worker to the dictionary of workers
@@ -1687,7 +1687,7 @@ class WorkerManager:
             self.unload_oldest_rknn_models_from_memory(worker_model.worker_model_info.size)
 
         # Initializae de worker/model
-        model_loaded = worker_model.create_worker_process(base_domain_ids, model_path, model_dir, options, lora_model_path, prompt_cache_path)
+        model_loaded = worker_model.create_worker_process(base_domain_ids, model_path, model_dir, options, prompt_cache_path)
 
         # Check the load of the model
         if not model_loaded:
@@ -2364,7 +2364,7 @@ class Worker:
         self.tokenizer_lock = threading.Lock()
 
 
-    def create_worker_process(self, base_domain_ids, model_path, model_dir, options=None, lora_model_path = None, prompt_cache_path = None) -> bool:
+    def create_worker_process(self, base_domain_ids, model_path, model_dir, options=None, prompt_cache_path = None) -> bool:
             """
             Creates the process of the worker
             """
@@ -2410,7 +2410,7 @@ class Worker:
             if is_rkllm_model(self.worker_model_info.model): 
                 self.worker_model_info.num_ctx = context_length_from_options(options)
                 # RKLLM
-                self.process = Process(target=run_rkllm_worker, args=(self.worker_model_info.model, self.task_queue, result_queue, model_path, model_dir, options, lora_model_path, prompt_cache_path, base_domain_ids[0]))
+                self.process = Process(target=run_rkllm_worker, args=(self.worker_model_info.model, self.task_queue, result_queue, model_path, model_dir, options, prompt_cache_path, base_domain_ids[0]))
             
             else:
                 # RKNN
