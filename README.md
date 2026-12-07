@@ -276,6 +276,8 @@ This will automatically download the specified model file and prepare it for use
            └── TinyLlama-1.1B-Chat-v1.0.rkllm
    ```
 
+   *`SYSTEM` is the default system prompt of chat and generate requests to the model. A request overrides it with a non-empty `system` field or a `system` message; `SYSTEM=""` sets no default. Replace the placeholder above with your prompt or `""`, or it goes into every prompt. Details: [Compatibility guide](./documentation/api/ollama-compatibility.md), "System prompt from the Modelfile".*
+
    *You must provide a link to a HuggingFace repository to retrieve the tokenizer and chattemplate. An internet connection is required for the tokenizer initialization (only once), and you can use a repository different from that of the model as long as the tokenizer is compatible and the chattemplate meets your needs. Tokenizer gets downloaded for the first time in the models directory*
 
    *The first load with an internet connection saves the tokenizer in a `tokenizer/` directory inside the model directory. When that directory exists, it is used instead of the download and no internet connection is needed for the tokenizer. If you create it yourself, it must hold the tokenizer files of the HuggingFace repository including the chat template: without a chat template the prompt cannot be built. `HUGGINGFACE_PATH` is still required in the Modelfile, the model does not load without it, even when `tokenizer/` exists.*

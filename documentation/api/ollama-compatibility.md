@@ -170,6 +170,15 @@ Enter selection (1-2):
 
 - A `developer` message (OpenAI's replacement for `system` in newer models; string or text-part content) is treated as a `system` message on rkllm models. `/api/chat` has no `developer` role (Ollama defines none) and passes it to the chat template unchanged; `.gguf` models get the `/v1` request as it is.
 
+## System prompt from the Modelfile
+
+The `SYSTEM="..."` line of an `.rkllm` model's Modelfile is the default system prompt (Ollama's generate docs: the request's `system` "overrides what is defined in the `Modelfile`"). It is the same text `/api/show` reports as `system`.
+
+- `/api/generate`, `/v1/completions`: a non-empty request `system` is used, else the Modelfile `SYSTEM`. `/v1/completions` has no `system` field, so it always gets the Modelfile value.
+- `/api/chat`, `/v1/chat/completions`: without a non-empty `system` field, the Modelfile `SYSTEM` is the system prompt. A `system` message in `messages` overrides it; a leading one does so even when its content is empty, and on `/v1` a `developer` message counts as a `system` message.
+- `SYSTEM=""` (what a pull writes into the Modelfile) or no `SYSTEM` line: no default, the request is handled as before.
+- `.gguf` models are unchanged: their requests go to llama-server as they are.
+
 ## Errors on /v1
 
 An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message:
