@@ -219,9 +219,12 @@ Content-Type: application/json
 ##### **Parameters**
 ```json
 {
-  "model": "hf/username/repo/file.rkllm"
+  "model": "<owner>/<repo>/<file>[/<custom name>]",
+  "model_name": "<custom name>"
 }
 ```
+- `model`: required. Hugging Face path `<owner>/<repo>/<file>` (at least three segments; the repo is the first two, the file the third).
+- `model_name`: optional. Name of the model directory. Default: the last segment of `model`, so a fourth segment `/<custom name>` sets the name too. `model_name` wins over it.
 
 #### **Response**
 - **200 OK**: Download in progress.
@@ -230,8 +233,12 @@ Downloading <file> (<size> MB)...
 <progress>%
 ```
 
-- **400 Bad Request**: Download error.
+- **200 OK with an `Error` line**: Errors are streamed as plain-text lines inside the same 200 answer, never as a 400 status (a body that is not a JSON object fails with a 500 instead). Possible lines:
 ```txt
+Error: Model not specified.
+Error: Invalid path '<model>'
+Error: <message>
+Error: Unable to retrieve file size.
 Error during download: <error>
 ```
 
@@ -239,7 +246,7 @@ Error during download: <error>
 ```bash
 curl -X POST http://localhost:8080/pull \
 -H "Content-Type: application/json" \
--d '{"model": "hf/username/repo/file.rkllm"}'
+-d '{"model": "<owner>/<repo>/<file>", "model_name": "<custom name>"}'
 ```
 
 ---
