@@ -663,7 +663,8 @@ class ChatEndpointHandler(EndpointHandler):
                     complete_text += token
                     response_tokens.append(token)
 
-                    if not thinking and token != "</think>": 
+                    is_answer_token = not thinking and token != "</think>"
+                    if is_answer_token:
                         final_response_tokens.append(token)
                     
                     if not tool_calls:
@@ -673,8 +674,8 @@ class ChatEndpointHandler(EndpointHandler):
                             yield f"{json.dumps(chunk)}\n"
                         elif len(final_response_tokens) == max_token_to_wait_for_tool_call:
                             yield from flush()
-                        elif len(final_response_tokens)  < max_token_to_wait_for_tool_call:
-                            # Check if tool call founded in th first tokens in the response
+                        elif is_answer_token and len(final_response_tokens)  < max_token_to_wait_for_tool_call:
+                            # Check if tool call founded in th first tokens in the response (a tag in the thinking is no call)
                             tool_calls = "<tool_call>" in token
                             
             
