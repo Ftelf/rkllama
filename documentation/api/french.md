@@ -15,7 +15,7 @@ http://localhost:8080/
 - **Décharger le modèle** : `POST /unload_model`  
 - **Obtenir les modèles chargés** : `GET /current_models`  
 - **Télécharger un modèle depuis Hugging Face** : `POST /pull`  
-- **Supprimer un modèle** : `POST /rm`
+- **Supprimer un modèle** : `DELETE /rm`
 
 ---
 
@@ -231,7 +231,7 @@ Supprime un modèle spécifique.
 
 #### **Requête**
 ```http
-POST /rm
+DELETE /rm
 Content-Type: application/json
 ```
 
