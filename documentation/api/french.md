@@ -219,27 +219,34 @@ Content-Type: application/json
 ##### **Paramètres**
 ```json
 {
-  "model": "hf/nom_utilisateur/id_dépôt/fichier.rkllm"
+  "model": "<propriétaire>/<dépôt>/<fichier>[/<nom personnalisé>]",
+  "model_name": "<nom personnalisé>"
 }
 ```
+- `model` : obligatoire. Chemin Hugging Face `<propriétaire>/<dépôt>/<fichier>` (au moins trois segments ; le dépôt est formé des deux premiers, le fichier est le troisième).
+- `model_name` : facultatif. Nom du répertoire du modèle. Par défaut : le dernier segment de `model`, donc un quatrième segment `/<nom personnalisé>` fixe aussi le nom. `model_name` l'emporte.
 
 #### **Réponse**
-- **Code 200** : Téléchargement en cours.
+- **Code 200** : Téléchargement en cours. Le serveur envoie ces lignes en anglais :
 ```txt
-Téléchargement <fichier> (<taille> MB)...
-<progression>%
+Downloading <file> (<size> MB)...
+<progress>%
 ```
 
-- **Code 400** : Erreur lors du téléchargement.
+- **Code 200 avec une ligne `Error`** : les erreurs arrivent sous forme de lignes de texte dans la même réponse 200, jamais avec un code 400 (un corps qui n'est pas un objet JSON échoue avec un code 500). Lignes possibles (en anglais, telles que le serveur les envoie) :
 ```txt
-Erreur pendant le téléchargement : <erreur>
+Error: Model not specified.
+Error: Invalid path '<model>'
+Error: <message>
+Error: Unable to retrieve file size.
+Error during download: <error>
 ```
 
 #### **Exemple**
 ```bash
 curl -X POST http://localhost:8080/pull \
 -H "Content-Type: application/json" \
--d '{"model": "hf/username/repo/file.rkllm"}'
+-d '{"model": "<propriétaire>/<dépôt>/<fichier>", "model_name": "<nom personnalisé>"}'
 ```
 
 ---
