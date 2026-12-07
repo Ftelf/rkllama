@@ -73,18 +73,28 @@ Content-Type: application/json
 }
 ```
 
+- `model_name` (obligatoire) : le modèle à charger.
+- `from` et `huggingface_path` (facultatifs, les deux ou aucun) : le nom du fichier `.rkllm` et le dépôt Hugging Face du tokenizer. Avec les deux, le serveur écrit un nouveau `Modelfile` pour un modèle `.rkllm` à partir de ces valeurs et des réglages par défaut (il remplace un `Modelfile` existant), puis charge le modèle. N'en envoyer qu'une seule donne un 400.
+
 #### **Réponse**
 - **Code 200** : Modèle chargé avec succès.
   ```json
   {
-    "message": "Modèle <model_name> chargé avec succès."
+    "message": "Model <model_name> loaded successfully."
   }
   ```
 
-- **Code 400** : Erreur liée à un modèle déjà chargé ou à des paramètres manquants.
+- **Code 200** : Le modèle est déjà chargé ; rien n'est fait.
   ```json
   {
-    "error": "Un modèle est déjà chargé. Veuillez d'abord le décharger."
+    "error": "A model is already loaded. Nothing to do."
+  }
+  ```
+
+- **Code 400** : `model_name` est absent.
+  ```json
+  {
+    "error": "Please enter the name of the model to be loaded."
   }
   ```
 
@@ -95,12 +105,21 @@ Content-Type: application/json
   }
   ```
 
+- **Code 400** : Une seule des clés `from` et `huggingface_path` est envoyée. L'erreur nomme la clé manquante ; rien n'est chargé ni écrit.
+  ```json
+  {
+    "error": "Missing 'huggingface_path': send both 'from' and 'huggingface_path', or neither."
+  }
+  ```
+
 - **Code 400** : Modèle introuvable.
   ```json
   {
-    "error": "Modèle <model_name> introuvable dans le dossier /models."
+    "error": "Model directory '<model_name>' not found."
   }
   ```
+
+- **Code 400** : Le chargement a échoué. Le texte `error` en donne la raison : pas de `Modelfile` (et pas de `from` / `huggingface_path`), pas de `FROM` ou de `HUGGINGFACE_PATH` dans le `Modelfile`, ou le modèle n'a pas pu être chargé en mémoire.
 
 #### **Exemple**
 ```bash
