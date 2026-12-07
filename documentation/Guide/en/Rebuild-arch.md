@@ -65,7 +65,7 @@ rkllama run modelname file.rkllm huggingface_repo
 ```
 
 ### Notes:
-- **huggingface_repo**: You must provide a link to a HuggingFace repository to retrieve the tokenizer and chattemplate. You can use a repository different from that of the model, as long as the tokenizer is compatible and the chattemplate meets your needs.
+- **huggingface_repo**: The HuggingFace repository is written into the Modelfile as `HUGGINGFACE_PATH`, which is required even when the model directory has a `tokenizer/` directory. On the first load the tokenizer and chattemplate are downloaded from it once and saved in `tokenizer/` inside the model directory. When that directory exists, it is used instead of the download and no internet connection is needed (see the README). You can use a repository different from that of the model, as long as the tokenizer is compatible and the chattemplate meets your needs.
 - For the quantized version of the `Qwen2.5-3B` model, you can use the official repository as the **huggingface_repo** (example: [https://huggingface.co/Qwen/Qwen2.5-3B](https://huggingface.co/Qwen/Qwen2.5-3B)).
 
 ---
@@ -101,6 +101,6 @@ TEMPERATURE=1.0
 - **New Organization**: Each model now has its own folder containing a Modelfile and the `.rkllm` file.
 - **Automatic Update**: The `rkllama list` command reorganizes the directory structure for existing models.
 - **Modelfile Creation**: If the Modelfile is missing, use the command `rkllama run modelname file.rkllm huggingface_repo` to generate it (this step is required only once for each updated model).
-- **HuggingFace Integration**: The HuggingFace path automatically initializes the tokenizer and chattemplate.
+- **HuggingFace Integration**: The tokenizer and chattemplate come from the model's `tokenizer/` directory when it exists, otherwise they are downloaded once from the HuggingFace path and saved there. `HUGGINGFACE_PATH` is required in either case.
 
 Please take note of these changes if you have models installed prior to version 0.0.3.
