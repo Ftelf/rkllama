@@ -238,7 +238,7 @@ Content-Type: application/json
 ##### **Parameters**
 ```json
 {
-  "model": "model_name.rkllm"
+  "model": "qwen2.5:3b"
 }
 ```
 
@@ -246,7 +246,7 @@ Content-Type: application/json
 - **200 OK**: Success.
   ```json
   {
-    "message": "The model has been successfully deleted."
+    "message": "The model has been successfully deleted!"
   }
   ```
 
@@ -260,7 +260,7 @@ Content-Type: application/json
 - **404 Not Found**: Model not found.
   ```json
   {
-    "error": "The model: {model} cannot be found."
+    "error": "Model directory for '{model}' not found"
   }
   ```
 
@@ -268,7 +268,7 @@ Content-Type: application/json
 ```bash
 curl -X DELETE http://localhost:8080/rm \
 -H "Content-Type: application/json" \
--d '{"model": "model1.rkllm"}'
+-d '{"model": "qwen2.5:3b"}'
 ```
 
 ---
