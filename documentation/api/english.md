@@ -73,6 +73,9 @@ Content-Type: application/json
 }
 ```
 
+- `model_name` (required): the model to load.
+- `from` and `huggingface_path` (optional, both or neither): the `.rkllm` file name and the Hugging Face repo for the tokenizer. With both, the server writes a new `Modelfile` for an `.rkllm` model from these values and the default settings (it replaces an existing one), then loads the model. Sending only one of them is a 400.
+
 #### **Response**
 - **200 OK**: Model loaded successfully.
   ```json
@@ -81,10 +84,17 @@ Content-Type: application/json
   }
   ```
 
-- **400 Bad Request**: A model is already loaded or parameters are missing.
+- **200 OK**: The model is already loaded; nothing is done.
   ```json
   {
-    "error": "A model is already loaded. Please unload it first."
+    "error": "A model is already loaded. Nothing to do."
+  }
+  ```
+
+- **400 Bad Request**: `model_name` is missing.
+  ```json
+  {
+    "error": "Please enter the name of the model to be loaded."
   }
   ```
 
@@ -95,12 +105,21 @@ Content-Type: application/json
   }
   ```
 
+- **400 Bad Request**: Only one of `from` and `huggingface_path` is sent. The error names the missing key; nothing is loaded or written.
+  ```json
+  {
+    "error": "Missing 'huggingface_path': send both 'from' and 'huggingface_path', or neither."
+  }
+  ```
+
 - **400 Bad Request**: Model not found.
   ```json
   {
-    "error": "Model <model_name> not found in the /models directory."
+    "error": "Model directory '<model_name>' not found."
   }
   ```
+
+- **400 Bad Request**: The load failed. The `error` text says why: no `Modelfile` (and no `from` / `huggingface_path`), no `FROM` or `HUGGINGFACE_PATH` in the `Modelfile`, or the model could not be loaded into memory.
 
 #### **Example**
 ```bash
