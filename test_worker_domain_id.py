@@ -2,18 +2,20 @@
 Off-device guard for issue #153: the NPU domain a worker is created for reaches
 RKLLM.__init__ as base_domain_id.
 
-The domain travels positionally through Worker.create_worker_process (Process
-args) and run_rkllm_worker (the RKLLM call). Removing a parameter from one of
-these signatures without the matching argument shifts the domain into
-prompt_cache_path; RKLLM then silently loads on its default domain 1, which can
-collide with another loaded model's domain.
+Worker.create_worker_process passes the domain positionally in the Process
+args to run_rkllm_worker, which passes it to RKLLM by keyword. If an argument
+is dropped from the Process args (or a parameter is added before
+base_domain_id) while the signature stays, the domain shifts into
+prompt_cache_path; base_domain_id then takes run_rkllm_worker's default 0 and
+the model silently loads on a domain another model may hold. The RKLLM half
+guards the keyword hand-off against the real signature.
 
 Uses the fake-module harness from test_worker_pipe_guard.py (no NPU, no ctypes
 runtime). The RKLLM call is bound against the signature of the REAL rkllm.py.
 """
 import importlib.util
 import inspect
-import multiprocessing
+import queue
 import sys
 import types
 
@@ -63,22 +65,28 @@ def test_worker_domain_reaches_rkllm_as_base_domain_id(monkeypatch):
     assert target_args.get("base_domain_id") == 3
 
     rkllm_signature = _real_rkllm_signature(monkeypatch)
-    rkllm_calls = []
+    rkllm_calls, bind_errors = [], []
 
     class RecordingRKLLM:
         """Binds the call against the real RKLLM.__init__ signature, then fails
-        the load so run_rkllm_worker returns instead of waiting for tasks."""
+        the load so run_rkllm_worker returns instead of waiting for tasks. A bind
+        error is recorded too: run_rkllm_worker swallows it with the load error."""
         def __init__(self, *args, **kwargs):
-            rkllm_calls.append(rkllm_signature.bind(self, *args, **kwargs).arguments)
+            try:
+                rkllm_calls.append(rkllm_signature.bind(self, *args, **kwargs).arguments)
+            except TypeError as e:
+                bind_errors.append(str(e))
             raise RuntimeError("fake load stops the worker")
 
     monkeypatch.setattr(sys.modules["rkllama.api.rkllm"], "RKLLM", RecordingRKLLM)
 
     args = list(process.args)
-    result_queue = multiprocessing.Queue()
+    result_queue = queue.Queue()
     args[2] = result_queue
     process.target(*args, **process.kwargs)
 
-    assert result_queue.get(timeout=2) == worker_mod.WORKER_TASK_ERROR
+    # The fake load failed, so the worker reported the error and returned
+    assert result_queue.get_nowait() == worker_mod.WORKER_TASK_ERROR
+    assert not bind_errors, f"run_rkllm_worker calls RKLLM with arguments its signature rejects: {bind_errors}"
     assert len(rkllm_calls) == 1
     assert rkllm_calls[0].get("base_domain_id") == 3
