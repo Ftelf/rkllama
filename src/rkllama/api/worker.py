@@ -869,15 +869,16 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
     # Die with the parent to prevent NPU memory leaks on parent crash
     _set_parent_death_signal()
 
-    # Import the audio models (whisper, transformers, torch) before rknnlite: the RKNN runtime
-    # rewrites the logging level names, and torch's import-time setLevel('WARNING') then fails,
-    # so every speech/transcription task of this worker failed (issue #215)
-    from .models import audio  # noqa: F401
-    from rknnlite.api.rknn_lite import RKNNLite
-    import onnxruntime
-
     # Define the model used by the worker
     try:
+        # Import the audio models (whisper, transformers, torch) before rknnlite: once rknnlite is
+        # in use, the level name WARNING is missing in this process (seen on the board; which
+        # rknnlite step removes it is unverified), and torch's import-time setLevel('WARNING')
+        # then failed every speech/transcription task (issue #215). Inside the try, so a failed
+        # import reports WORKER_TASK_ERROR at once instead of leaving the load to time out.
+        from .models import audio  # noqa: F401
+        from rknnlite.api.rknn_lite import RKNNLite
+        import onnxruntime
 
         # Get all the RKNN models files from the the desired inference model
         rknn_onnx_models_path = get_rknn_onnx_files_from_model(model_dir)
