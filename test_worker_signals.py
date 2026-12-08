@@ -72,6 +72,9 @@ def _slow_rknn_child(env, monkeypatch, ctx, loading):
     rknn_lite = types.ModuleType("rknnlite.api.rknn_lite")
     rknn_lite.RKNNLite = SlowRKNNLite
     for name, module in {
+        # The worker imports the audio models first (issue #215); the real ones need torch
+        "rkllama.api.models": types.ModuleType("rkllama.api.models"),
+        "rkllama.api.models.audio": types.ModuleType("rkllama.api.models.audio"),
         "rknnlite": types.ModuleType("rknnlite"),
         "rknnlite.api": types.ModuleType("rknnlite.api"),
         "rknnlite.api.rknn_lite": rknn_lite,
