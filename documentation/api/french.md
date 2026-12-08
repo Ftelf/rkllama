@@ -91,7 +91,7 @@ Content-Type: application/json
   }
   ```
 
-- **Code 400** : `model_name` est absent.
+- **Code 400** : `model_name` est absent ou null.
   ```json
   {
     "error": "Please enter the name of the model to be loaded."
