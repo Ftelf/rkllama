@@ -91,7 +91,7 @@ Content-Type: application/json
   }
   ```
 
-- **400 Bad Request**: `model_name` is missing.
+- **400 Bad Request**: `model_name` is missing or null.
   ```json
   {
     "error": "Please enter the name of the model to be loaded."
