@@ -869,6 +869,10 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
     # Die with the parent to prevent NPU memory leaks on parent crash
     _set_parent_death_signal()
 
+    # Import the audio models (whisper, transformers, torch) before rknnlite: the RKNN runtime
+    # rewrites the logging level names, and torch's import-time setLevel('WARNING') then fails,
+    # so every speech/transcription task of this worker failed (issue #215)
+    from .models import audio  # noqa: F401
     from rknnlite.api.rknn_lite import RKNNLite
     import onnxruntime
 
