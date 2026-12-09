@@ -1001,10 +1001,12 @@ def show_model_info():
     
     return jsonify(response), 200
 
-# Fields of Ollama's CreateRequest that /api/create does not implement (docs/specs ollama
-# docs/api.md "Create a Model"), in the order the unsupported-field 400 checks them (issue #146)
+# Fields of Ollama's CreateRequest that /api/create does not implement: every property of
+# CreateRequest in docs/specs ollama docs/openapi.yaml except model and stream, in the order the
+# unsupported-field 400 checks them (issue #146)
 _UNSUPPORTED_CREATE_FIELDS = ("from", "files", "template", "system", "parameters", "messages",
-                              "license", "quantize")
+                              "license", "quantize", "renderer", "parser", "draft_files",
+                              "draft_quantize", "requires", "capabilities")
 
 
 @app.route('/api/create', methods=['POST'])
@@ -1024,17 +1026,17 @@ def create_model():
 
     model_dir = _model_dir(model_name)
 
-    # Check the modelfile before anything is written: a rejected create must not leave a
-    # directory behind or replace an existing model's Modelfile (issue #129)
     # Without a modelfile, a field of Ollama's CreateRequest that rkllama does not implement
-    # answers 400 instead of the invalid-Modelfile one; the first in this order is named. Ollama's
-    # `from` is an existing model to create from, not FROM= (issue #146). With a modelfile they
-    # are ignored.
+    # answers 400 instead of the invalid-Modelfile one; the first in this order is named. Any
+    # non-null value counts, also "" or []. Ollama's `from` is an existing model to create from,
+    # not FROM= (issue #146). With a modelfile they are ignored. Nothing is written yet.
     if not modelfile.strip():
         for field in _UNSUPPORTED_CREATE_FIELDS:
             if data.get(field) is not None:
                 return jsonify({"error": f"Unsupported field: {field}"}), 400
 
+    # Check the modelfile before anything is written: a rejected create must not leave a
+    # directory behind or replace an existing model's Modelfile (issue #129)
     modelfile_lines = modelfile.strip().split('\n')
     from_value = _modelfile_value(modelfile_lines, 'FROM')
     huggingface_path = _modelfile_value(modelfile_lines, 'HUGGINGFACE_PATH')

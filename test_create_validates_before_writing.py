@@ -84,9 +84,10 @@ def test_a_filled_last_line_wins_over_an_earlier_empty_one(server, monkeypatch, 
     assert (tree / "models" / "alpaca" / "Modelfile").read_text() == modelfile
 
 
-# Ollama CreateRequest fields rkllama does not implement (issue #146; docs/specs ollama
-# docs/api.md "Create a Model"), in the fixed order of the check. Ollama's `from` names an
-# existing model to create from, not rkllama's FROM= (a .rkllm file), so it is not mapped.
+# Ollama CreateRequest fields rkllama does not implement (issue #146): every property of
+# CreateRequest in docs/specs ollama docs/openapi.yaml except model and stream, in the fixed
+# order of the check. Ollama's `from` names an existing model to create from, not rkllama's
+# FROM= (a .rkllm file), so it is not mapped.
 UNSUPPORTED_FIELDS = {
     "from": "llama3.2",
     "files": {"test.gguf": "sha256:432f"},
@@ -96,9 +97,18 @@ UNSUPPORTED_FIELDS = {
     "messages": [{"role": "user", "content": "hi"}],
     "license": "MIT",
     "quantize": "int4",
+    "renderer": "qwen3",
+    "parser": "qwen3",
+    "draft_files": {"draft.gguf": "sha256:9a1b"},
+    "draft_quantize": "q8_0",
+    "requires": "0.12.0",
+    "capabilities": ["tools"],
 }
 
-# A modelfile that is absent, empty or not a string counts as no modelfile (issue #134)
+# A falsy but non-null value of each field (same JSON type as above): still a sent field
+FALSY_FIELDS = {name: type(value)() for name, value in UNSUPPORTED_FIELDS.items()}
+
+# No usable modelfile: absent or not a string (issue #134), or empty / only whitespace (issue #146)
 NO_MODELFILE = {"absent": {}, "empty": {"modelfile": ""}, "whitespace": {"modelfile": " \n"},
                 "null": {"modelfile": None}, "int": {"modelfile": 1}}
 
@@ -165,3 +175,27 @@ def test_a_modelfile_with_unsupported_fields_still_writes_it(server, monkeypatch
     assert status == 200
     assert json.loads(resp.response) == {"status": "success", "model": "alpaca"}
     assert (tree / "models" / "alpaca" / "Modelfile").read_text() == MODELFILE
+
+
+@pytest.mark.parametrize("name", UNSUPPORTED_FIELDS.keys())
+def test_a_falsy_unsupported_field_still_answers_400(server, monkeypatch, tmp_path, name):
+    # "" or [] is a sent field, unlike null: the check must not test truthiness
+    before = _snapshot(tmp_path)
+    _assert_unsupported_field(_create(server, monkeypatch, {"model": "alpaca", name: FALSY_FIELDS[name]}), name)
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("start", range(len(UNSUPPORTED_FIELDS)))
+def test_the_full_fixed_order_names_the_earliest_field_present(server, monkeypatch, start):
+    # Fields from position `start` on, sent in reverse order: the earliest in the fixed order wins
+    names = list(UNSUPPORTED_FIELDS)[start:]
+    body = {"model": "alpaca", **{name: UNSUPPORTED_FIELDS[name] for name in reversed(names)}}
+    _assert_unsupported_field(_create(server, monkeypatch, body), names[0])
+
+
+def test_an_invalid_model_name_comes_before_an_unsupported_field(server, monkeypatch, tmp_path):
+    before = _snapshot(tmp_path)
+    with pytest.raises(server.ApiError) as info:
+        _create(server, monkeypatch, {"model": "..", "from": "llama3.2"})
+    assert (info.value.status, info.value.message) == (400, "Invalid model name")
+    assert _snapshot(tmp_path) == before
