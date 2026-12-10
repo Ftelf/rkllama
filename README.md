@@ -69,7 +69,7 @@ A server to run and interact with LLM models optimized for Rockchip RK3588(S) an
     * Allow fast response in large context chat sessions when swiching between them for the same model. Usefull if you are using a model in Openclaw (large context chat sessions) and other agents or tools (like OpenWebui) with the same model without affecting performance in any chat session.
     * Allow to restore previous chat sessions for fast inference even if the model was unloaded previously from memory
     * Prompt cache files are saved for 7 days by default (configurable) and then deleted automatically if not used.
-    * A cache file name comes from the first two messages and the message count, so chats that start the same way share names. A chat can then load another chat's file. The runtime reuses only the part of a loaded cache that matches the start of the new prompt. On the board, this cost speed (TinyLlama). Whether it can change an answer was not measured.
+    * A cache file name comes from the system and user messages among the first two messages, plus the message count. So chats of one model that start the same way share names. A chat can then load another chat's file. The runtime reuses only the part of a loaded cache that matches the start of the new prompt. On the board, this cost speed (TinyLlama). Whether it can change an answer was not measured.
 - **Inference requests with streaming and non-streaming modes.**
 - **Message history.**
 - **Simplified custom model naming** - Use models with familiar names like "qwen2.5:3b".
