@@ -317,8 +317,9 @@ class RKLLM(object):
             new_prompt_cache_file_path =f"{self.prompt_cache_dir}/{new_prompt_cache_file}"
             logger.debug(f"New prompt cache file will be created after inference: {new_prompt_cache_file}")
             # A file at the successor path may already exist: another chat with the same first two
-            # messages and message count saved it (issue #214). Remember it, to see after the run
-            # whether this run wrote the file
+            # messages and message count saved it, or an earlier version of this chat whose later
+            # messages were edited (issue #214). Remember it, to see after the run whether this run
+            # wrote the file
             successor_before_run = self._file_stamp(new_prompt_cache_file_path)
 
             # Set the prompt cache setting for the new inference
@@ -338,10 +339,13 @@ class RKLLM(object):
         # Delete the previous prompt cache only once this run saved its successor: a run without a
         # cache file, a failed run and an aborted run keep it (issue #156), also when another chat
         # left a file at the successor path (issue #214)
-        if prompt_cache_file and self._file_stamp(new_prompt_cache_file_path) not in (None, successor_before_run) \
-                and os.path.exists(f"{self.prompt_cache_dir}/{prompt_cache_file}"):
-            logger.debug(f"Removing old prompt cache file: {prompt_cache_file}")
-            os.remove(f"{self.prompt_cache_dir}/{prompt_cache_file}")
+        if prompt_cache_file:
+            if self._file_stamp(new_prompt_cache_file_path) not in (None, successor_before_run):
+                if os.path.exists(f"{self.prompt_cache_dir}/{prompt_cache_file}"):
+                    logger.debug(f"Removing old prompt cache file: {prompt_cache_file}")
+                    os.remove(f"{self.prompt_cache_dir}/{prompt_cache_file}")
+            else:
+                logger.info(f"Prompt cache {new_prompt_cache_file} was not saved by this run (rkllm_run returned {ret}); keeping {prompt_cache_file}")
 
         # Reset sampling_params to NULL after run (avoid dangling pointer)
         if sampling_params is not None:
@@ -355,7 +359,8 @@ class RKLLM(object):
     @staticmethod
     def _file_stamp(path):
         """Inode, size and modification time of a file, or None when it does not exist: a
-        different stamp after a run means the run wrote the file."""
+        different stamp after a run means the run wrote the file. A write that leaves all three
+        unchanged is missed; then the old cache file is only kept, never removed wrongly."""
         try:
             st = os.stat(path)
         except FileNotFoundError:
