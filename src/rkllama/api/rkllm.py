@@ -316,6 +316,10 @@ class RKLLM(object):
             new_prompt_cache_file = self.increase_prompt_cache_num_messages(prompt_cache_file, 2) # Assistant Response + Future User Message
             new_prompt_cache_file_path =f"{self.prompt_cache_dir}/{new_prompt_cache_file}"
             logger.debug(f"New prompt cache file will be created after inference: {new_prompt_cache_file}")
+            # A file at the successor path may already exist: another chat with the same first two
+            # messages and message count saved it (issue #214). Remember it, to see after the run
+            # whether this run wrote the file
+            successor_before_run = self._file_stamp(new_prompt_cache_file_path)
 
             # Set the prompt cache setting for the new inference
             self.prompt_cache_params = RKLLMPromptCacheParam()
@@ -331,9 +335,11 @@ class RKLLM(object):
         if ret != 0:
             self.last_run_error = f"The RKLLM runtime failed to run the inference (rkllm_run returned {ret}). Check the 'E rkllm:' lines in the rkllama server log."
 
-        # Delete previous old prompt cache only once its successor was saved: a run without a
-        # cache file, a failed run and an aborted run keep it (issue #156)
-        if prompt_cache_file and os.path.exists(new_prompt_cache_file_path) and os.path.exists(f"{self.prompt_cache_dir}/{prompt_cache_file}"):
+        # Delete the previous prompt cache only once this run saved its successor: a run without a
+        # cache file, a failed run and an aborted run keep it (issue #156), also when another chat
+        # left a file at the successor path (issue #214)
+        if prompt_cache_file and self._file_stamp(new_prompt_cache_file_path) not in (None, successor_before_run) \
+                and os.path.exists(f"{self.prompt_cache_dir}/{prompt_cache_file}"):
             logger.debug(f"Removing old prompt cache file: {prompt_cache_file}")
             os.remove(f"{self.prompt_cache_dir}/{prompt_cache_file}")
 
@@ -345,6 +351,16 @@ class RKLLM(object):
             self.rkllm_infer_params.max_new_tokens = 0
  
         return
+
+    @staticmethod
+    def _file_stamp(path):
+        """Inode, size and modification time of a file, or None when it does not exist: a
+        different stamp after a run means the run wrote the file."""
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            return None
+        return (st.st_ino, st.st_size, st.st_mtime_ns)
 
     def abort(self):
         return self.rkllm_abort(self.handle)
