@@ -316,10 +316,10 @@ class RKLLM(object):
             new_prompt_cache_file = self.increase_prompt_cache_num_messages(prompt_cache_file, 2) # Assistant Response + Future User Message
             new_prompt_cache_file_path =f"{self.prompt_cache_dir}/{new_prompt_cache_file}"
             logger.debug(f"New prompt cache file will be created after inference: {new_prompt_cache_file}")
-            # A file at the successor path may already exist: another chat with the same first two
-            # messages and message count saved it, or an earlier version of this chat whose later
-            # messages were edited (issue #214). Remember it, to see after the run whether this run
-            # wrote the file
+            # A file at the successor path may already exist (issue #214): another chat of this model
+            # saved it (same system and user messages among the first two, same message count), or an
+            # earlier version of this chat whose later messages were edited. Remember it, to see after
+            # the run whether this run wrote the file
             successor_before_run = self._file_stamp(new_prompt_cache_file_path)
 
             # Set the prompt cache setting for the new inference
@@ -344,8 +344,10 @@ class RKLLM(object):
                 if os.path.exists(f"{self.prompt_cache_dir}/{prompt_cache_file}"):
                     logger.debug(f"Removing old prompt cache file: {prompt_cache_file}")
                     os.remove(f"{self.prompt_cache_dir}/{prompt_cache_file}")
-            else:
+            elif os.path.exists(f"{self.prompt_cache_dir}/{prompt_cache_file}"):
                 logger.info(f"Prompt cache {new_prompt_cache_file} was not saved by this run (rkllm_run returned {ret}); keeping {prompt_cache_file}")
+            else:
+                logger.info(f"Prompt cache {new_prompt_cache_file} was not saved by this run (rkllm_run returned {ret})")
 
         # Reset sampling_params to NULL after run (avoid dangling pointer)
         if sampling_params is not None:
