@@ -10,6 +10,7 @@ prompt cache over that chat's next cache file.
 The REAL rkllm.py runs with a fake runtime (test_prompt_context._real_rkllm): the fake
 rkllm_run records the prompt-cache parameters each run hands to the runtime.
 """
+import os
 import sys
 
 import pytest
@@ -110,3 +111,40 @@ def test_run_with_saved_successor_removes_old_cache_file(monkeypatch, tmp_path, 
 
     assert (tmp_path / "chatA_003").exists()
     assert not (tmp_path / "chatA_001").exists(), f"the old prompt cache file stayed although its successor exists (ret={ret})"
+
+
+# Issue #214: cache file names are a hash of the first two messages plus the message count, so
+# another chat that opens the same way can have left a file at the successor path. The old
+# file may go only when THIS run saved the successor, not merely because a file is there.
+
+def _foreign_successor(tmp_path):
+    """Another chat's file at the successor path, dated in the past so that a coarse file-system
+    clock cannot give this run's write the same modification time."""
+    foreign = tmp_path / "chatA_003"
+    foreign.write_text("saved by another chat")
+    os.utime(foreign, ns=(1_000_000_000, 1_000_000_000))
+    return foreign
+
+
+@pytest.mark.parametrize("ret", [0, -1])
+def test_run_that_saves_nothing_keeps_old_cache_beside_a_foreign_successor(monkeypatch, tmp_path, ret):
+    run = _cache_run(monkeypatch, tmp_path, ret=ret, save_successor=False)
+    (tmp_path / "chatA_001").write_text("old")
+    foreign = _foreign_successor(tmp_path)
+
+    run("chatA_001")
+
+    assert foreign.read_text() == "saved by another chat"
+    assert (tmp_path / "chatA_001").exists(), \
+        f"the chat's prompt cache file was removed because another chat's file sits at the successor path (ret={ret})"
+
+
+def test_run_that_overwrites_a_foreign_successor_removes_old_cache(monkeypatch, tmp_path):
+    run = _cache_run(monkeypatch, tmp_path, ret=0, save_successor=True)
+    (tmp_path / "chatA_001").write_text("old")
+    foreign = _foreign_successor(tmp_path)
+
+    run("chatA_001")
+
+    assert foreign.read_text() == "successor"
+    assert not (tmp_path / "chatA_001").exists(), "the old prompt cache file stayed although this run saved its successor"
