@@ -240,7 +240,7 @@ RKLLama uses a multi-stage detection system:
 
 ### Tool Calls with Thinking
 
-With thinking on (`think` / `enable_thinking` in the request, `true` or a level such as `"high"`, or `ENABLE_THINKING` in the Modelfile; see `ollama-compatibility.md`, "Thinking"), calls are searched only in the text after the first `</think>`, streamed or not:
+With thinking on (`think` / `enable_thinking` in the request, `true` or a level such as `"high"`, a `/v1` reasoning effort that turns thinking on, or `ENABLE_THINKING` in the Modelfile; see `ollama-compatibility.md`, "Thinking"), calls are searched only in the text after the first `</think>`, streamed or not:
 
 - A call the model only drafts inside `<think>` is not a call: no `tool_calls`, `done_reason: "stop"`.
 - An answer that ends without `</think>` (e.g. cut by the token limit while thinking) has no calls.

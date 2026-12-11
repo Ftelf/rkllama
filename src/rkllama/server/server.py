@@ -1143,6 +1143,41 @@ def _request_think(data):
                    type="invalid_request_error")
 
 
+def _think_from_reasoning(data):
+    """The think value of a /v1/chat/completions request, as Ollama maps it (issue #233;
+    openai/openai.go ThinkingFromReasoningEffort and its caller): a reasoning object wins,
+    even with an empty effort, over reasoning_effort. "" or absent keeps the model default,
+    "none" is false, "minimal" is low, "xhigh" and "ultra" are max; any other value
+    answers 400. think and enable_thinking stay ignored on /v1, as in Ollama. A reasoning
+    that is not an object, or an effort that is not a string, is invalid too: Ollama's JSON
+    decoding rejects them (openai/openai.go: Reasoning.Effort and ReasoningEffort are strings)."""
+    reasoning = data.get('reasoning')
+    reasoning_effort = data.get('reasoning_effort')
+    if reasoning_effort is not None and not isinstance(reasoning_effort, str):
+        raise _invalid_reasoning(reasoning_effort)        # rejected even when a reasoning object wins
+    if reasoning is not None:
+        if not isinstance(reasoning, dict):
+            raise _invalid_reasoning(reasoning)
+        effort = reasoning.get('effort')
+    else:
+        effort = reasoning_effort
+    if effort is None or effort == "":
+        return None
+    if not isinstance(effort, str):
+        raise _invalid_reasoning(effort)
+    if effort == "none":
+        return False
+    level = {"minimal": "low", "xhigh": "max", "ultra": "max"}.get(effort, effort)
+    if level in THINK_LEVELS:
+        return level
+    raise _invalid_reasoning(effort)
+
+
+def _invalid_reasoning(value):
+    return ApiError(400, f'invalid reasoning value: {_quote(value)} (must be "minimal", "low", "medium", '
+                         f'"high", "xhigh", "ultra", "max", or "none")', type="invalid_request_error")
+
+
 def _json_object_body():
     """The request body as a dict; invalid JSON, an empty body or JSON that is not an object
     answers 400 before any model lookup (issue #118). Ollama docs/api/errors.mdx: 400 for
@@ -1265,7 +1300,10 @@ def chat_ollama():
            messages = data.get('messages')
            if not isinstance(messages, list) or not messages:
               raise ApiError(400, "Missing messages", type="invalid_request_error", param="messages")
+           think = _think_from_reasoning(data)
            data = openai_to_ollama_chat_request(data)
+           if think is not None:
+              data['think'] = think
         
         model_name = data.get('model')
         messages = data.get('messages', [])
