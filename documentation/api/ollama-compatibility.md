@@ -199,7 +199,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 
 The body check runs first, then the `model` checks, all before any model lookup or filesystem access: such a request never reaches a `.gguf` model's llama-server and never loads a model. When both `model` and `messages` are missing, the error names `model`.
 
-An error after a stream has started stays an error line of the stream (see "Worker timeouts").
+An error after a stream has started stays an error line of the stream (see "Worker timeouts"). An unexpected error in rkllama itself while a chat or generate stream runs also ends the stream with one error line, `{"error": "Internal server error; details are in the rkllama server log"}` (on `/v1` the error frame of a `server_error`). The details are in the server log, not in the answer. Unlike Ollama, this also happens when the error comes after the worker's first message but before the first chunk: the status stays 200. An error before the worker's first message still answers HTTP 500.
 
 ## Worker timeouts
 

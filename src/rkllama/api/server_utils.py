@@ -60,6 +60,29 @@ def worker_timeout_error(model_name, timeout):
                     code="timeout", headers={"x-should-retry": "false"})
 
 
+# The error line of a stream that failed in rkllama's own code. Fixed text: the exception
+# text can hold server paths (issue #160); the traceback goes to the server log.
+UNEXPECTED_STREAM_ERROR_MESSAGE = "Internal server error; details are in the rkllama server log"
+
+
+def guarded_stream(stream, model_name, trace):
+    """Yield the chunks of ``stream``. An unexpected exception ends the stream with one
+    ``{"error": ...}`` line instead of a cut connection (issue #232; Ollama v0.40.21
+    docs/api/errors.mdx, "Errors that occur while streaming"). On /v1 the converter turns
+    that line into an error frame, as for a worker error.
+
+    A client that leaves closes the stream with GeneratorExit, which is no Exception:
+    it passes through, and traced_stream logs it as client gone."""
+    try:
+        yield from stream
+    except Exception:
+        logger.exception(f"request {trace.id} streamed answer of model {model_name} failed")
+        # Replaces an outcome set before the failure (e.g. finished, set before the final chunk):
+        # the client got an error line, so the request failed
+        trace.outcome = ERROR
+        yield f"{json.dumps({'error': UNEXPECTED_STREAM_ERROR_MESSAGE})}\n"
+
+
 # Tokens of an embedding's input that are kept free for the prompt template the RKLLM runtime adds
 # around text input (RKLLM_INPUT_PROMPT, rkllm_set_chat_template): the input is counted with the
 # HF tokenizer, the runtime counts the input with its template (issue #48). Not measured yet on the
@@ -741,7 +764,7 @@ class ChatEndpointHandler(EndpointHandler):
                     
         # The generator ends the trace: when the answer is over, or when the server closes it because the client left
         trace.owned_by_stream = True
-        return Response(traced_stream(trace, generate()), content_type='application/x-ndjson')
+        return Response(traced_stream(trace, guarded_stream(generate(), model_name, trace)), content_type='application/x-ndjson')
     
 
     @staticmethod
@@ -1105,7 +1128,7 @@ class GenerateEndpointHandler(EndpointHandler):
                     
         # The generator ends the trace: when the answer is over, or when the server closes it because the client left
         trace.owned_by_stream = True
-        return Response(traced_stream(trace, generate()), content_type='application/x-ndjson')
+        return Response(traced_stream(trace, guarded_stream(generate(), model_name, trace)), content_type='application/x-ndjson')
     
     @classmethod
     def handle_complete(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None):
