@@ -1110,6 +1110,39 @@ def _require_model_name(data):
         raise ApiError(400, "Missing model name", type="invalid_request_error", param="model")
 
 
+# Ollama v0.40.21 for a model without thinking metadata: true/false, or one of these levels
+# (api/types.go ValidateLegacyThinking; "no metadata": docs/capabilities/thinking.mdx,
+# "Discover a model's thinking controls")
+THINK_LEVELS = ("low", "medium", "high", "max")
+
+
+def _quote(value):
+    """A value as JSON, for an error message. For a printable string this is what Go's %q
+    prints (double quotes, unicode kept); non-printable characters and non-strings differ."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _request_think(data):
+    """The think value of an Ollama request, for the chat template (issue #233).
+
+    None (absent or null) keeps the Modelfile default; true/false pass. A level means
+    thinking on: the template gets Think as a boolean, as Ollama's does (server/prompt.go,
+    Think: think.Bool()), because a Jinja template such as Qwen3.5's tests
+    `enable_thinking is true` and renders a closed think block for a string. Ollama also
+    passes ThinkLevel, which rkllama does not. Another string answers 400 with Ollama's
+    message (api/types.go ValidateLegacyThinking). Ollama rejects a number, object or array
+    earlier, at JSON decoding (server/routes.go, thinkingInputError, whose text is not
+    pinned): rkllama answers its invalid think value message for them too.
+    rkllama's own enable_thinking key wins when it is present, as before."""
+    value = data.get('enable_thinking', data.get('think'))
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value in THINK_LEVELS:
+        return True
+    raise ApiError(400, f'invalid think value: {_quote(value)} (must be "high", "medium", "low", "max", true, or false)',
+                   type="invalid_request_error")
+
+
 def _json_object_body():
     """The request body as a dict; invalid JSON, an empty body or JSON that is not an object
     answers 400 before any model lookup (issue #118). Ollama docs/api/errors.mdx: 400 for
@@ -1150,7 +1183,6 @@ def generate_ollama():
         prompt = data.get('prompt')
         system = data.get('system', '')
         stream = data.get('stream', True)
-        enable_thinking = data.get('enable_thinking', (data.get('think', None))) # Ollama now uses 'think' in some versions
         images = data.get('images', None)  # For multimodal inputs
         
         # Support format options for structured JSON output
@@ -1167,6 +1199,11 @@ def generate_ollama():
             # Ollama Unload model Standard when no prompt in generate (only /api: issue #75)
             variables.worker_manager_rkllm.stop_worker(model_name, reason="api")
             return jsonify({"unload": True, "model" : model_name}), 200
+
+        # After the unload. Ollama also unloads before ValidateLegacyThinking (server/routes.go), but only for
+        # an empty prompt with keep_alive 0; until issue #84 is fixed rkllama unloads on any empty prompt,
+        # so an empty prompt with an invalid think unloads here where Ollama answers 400
+        enable_thinking = _request_think(data)
 
         # Get Thinking setting from modelfile if not provided
         if enable_thinking is None:
@@ -1235,7 +1272,7 @@ def chat_ollama():
         system = data.get('system', '')
         stream = data.get('stream', True)
         tools = data.get('tools', None)
-        enable_thinking = data.get('enable_thinking', (data.get('think', None))) # Ollama now uses 'think' in some versions
+        enable_thinking = _request_think(data)
         
         # Remove possible namespace in model name. Ollama API allows namespace/model
         model_name = _request_model_name(model_name)
