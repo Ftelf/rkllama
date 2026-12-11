@@ -191,6 +191,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | No or empty `input` (`/v1/embeddings`) | 400 | `invalid_request_error` | `"input"` | `null` |
 | No `prompt` field (`/v1/completions`, rkllm models; `""`, `null` and `[]` generate from an empty prompt and keep the model loaded) | 400 | `invalid_request_error` | `"prompt"` | `null` |
 | No, `null`, non-list or empty `messages` (`/v1/chat/completions`, rkllm models; the model is not loaded. `/api/chat` with no or empty `messages` still loads the model, as in Ollama) | 400 | `invalid_request_error` | `"messages"` | `null` |
+| A `reasoning_effort` or `reasoning.effort` that Ollama does not map (`/v1/chat/completions`, rkllm models; also a `reasoning` that is not an object or an effort that is not a string, where Ollama's message is Go's decoder text; message `invalid reasoning value: <v> (must be "minimal", "low", "medium", "high", "xhigh", "ultra", "max", or "none")`, where `<v>` is the value as JSON, so a string is in double quotes; see "Thinking") | 400 | `invalid_request_error` | `null` | `null` |
 | Any other error before the answer starts (message: the error's text) | 500 | `server_error` | `null` | `null` |
 | `.gguf` model, but the server was started without `--llamacpp` | 404 | `server_error` | `null` | `null` |
 | `.gguf` model unloaded right after it was loaded for this request | 500 | `server_error` | `null` | `null` |
@@ -203,10 +204,11 @@ An error after a stream has started stays an error line of the stream (see "Work
 
 ## Thinking
 
-As Ollama v0.40.21 for a model without thinking metadata (`docs/capabilities/thinking.mdx`, "Enable thinking in API calls"). This applies to rkllm models: a `.gguf` request goes to its llama-server unchanged, before these checks.
+As Ollama v0.40.21 for a model without thinking metadata (`api/types.go`, `ValidateLegacyThinking`; `openai/openai.go`, `ThinkingFromReasoningEffort`; "no metadata": `docs/capabilities/thinking.mdx`, "Discover a model's thinking controls"). This applies to rkllm models: a `.gguf` request goes to its llama-server unchanged, before these checks.
 
-- `/api/chat` and `/api/generate`: `think` is `true`, `false` or a level, `"low"`, `"medium"`, `"high"` or `"max"`. A level turns thinking on: the chat template gets `true`, as Ollama's template does. rkllama's chat templates have no level, so all four levels think the same way. No `think` (or `null`) uses `ENABLE_THINKING` from the Modelfile. Any other value answers 400 before the model loads. rkllama's own `enable_thinking` key follows the same rules and wins over `think` when both are sent.
-- Unlike Ollama, a request with both an invalid `think` and a missing model answers 400, not 404: the `think` check runs before the model lookup.
+- `/api/chat` and `/api/generate`: `think` is `true`, `false` or a level, `"low"`, `"medium"`, `"high"` or `"max"`. A level turns thinking on: the chat template gets `true`, as Ollama's template gets its `Think` value. Ollama also passes the level (`ThinkLevel`); rkllama passes the chat template only `enable_thinking` (true or false), not the level, so all four levels think the same way. No `think` (or `null`) uses `ENABLE_THINKING` from the Modelfile. Any other value answers 400 before the model loads. rkllama's own `enable_thinking` key follows the same rules and wins over `think` when both are sent, even when it is `null`.
+- `/v1/chat/completions`: `reasoning.effort` or, without a `reasoning` object, `reasoning_effort` sets the thinking. `"none"` turns it off. `"minimal"`, `"low"`, `"medium"`, `"high"`, `"max"`, `"xhigh"` and `"ultra"` turn it on. An empty or missing value uses the Modelfile. A `reasoning` object wins over `reasoning_effort`, even with an empty `effort`. Any other value answers 400, and so does a `reasoning` that is not an object or an effort that is not a string (also a `reasoning_effort` next to a `reasoning` object). Ollama rejects those last two at JSON decoding with a different message (Go's decoder text); rkllama answers its invalid reasoning value message. `think` and `enable_thinking` are ignored on `/v1`, as in Ollama.
+- Unlike Ollama, a request with both an invalid `think` string and a missing model answers 400, not 404: the `think` check runs before the model lookup. A `think` that is a number, object or array answers 400 in both, but Ollama's message for it is not in the pinned spec.
 
 ## Worker timeouts
 

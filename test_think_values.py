@@ -10,6 +10,11 @@ template gets Think as a boolean (server/prompt.go, Think: think.Bool()): Qwen3.
 `enable_thinking is true`, so a level string passed as it is rendered a closed think block
 while rkllama's stream counted the whole answer as thinking.
 
+/v1/chat/completions: Ollama maps `reasoning.effort` (a reasoning object wins, even with an
+empty effort) or else `reasoning_effort` (openai/openai.go ThinkingFromReasoningEffort and its
+caller): "" keeps the default, "none" is false, "minimal" is low, "xhigh" and "ultra" are max;
+any other value answers 400 `invalid reasoning value: ...`. `think` stays ignored on /v1.
+
 server.py runs on the stubbed-import harness of test_api_errors.py, with the REAL /v1
 converters; the handler is a spy that records its keyword arguments.
 """
@@ -18,6 +23,8 @@ import pytest
 from test_api_errors import _model_route_spied, assert_api_error, manager, server  # noqa: F401
 
 THINK_ERROR = 'invalid think value: {} (must be "high", "medium", "low", "max", true, or false)'
+REASONING_ERROR = ('invalid reasoning value: {} (must be "minimal", "low", "medium", "high", "xhigh", '
+                   '"ultra", "max", or "none")')
 
 ROUTES = [("chat_ollama", "ChatEndpointHandler", "/api/chat", {"messages": [{"role": "user", "content": "q"}]}),
           ("generate_ollama", "GenerateEndpointHandler", "/api/generate", {"prompt": "q"})]
@@ -97,6 +104,58 @@ def test_an_empty_generate_prompt_still_unloads_before_the_think_check(server, m
     assert status == 200 and stops and calls["handler"] == []
 
 
+# --- /v1/chat/completions ---------------------------------------------------------------
+
+V1 = ("chat_ollama", "ChatEndpointHandler", "/v1/chat/completions", {"messages": [{"role": "user", "content": "q"}]})
+
+
+@pytest.mark.parametrize("extra, expected", [
+    ({"reasoning_effort": "none"}, False),
+    ({"reasoning_effort": "minimal"}, True),
+    ({"reasoning_effort": "low"}, True),
+    ({"reasoning_effort": "medium"}, True),
+    ({"reasoning_effort": "high"}, True),
+    ({"reasoning_effort": "max"}, True),
+    ({"reasoning_effort": "xhigh"}, True),
+    ({"reasoning_effort": "ultra"}, True),
+    ({"reasoning": {"effort": "none"}}, False),
+    ({"reasoning": {"effort": "high"}}, True),
+    ({"reasoning": {"effort": "none"}, "reasoning_effort": "high"}, False),
+    ({"reasoning": {}, "reasoning_effort": "high"}, False),        # the object wins even empty: default
+    ({"reasoning_effort": ""}, False),                              # "" is the default
+    ({"reasoning": None, "reasoning_effort": "high"}, True),        # a null object is no object
+    ({"reasoning": None}, False),
+    ({"reasoning": {"effort": None}}, False),
+    ({}, False),
+    ({"think": True}, False),                                       # think is ignored on /v1
+    ({"enable_thinking": True}, False),
+], ids=["none", "minimal", "low", "medium", "high", "max", "xhigh", "ultra", "object-none", "object-high",
+        "object-wins", "empty-object-wins", "empty-effort", "null-reasoning-falls-back", "null-reasoning",
+        "null-effort", "absent", "think-ignored", "enable-thinking-ignored"])
+def test_v1_reasoning_effort_maps_to_think_as_ollama_does(server, monkeypatch, extra, expected):
+    route, handler_name, path, body = V1
+    assert _run(server, monkeypatch, route, handler_name, path, {**body, **extra}) is expected
+
+
+@pytest.mark.parametrize("extra, shown", [({"reasoning_effort": "turbo"}, '"turbo"'),
+                                          ({"reasoning": {"effort": "HIGH"}}, '"HIGH"'),
+                                          ({"reasoning_effort": 3}, "3"),
+                                          ({"reasoning_effort": ["high"]}, '["high"]'),
+                                          ({"reasoning": {"effort": {}}}, "{}"),
+                                          ({"reasoning": "none"}, '"none"'),
+                                          ({"reasoning": ["high"], "reasoning_effort": "high"}, '["high"]'),
+                                          ({"reasoning": {}, "reasoning_effort": 5}, "5"),
+                                          ({"reasoning": {}, "reasoning_effort": 0}, "0"),
+                                          ({"reasoning": {"effort": False}}, "false")],
+                         ids=["unknown", "upper-in-object", "number", "list", "object-effort", "string-reasoning",
+                              "list-reasoning-wins", "number-effort-next-to-object", "zero-effort-next-to-object",
+                              "false-effort"])
+def test_v1_any_other_reasoning_value_is_400_before_the_handler(server, monkeypatch, extra, shown):
+    route, handler_name, path, body = V1
+    err = _rejected(server, monkeypatch, route, handler_name, path, {**body, **extra})
+    assert_api_error(err, 400, REASONING_ERROR.format(shown), "invalid_request_error")
+
+
 # --- an explicit off must beat a Modelfile that turns thinking on ------------------------
 
 def _run_with_modelfile_on(server, monkeypatch, route, handler_name, path, body):
@@ -108,13 +167,14 @@ def _run_with_modelfile_on(server, monkeypatch, route, handler_name, path, body)
     return calls["handler"][0]["enable_thinking"]
 
 
-@pytest.mark.parametrize("route, handler_name, path, body", ROUTES, ids=ROUTE_IDS)
+@pytest.mark.parametrize("route, handler_name, path, body", ROUTES + [V1], ids=ROUTE_IDS + ["v1-chat"])
 def test_no_value_uses_a_modelfile_that_turns_thinking_on(server, monkeypatch, route, handler_name, path, body):
     assert _run_with_modelfile_on(server, monkeypatch, route, handler_name, path, body) is True
 
 
 @pytest.mark.parametrize("route, handler_name, path, body, extra", [
-    (*ROUTES[0], {"think": False}), (*ROUTES[1], {"think": False})],
-    ids=["api-chat-false", "api-generate-false"])
+    (*ROUTES[0], {"think": False}), (*ROUTES[1], {"think": False}),
+    (*V1, {"reasoning_effort": "none"}), (*V1, {"reasoning": {"effort": "none"}})],
+    ids=["api-chat-false", "api-generate-false", "v1-none", "v1-object-none"])
 def test_an_explicit_off_beats_the_modelfile(server, monkeypatch, route, handler_name, path, body, extra):
     assert _run_with_modelfile_on(server, monkeypatch, route, handler_name, path, {**body, **extra}) is False
