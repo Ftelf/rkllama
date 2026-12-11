@@ -948,6 +948,17 @@ def openai_to_ollama_response(
         "content": content
     }
 
+    # Same key precedence as the stream converter (issue #231).
+    # Ollama omits an empty thinking (api/types.go, omitempty).
+    reasoning = (
+        message.get("reasoning_content")
+        or message.get("reasoning")
+        or message.get("thinking")
+    )
+
+    if reasoning not in (None, ""):
+        ollama_message["thinking"] = reasoning
+
     # ============================================================
     # TOOL CALLS
     # ============================================================
