@@ -201,6 +201,13 @@ The body check runs first, then the `model` checks, all before any model lookup 
 
 An error after a stream has started stays an error line of the stream (see "Worker timeouts"). An unexpected error in rkllama itself while a chat or generate stream runs also ends the stream with one error line, `{"error": "Internal server error; details are in the rkllama server log"}` (on `/v1` the error frame of a `server_error`). The details are in the server log, not in the answer. Unlike Ollama, this also happens when the error comes after the worker's first message but before the first chunk: the status stays 200. An error before the worker's first message still answers HTTP 500.
 
+## Thinking
+
+As Ollama v0.40.21 for a model without thinking metadata (`docs/capabilities/thinking.mdx`, "Enable thinking in API calls"). This applies to rkllm models: a `.gguf` request goes to its llama-server unchanged, before these checks.
+
+- `/api/chat` and `/api/generate`: `think` is `true`, `false` or a level, `"low"`, `"medium"`, `"high"` or `"max"`. A level turns thinking on: the chat template gets `true`, as Ollama's template does. rkllama's chat templates have no level, so all four levels think the same way. No `think` (or `null`) uses `ENABLE_THINKING` from the Modelfile. Any other value answers 400 before the model loads. rkllama's own `enable_thinking` key follows the same rules and wins over `think` when both are sent.
+- Unlike Ollama, a request with both an invalid `think` and a missing model answers 400, not 404: the `think` check runs before the model lookup.
+
 ## Worker timeouts
 
 Each loaded model answers through its own worker process. When the worker sends nothing within `max_seconds_waiting_worker_response` (config section `[model]`), the request fails with **HTTP 504** and the header `x-should-retry: false`:
