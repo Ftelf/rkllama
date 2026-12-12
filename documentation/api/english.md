@@ -132,7 +132,7 @@ curl -X POST http://localhost:8080/load_model \
 
 ### **3. POST /unload_model**
 #### **Description**
-Unloads the currently loaded model.
+Unloads the currently loaded model. If the model has running requests, the call waits for them to finish, for at most `max_seconds_waiting_worker_response` seconds (config section `[model]`), then stops the model. A request still running at that point is aborted. `POST /unload_models` (all models), `DELETE /rm` and `DELETE /api/delete` (before the files are deleted) and an `/api/generate` request without a prompt (Ollama's unload) behave the same way.
 
 #### **Request**
 ```http
@@ -253,7 +253,7 @@ curl -X POST http://localhost:8080/pull \
 
 ### **6. DELETE /rm**
 #### **Description**
-Deletes a specific model.
+Deletes a specific model. A loaded model is unloaded first, as by `POST /unload_model`: the call waits for its running requests.
 
 #### **Request**
 ```http

@@ -97,7 +97,7 @@ def test_an_empty_generate_prompt_still_unloads_before_the_think_check(server, m
     for an empty prompt with keep_alive 0 (server/routes.go); until issue #84 is fixed rkllama unloads
     on any empty prompt, so here it unloads where Ollama answers 400."""
     stops = []
-    manager.stop_worker = lambda *args, **kwargs: stops.append(args)
+    manager.unload_when_idle = lambda *args, **kwargs: stops.append(args)
     calls = _model_route_spied(server, monkeypatch, "generate_ollama", "GenerateEndpointHandler", "/api/generate",
                                {"model": "m", "think": "bogus"})
     result, status = server.generate_ollama()

@@ -233,8 +233,10 @@ def load_model(model_name, huggingface_path=None, system="", From=None, request_
 variables.worker_manager_rkllm.set_model_loader(lambda model_name, options: load_model(model_name, request_options=options)[1])
 
 def unload_model(model_name):
-    # Relese the model from memory
-    variables.worker_manager_rkllm.stop_worker(model_name, reason="api")
+    # Relese the model from memory, after its running requests finish (or when they exceed
+    # max_seconds_waiting_worker_response: then they are aborted). Callers must not hold a
+    # busy mark of their own on this model.
+    variables.worker_manager_rkllm.unload_when_idle(model_name, reason="api")
 
 
 app = Flask(__name__)
@@ -1290,8 +1292,9 @@ def generate_ollama():
             logger.debug(f"API generate request data: {data}")
 
         if not prompt and not is_openai_request:
-            # Ollama Unload model Standard when no prompt in generate (only /api: issue #75)
-            variables.worker_manager_rkllm.stop_worker(model_name, reason="api")
+            # Ollama Unload model Standard when no prompt in generate (only /api: issue #75).
+            # Waits for the running requests of the model; this request is not marked busy yet
+            variables.worker_manager_rkllm.unload_when_idle(model_name, reason="api")
             return jsonify({"unload": True, "model" : model_name}), 200
 
         # After the unload. Ollama also unloads before ValidateLegacyThinking (server/routes.go), but only for
@@ -1799,8 +1802,9 @@ def forward_request_to_llama_cpp_worker(is_openai_request,request):
     if final_request_path == "/api/generate":
         prompt = data.get("prompt", None)
         if model_name and not prompt:
-            # Ollama Unload model Standard when no prompt in generate
-            variables.worker_manager_rkllm.stop_worker(model_name, reason="api")
+            # Ollama Unload model Standard when no prompt in generate. Waits for the running
+            # requests of the model; this request is not marked busy yet (see below)
+            variables.worker_manager_rkllm.unload_when_idle(model_name, reason="api")
             return jsonify({"unload": True, "model" : model_name}), 200
  
     # Llama.cpp require OpenAI format. CHeck if original request came from Ollama format to transformt it
@@ -1832,8 +1836,8 @@ def forward_request_to_llama_cpp_worker(is_openai_request,request):
     # Everything after the busy mark sits inside the try, so the finally releases it
     # on every path (issue #57)
     try:
-        # The model can be unloaded right after the busy mark (idle expiry, API
-        # unload, memory eviction, dead-worker reap do not check the busy count)
+        # The model can be unloaded right after the busy mark (shutdown, the dead-worker reap and
+        # an API unload that waited max_seconds_waiting_worker_response ignore the busy count)
         worker = variables.worker_manager_rkllm.workers.get(model_name)
         if worker is None:
             raise ApiError(500, f"Model '{model_name}' is not loaded (it may have been unloaded meanwhile). Try again.")

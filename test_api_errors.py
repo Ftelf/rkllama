@@ -517,7 +517,7 @@ def _chat_spied(server, manager, monkeypatch, path, data):
         return converter(payload)
 
     monkeypatch.setattr(server, "openai_to_ollama_chat_request", spy)
-    manager.stop_worker = lambda *args, **kwargs: calls["stop_worker"].append(args)
+    manager.unload_when_idle = lambda *args, **kwargs: calls["stop_worker"].append(args)
     return calls
 
 
@@ -557,7 +557,7 @@ def _generate(server, manager, monkeypatch, path, data, stops):
     from test_tool_calls import _load_format_utils
     converter = _load_format_utils(monkeypatch).openai_to_ollama_generate_request
     handled = []
-    manager.stop_worker = lambda *args, **kwargs: stops.append((args, kwargs))
+    manager.unload_when_idle = lambda *args, **kwargs: stops.append((args, kwargs))
 
     def handle_request(**kwargs):
         handled.append(kwargs)

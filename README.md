@@ -62,7 +62,8 @@ A server to run and interact with LLM models optimized for Rockchip RK3588(S) an
 - **Multiples RKLLM and RKNN models running in memory simultaniusly (parallels executions between distintct models in stream mode, FIFO if non stream)**
 - **Dynamic loading and unloading of models:**
     * Load the model after new request (if not in memory already)
-    * Unload when model expires after inactivity (default 30 min)
+    * Unload when model expires after inactivity (default 30 min, counted from the end of its last request; a model with a running request is never unloaded for being idle or for memory)
+    * An unload through the API (`/unload_model`, `/unload_models`, `/rm`, `/api/delete`, an empty `/api/generate` prompt) waits for the running requests of the model, up to `max_seconds_waiting_worker_response`, then stops it
     * Unload the oldest model in memory if new model is required to be loaded and there is not memory available in the server
     * At most `max_number_models_loaded_in_memory` RKLLM/GGUF models (default 9) are loaded at once. Requesting another one unloads the least recently used model that is not answering a request; if all are busy, the load waits for one to finish (up to `max_seconds_waiting_worker_response`). Set it to 1 to run one model at a time
 - **Automatically Prompt Cache file saving for each chat sessions of the same llm model:**
