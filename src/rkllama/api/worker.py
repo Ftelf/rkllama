@@ -1168,7 +1168,9 @@ class WorkerManager:
         self._state_generation = 0
 
         # Running requests per model (model name -> count). A model with a running
-        # request is never unloaded to free an NPU domain for another model.
+        # request is not unloaded by the idle expiry or a memory eviction (_stop_if_idle)
+        # or a slot swap (_make_room_for); an API unload waits for it (unload_when_idle).
+        # Shutdown and the dead-worker reap do not check it.
         self._busy = {}
 
         # How load_and_begin_request() loads a model that is not loaded: loader(model_name, options)
@@ -1376,32 +1378,50 @@ class WorkerManager:
 
     def unload_expired_models(self) -> int | None:
         """
-        Unload/stop workers for expired models
+        Unload/stop workers for expired models. A model with a running request is
+        never expired: its idle time counts from the end of its last request
+        (end_request refreshes expires_at).
         """
-        # Get all expired models
-        expired_models = [ model for model in self.workers.keys() if datetime.now() > self.workers[model].worker_model_info.expires_at ]
+        # Snapshot the expired idle models (worker objects, so a replaced entry is told apart)
+        # under the same lock that guards the entries and the busy counts
+        with self._workers_cond:
+            now = datetime.now()
+            expired_models = [
+                (model, worker) for model, worker in self.workers.items()
+                if now > worker.worker_model_info.expires_at and not self.is_busy(model)
+            ]
 
         # Unload/stop the expired model
-        for model_name in expired_models:
+        for model_name, worker in expired_models:
             logger.info(f"Detected expired model: {model_name}")
             try:
-                self.stop_worker(model_name, reason="idle")
+                # Skipped if it became busy, was refreshed or was replaced since the snapshot
+                self._stop_if_idle(model_name, reason="idle", expected=worker, only_if=self._is_expired)
             except Exception as e:
                 logger.error(f"Failed to stop expired worker {model_name}: {e}")
-                # Ensure the worker entry is cleaned up even if stop_worker
-                # raised, so we don't leak dictionary entries for dead processes.
-                if model_name in self.workers:
-                    process = self.workers[model_name].process
+                # Ensure the worker entry is cleaned up even if the stop raised, so we don't
+                # leak dictionary entries for dead processes. Only the entry that was
+                # snapshotted: a new worker loaded under the same name meanwhile stays (issue #85).
+                with self._workers_cond:
+                    removed = self.workers.get(model_name) is worker
+                    if removed:
+                        del self.workers[model_name]
+                        self._state_changed_locked()
+                if removed:
+                    process = worker.process
                     if process is not None and self.is_process_alive(process):
                         try:
                             self.kill_process(process)
-                        except Exception:
-                            pass
-                        try:
-                            self.workers[model_name].task_queue.close()
-                        except Exception:
-                            pass
-                    del self.workers[model_name]
+                        except Exception as kill_error:
+                            logger.warning(f"Could not kill the expired worker {model_name}: {kill_error}")
+                    try:
+                        worker.task_queue.close()
+                    except Exception as close_error:
+                        logger.warning(f"Could not close the task queue of the expired worker {model_name}: {close_error}")
+
+    @staticmethod
+    def _is_expired(worker) -> bool:
+        return datetime.now() > worker.worker_model_info.expires_at
 
 
     def clear_old_cache_prompts(self) -> int | None:
@@ -1480,8 +1500,8 @@ class WorkerManager:
         model load it once (the worker's tokenizer_lock); no manager lock is held
         during the load, so it never blocks loads, unloads or other models. A load that
         raises is not cached. If no worker is registered (the model was unloaded after
-        the request's busy mark: idle expiry, API unload, memory eviction and the
-        dead-worker reap do not check the busy count), `load()` runs uncached."""
+        the request's busy mark: only shutdown, the dead-worker reap and an API unload that hit
+        its max_seconds_waiting_worker_response deadline ignore the busy count), `load()` runs uncached."""
         with self._workers_cond:
             worker = self.workers.get(model_name)
         if worker is None:
@@ -1608,13 +1628,17 @@ class WorkerManager:
                 self.end_request(model_name)
 
     def end_request(self, model_name) -> None:
-        """Undo one begin_request and wake loads waiting for an idle model."""
+        """Undo one begin_request, restart the model's idle clock (Ollama: keep_alive counts
+        from the end of the request) and wake loads and unloads waiting for an idle model."""
         with self._workers_cond:
             count = self._busy.get(model_name, 0) - 1
             if count > 0:
                 self._busy[model_name] = count
             else:
                 self._busy.pop(model_name, None)
+            # Under the same hold as the decrement, so the idle expiry never sees the
+            # model idle with the expiry date of before the request
+            self.update_expiration_date_for_model(model_name)
             self._state_changed_locked()
 
     def is_busy(self, model_name) -> bool:
@@ -1708,19 +1732,23 @@ class WorkerManager:
 
     def unload_oldest_rknn_models_from_memory(self, memory_required):
         """
-        Unload the oldest RKNN models from memory
+        Unload the oldest idle RKNN models from memory (a model with a running request
+        stays; if only busy ones remain, nothing is unloaded and the load goes on)
         Args:
             memory_required (int) -> Size of memory need by the model to load
         """
         # From the dictionary of workers, we create an array of worker info that holds the size of each one
-        worker_rknn_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if not is_rkllm_model(model)]
+        with self._workers_cond:
+            worker_rknn_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if not is_rkllm_model(model) and not self.is_busy(model)]
 
         # Calculate the current
         # Loop over the array by the oldest worker RKNN model
         for worker_rknn_model_info in sorted(worker_rknn_models_info, key=attrgetter('last_call')):
             logger.info(f"Unloading RKNN model {worker_rknn_model_info.model} to gain free memory (at least {memory_required})")
-            # Stop the first oldest modelin memory
-            self.stop_worker(worker_rknn_model_info.model, reason="memory")
+            # Stop the first oldest model in memory, unless a request started on it since the snapshot
+            if not self._stop_if_idle(worker_rknn_model_info.model, reason="memory"):
+                logger.info(f"RKNN model {worker_rknn_model_info.model} is busy or already unloaded: not unloaded for memory")
+                continue
 
             # Wait a second to refresh memory system
             time.sleep(1)
@@ -1731,18 +1759,22 @@ class WorkerManager:
 
     def unload_oldest_models_from_memory(self, memory_required):
         """
-        Unload the oldest models from meory
+        Unload the oldest idle models from memory (a model with a running request stays;
+        if only busy ones remain, nothing is unloaded and the load goes on)
         Args:
             memory_required (int) -> Size of memory need by the model to load
         """
         # From the dictionary of workers, we create an array of worker info that holds the size of each one
-        worker_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() ]
+        with self._workers_cond:
+            worker_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if not self.is_busy(model) ]
 
         # Loop over the array by the oldest worker model
         for worker_model_info in sorted(worker_models_info, key=attrgetter('last_call')):
             logger.info(f"Unloading model {worker_model_info.model} to gain free memory (at least {memory_required})")
-            # Stop the first oldest modelin memory
-            self.stop_worker(worker_model_info.model, reason="memory")
+            # Stop the first oldest model in memory, unless a request started on it since the snapshot
+            if not self._stop_if_idle(worker_model_info.model, reason="memory"):
+                logger.info(f"Model {worker_model_info.model} is busy or already unloaded: not unloaded for memory")
+                continue
 
             # Wait a second to refresh memory system
             time.sleep(1)
@@ -1754,18 +1786,21 @@ class WorkerManager:
 
     def unload_all_rknn_models_from_memory(self):
         """
-        Unload all the rknn models from memory
+        Unload all the idle rknn models from memory (a model with a running request stays)
         """
 
         # From the dictionary of workers, we create an array of RKNN worker names
-        rknn_worker_models = [ model for model in self.workers.keys() if not is_rkllm_model(model) ]
+        with self._workers_cond:
+            rknn_worker_models = [ model for model in self.workers.keys() if not is_rkllm_model(model) and not self.is_busy(model) ]
 
         # Loop over the array by the RKNN workers model
         for model_name in rknn_worker_models:
             
             logger.info(f"Unloading RKNN model {model_name} to gain free memory in RKNN domain")
-            # Stop the RKNN model in memory
-            self.stop_worker(model_name, reason="memory")
+            # Stop the RKNN model in memory, unless a request started on it since the snapshot
+            if not self._stop_if_idle(model_name, reason="memory"):
+                logger.info(f"RKNN model {model_name} is busy or already unloaded: not unloaded for memory")
+                continue
 
             # Wait a second to refresh memory system
             time.sleep(1)
@@ -1904,6 +1939,83 @@ class WorkerManager:
         with self._load_lock:
             self._stop_worker_locked(model_name, timeout, reason)
 
+    def _stop_if_idle(self, model_name, reason, expected=None, only_if=None) -> bool:
+        """
+        Stop/Unload a model only if it has no running request. The idle check and the
+        removal from self.workers happen in one hold of self._workers_cond, so a
+        request cannot mark it busy in between (begin_request takes the same lock);
+        the process is stopped after that, under self._load_lock (see _stop_worker_locked).
+        Takes self._load_lock (re-entrant, so a load may call it) and then
+        self._workers_cond; the caller must not hold self._workers_cond.
+
+        Args:
+            model_name (str): Model to unload.
+            reason (str): Why the model is unloaded (see _stop_worker_locked).
+            expected: If given, only this Worker object is stopped; an entry replaced by a
+                      new load of the same name is left alone.
+            only_if: If given, called with the registered Worker under the lock; the model
+                     stays loaded when it returns False (e.g. no longer expired).
+
+        Returns:
+            bool: True if the model was stopped; False if it is busy, not loaded, replaced or
+            not accepted by only_if.
+        """
+        with self._load_lock:
+            with self._workers_cond:
+                worker = self.workers.get(model_name)
+                if worker is None or self.is_busy(model_name):
+                    return False
+                if expected is not None and worker is not expected:
+                    return False
+                if only_if is not None and not only_if(worker):
+                    return False
+                del self.workers[model_name]
+            self._stop_worker_locked(model_name, reason=reason, worker=worker)
+            return True
+
+    def unload_when_idle(self, model_name, reason="api", timeout=None) -> None:
+        """
+        Unload a model after its running requests finish (the unload API): waits until
+        the model has no running request, then unloads it. A request that starts
+        meanwhile is waited for too. If the model is still busy after ``timeout`` seconds
+        (default max_seconds_waiting_worker_response), log a warning and stop it anyway,
+        aborting its requests, as an immediate stop_worker does. A model that is not
+        loaded is a no-op, like stop_worker.
+
+        The wait sleeps on self._workers_cond only: loads, requests and unloads of other
+        models run meanwhile. Caller must hold neither lock (a held self._load_lock would
+        stay held while waiting); a request of the caller itself must not be running on
+        this model, or it waits for itself until the timeout.
+
+        Args:
+            model_name (str): Model to unload.
+            reason (str): Why the model is unloaded (see _stop_worker_locked).
+            timeout (float): Seconds to wait for running requests; None for the default.
+        """
+        if timeout is None:
+            timeout = self._domain_wait_timeout()
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._workers_cond:
+                while model_name in self.workers and self.is_busy(model_name):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._workers_cond.wait(timeout=remaining)
+                if model_name not in self.workers:
+                    return
+                still_busy = self.is_busy(model_name)
+            if still_busy:
+                logger.warning(
+                    "Model %s still has running requests after %s seconds (unload reason: %s): stopping it anyway.",
+                    clean(model_name), timeout, reason)
+                self.stop_worker(model_name, reason=reason)
+                return
+            # Idle now; stopped only if still idle under the locks, else a request started
+            # in the meantime and the loop waits for it too
+            if self._stop_if_idle(model_name, reason=reason):
+                return
+
     def _stop_worker_locked(self, model_name, timeout=30, reason=None, worker=None):
         """
         Stop/Unload a model worker. Caller must hold self._load_lock (stop_worker
@@ -1985,8 +2097,15 @@ class WorkerManager:
 
     def stop_all(self, reason="shutdown"):
         """
-        Send a inference task to the corresponding model worker
+        Stop/Unload all the model workers. Shutdown reasons stop them at once; the
+        unload API (reason "api") waits for the running requests of each model, in
+        total at most max_seconds_waiting_worker_response (unload_when_idle).
         """
+        if reason == "api":
+            deadline = time.monotonic() + self._domain_wait_timeout()
+            for model_name in list(self.workers.keys()):
+                self.unload_when_idle(model_name, reason=reason, timeout=max(0.0, deadline - time.monotonic()))
+            return
         # Loop over all the workers to stop/unload
         for model_name in list(self.workers.keys()):
             self.stop_worker(model_name, reason=reason)
@@ -2223,20 +2342,20 @@ class WorkerManager:
         model_input = (model_dir, input,voice,response_format,stream_format,speed)
         
         if model_name in self.workers.keys():
-            parent_pipe = self.send_task(model_name, (WORKER_TASK_GENERATE_SPEECH, model_input))    
+            # The model stays busy until the returned pipe is closed
+            parent_pipe = self._send_tracked_task(model_name, (WORKER_TASK_GENERATE_SPEECH, model_input))    
             
             # Wait for output 
-            if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
-                audio = parent_pipe.recv()
-                # Close the parent connection
+            try:
+                if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
+                    audio = parent_pipe.recv()
+                else:
+                    # Error Generating the speech. Return
+                    logger.error(f"No response received by the Worker of the model {model_name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
+                    return None
+            finally:
+                # Close the parent connection (ends the busy mark on every path)
                 parent_pipe.close()
-
-            else:
-                # Error Generating the speech. Return
-                logger.error(f"No response received by the Worker of the model {model_name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
-                # Close the parent connection
-                parent_pipe.close()
-                return None
             
             if isinstance(audio, str) and audio ==  WORKER_TASK_ERROR:
                 # Error Generating the speech. Return
@@ -2262,19 +2381,20 @@ class WorkerManager:
         
         # Send the inference task of the Transcription
         if model_name in self.workers.keys():
-            parent_pipe = self.send_task(model_name, (WORKER_TASK_GENERATE_TRANSCRIPTION, model_input))    
+            # The model stays busy until the returned pipe is closed
+            parent_pipe = self._send_tracked_task(model_name, (WORKER_TASK_GENERATE_TRANSCRIPTION, model_input))    
             
             # Wait for output 
-            if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
-                text = parent_pipe.recv()
-                # Close the parent connection
+            try:
+                if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
+                    text = parent_pipe.recv()
+                else:
+                    # Error Generating the transcription. Return
+                    logger.error(f"No response received by the Worker of the model {model_name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
+                    return None
+            finally:
+                # Close the parent connection (ends the busy mark on every path)
                 parent_pipe.close()
-            else:
-                # Error Generating the transcription. Return
-                logger.error(f"No response received by the Worker of the model {model_name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
-                # Close the parent connection
-                parent_pipe.close()
-                return None
 
             if isinstance(text, str) and text ==  WORKER_TASK_ERROR:
                 # Error Generating the transcription. Return
@@ -2301,20 +2421,20 @@ class WorkerManager:
 
         # Send the inference task of the Translation
         if model_name in self.workers.keys():
-            parent_pipe = self.send_task(model_name, (WORKER_TASK_GENERATE_TRANSLATION, model_input))    
+            # The model stays busy until the returned pipe is closed
+            parent_pipe = self._send_tracked_task(model_name, (WORKER_TASK_GENERATE_TRANSLATION, model_input))    
             
             # Wait for output 
-            if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
-                text = parent_pipe.recv()
-                # Close the parent connection
+            try:
+                if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
+                    text = parent_pipe.recv()
+                else:
+                    # Error Generating the translation. Return
+                    logger.error(f"No response received by the Worker of the model {model_name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
+                    return None
+            finally:
+                # Close the parent connection (ends the busy mark on every path)
                 parent_pipe.close()
-
-            else:
-                # Error Generating the translation. Return
-                logger.error(f"No response received by the Worker of the model {model_name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
-                # Close the parent connection
-                parent_pipe.close()
-                return None
 
             if isinstance(text, str) and text ==  WORKER_TASK_ERROR:
                 # Error Generating the translation. Return

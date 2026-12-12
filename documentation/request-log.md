@@ -51,7 +51,7 @@ Each unload logs one line with its reason, followed by the existing `Worker <mod
 Unloading model qwen2.5:3b (reason: idle)
 ```
 
-Reasons: `idle` (not used for `max_minutes_loaded_in_memory`), `slot` (all NPU domains taken, least recently used idle model evicted), `memory` (not enough RAM or RKNN memory), `dead worker` (the worker process had died), `shutdown` (server stopping), `api` (unload, delete or an empty `generate` request). A load is logged by the existing `Worker for model <model> created and running...` line.
+Reasons: `idle` (not used for `max_minutes_loaded_in_memory`, counted from the end of its last request; a model with a running request is never unloaded for being idle), `slot` (all NPU domains taken, least recently used idle model evicted), `memory` (not enough RAM or RKNN memory; a model with a running request is not evicted), `dead worker` (the worker process had died), `shutdown` (server stopping), `api` (unload, delete or an empty `generate` request; it waits for the model's running requests, up to `max_seconds_waiting_worker_response`, then stops the model anyway and logs a warning). A load is logged by the existing `Worker for model <model> created and running...` line.
 
 ## Not covered
 

@@ -184,11 +184,12 @@ def test_add_worker_evicts_least_recently_used_model_until_ram_fits(env, monkeyp
 
     evicted = []
 
-    def fake_stop_worker(model_name, timeout=30, reason=None):
+    def fake_stop_worker_locked(model_name, timeout=30, reason=None, worker=None):
+        # _stop_if_idle already removed the idle victim from the workers and hands it over
         evicted.append(model_name)
-        fake_vm.available += env.manager.workers.pop(model_name).worker_model_info.size
+        fake_vm.available += worker.worker_model_info.size
 
-    monkeypatch.setattr(env.manager, "stop_worker", fake_stop_worker)
+    monkeypatch.setattr(env.manager, "_stop_worker_locked", fake_stop_worker_locked)
     created = []
     _use_fake_workers(env, monkeypatch, created, size=int(3.5 * GB), ram_ok=False)
 

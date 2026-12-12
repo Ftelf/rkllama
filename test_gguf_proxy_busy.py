@@ -74,8 +74,8 @@ class FakeManager:
         self.busy[model_name] = self.busy.get(model_name, 0) + 1
         if self.unload_inside_busy_mark:
             # Another thread unloads the model right after the busy mark
-            # (idle expiry, empty-prompt unload, memory eviction, reap): these
-            # paths do not check the busy count, and they leave it untouched.
+            # (dead-worker reap, shutdown, or an API unload past its wait limit):
+            # these paths do not check the busy count, and they leave it untouched.
             self.workers.pop(model_name, None)
         return None
 
