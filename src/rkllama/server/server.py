@@ -966,6 +966,9 @@ def show_model_info():
     capabilities = ["completion"]
     if family in ["qwen2", "phi", "llama3", "mistral"]:
         capabilities.append("tools")
+    # From the local chat template (issue #234); no "thinking" object: rkllama models have no thinking metadata
+    if not model_file.endswith(".gguf") and _thinking_capability(model_name):
+        capabilities.append("thinking")
 	
     # Prepare response with enhanced metadata
     response = {
@@ -1173,6 +1176,57 @@ def _think_from_reasoning(data):
     raise _invalid_reasoning(effort)
 
 
+THINKING_TEMPLATE_MARKER = "enable_thinking"
+
+
+def _thinking_capability(model_name):
+    """Whether a model can think, from its local chat template (issue #234): True when the
+    template reads enable_thinking, the only switch rkllama passes it (server_utils.py,
+    apply_chat_template), False when a template exists without it, None when there is no local
+    template (a tokenizer not downloaded yet, or a .gguf model). Reads files only: no tokenizer
+    load and no network. Ollama reads this from model metadata, which rkllama models lack."""
+    tokenizer_dir = os.path.join(rkllama.config.get_path("models"), model_name, "tokenizer")
+    try:
+        with open(os.path.join(tokenizer_dir, "chat_template.jinja"), encoding="utf-8") as f:
+            return THINKING_TEMPLATE_MARKER in f.read()
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeDecodeError) as e:
+        logger.warning(f"Cannot read the chat template of model {model_name}: {e}")
+        return None
+    try:
+        with open(os.path.join(tokenizer_dir, "tokenizer_config.json"), encoding="utf-8") as f:
+            template = json.load(f).get("chat_template")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError, ValueError, AttributeError) as e:
+        logger.warning(f"Cannot read the chat template of model {model_name}: {e}")
+        return None
+    if isinstance(template, list):          # named templates: [{"name": ..., "template": ...}]
+        template = "\n".join(t.get("template") or "" for t in template if isinstance(t, dict))
+    if not isinstance(template, str) or not template:
+        return None
+    return THINKING_TEMPLATE_MARKER in template
+
+
+def _thinking_setting(data, model_name, enable_thinking):
+    """The enable_thinking value for the handler, as Ollama v0.40.21 sets Think for a model
+    without thinking metadata (server/routes.go GenerateHandler and ChatHandler, after
+    ValidateLegacyThinking): a truthy value on a model that cannot think answers 400; no value
+    means thinking on for a model that can (issue #234). rkllama's Modelfile ENABLE_THINKING
+    still sets the default when present. A model whose capability is unknown keeps the old
+    behaviour: no 400, Modelfile else off."""
+    capable = _thinking_capability(model_name)
+    if enable_thinking and capable is False:
+        raise ApiError(400, f'{_quote(data.get("model"))} does not support thinking', type="invalid_request_error")
+    if enable_thinking is not None:
+        return enable_thinking
+    model_thinking_enabled = get_property_modelfile(model_name, 'ENABLE_THINKING', rkllama.config.get_path("models"))
+    if model_thinking_enabled:
+        return strtobool(model_thinking_enabled)
+    return capable is True
+
+
 def _invalid_reasoning(value):
     return ApiError(400, f'invalid reasoning value: {_quote(value)} (must be "minimal", "low", "medium", '
                          f'"high", "xhigh", "ultra", "max", or "none")', type="invalid_request_error")
@@ -1238,12 +1292,7 @@ def generate_ollama():
         # After the unload. Ollama also unloads before ValidateLegacyThinking (server/routes.go), but only for
         # an empty prompt with keep_alive 0; until issue #84 is fixed rkllama unloads on any empty prompt,
         # so an empty prompt with an invalid think unloads here where Ollama answers 400
-        enable_thinking = _request_think(data)
-
-        # Get Thinking setting from modelfile if not provided
-        if enable_thinking is None:
-            model_thinking_enabled = get_property_modelfile(model_name, 'ENABLE_THINKING', rkllama.config.get_path("models"))
-            enable_thinking = strtobool(model_thinking_enabled) if bool(model_thinking_enabled) else False # Disabled by default
+        enable_thinking = _thinking_setting(data, model_name, _request_think(data))
 
         # Get all model options
         options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
@@ -1322,10 +1371,8 @@ def chat_ollama():
         if DEBUG_MODE:
             logger.debug(f"API Ollama chat request data: {data}")
         
-        # Get Thinking setting from modelfile if not provided
-        if enable_thinking is None:
-            model_thinking_enabled = get_property_modelfile(model_name, 'ENABLE_THINKING', rkllama.config.get_path("models"))
-            enable_thinking = strtobool(model_thinking_enabled) if bool(model_thinking_enabled) else False # Disabled by default
+        # After the model-name check: the capability is read from the model's directory
+        enable_thinking = _thinking_setting(data, model_name, enable_thinking)
 
         # Get all model options
         options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
