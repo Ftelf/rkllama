@@ -337,6 +337,17 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
         if message.get("role") == "developer":
             message["role"] = "system"
 
+    # A /v1 message carries its reasoning in "reasoning"; Ollama sets the message's thinking from it
+    # (openai/openai.go, FromChatRequest: Thinking: msg.Reasoning). Its OpenAI message has no
+    # "thinking" field, so a "thinking" key sent to /v1 is not used (issue #228)
+    for message in ollama_payload["messages"]:
+        if not isinstance(message, dict):
+            continue
+        reasoning = message.pop("reasoning", None)
+        message.pop("thinking", None)
+        if isinstance(reasoning, str) and reasoning:
+            message["thinking"] = reasoning
+
     # Multimodal Support: handle images in messages
     for message in ollama_payload["messages"]:
         if message.get("role") in ["user"]:
@@ -453,6 +464,7 @@ def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
     message = ollama_response.get("message", {})
     role = message.get("role", "assistant")
     content = message.get("content", "")
+    thinking = message.get("thinking")
     tool_calls = message.get("tool_calls", None)
 
     # Handle finish_reason
@@ -463,6 +475,10 @@ def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
         "role": role,
         "content": content
     }
+
+    if thinking:
+        # Ollama's /v1 name for the thinking (openai/openai.go Message.Reasoning)
+        choice_message["reasoning"] = thinking
 
     if tool_calls:
         # OpenAI v1 supports `tool_calls`
@@ -650,6 +666,7 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
             break
 
         content_piece = ollama_chunk.get("message", {}).get("content", "")
+        thinking = ollama_chunk.get("message", {}).get("thinking")
         role = ollama_chunk.get("message", {}).get("role")
         tool_calls = ollama_chunk.get("message", {}).get("tool_calls")
         model = ollama_chunk.get("model", "unknown-model")
@@ -659,6 +676,9 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
         delta["content"] = content_piece
         if role:
             delta["role"] = role
+        if thinking:
+            # Ollama's /v1 name for the thinking (openai/openai.go Delta.Reasoning)
+            delta["reasoning"] = thinking
         if tool_calls:
             for idx,tool in enumerate(tool_calls):
                 tool["id"] = f"call_{uuid.uuid4().hex}"
@@ -670,20 +690,30 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
                     arguments = json.dumps(arguments, ensure_ascii=False)
                 tool["function"]["arguments"] = arguments
             delta["tool_calls"] = tool_calls
-        
-        chunk = {
-            "id": completion_id,
-            "object": "chat.completion.chunk",
-            "created": created,
-            "model": model,
-            "choices": [{
-                "index": 0,
-                "delta": delta,
-                "finish_reason": finish_reason
-            }]
-        }
 
-        yield f"data: {json.dumps(chunk)}\n\n"
+        deltas = [delta]
+        if thinking and (content_piece or tool_calls):
+            # A chunk with thinking and an answer goes out as two, the reasoning first (openai/openai.go
+            # ToStreamChunks): the role stays on the first, the answer and the tool calls move to the second.
+            # The finish reason, if any, also goes on the second (rkllama; Ollama sends it in its own FinishChunk)
+            reasoning_delta = {key: value for key, value in delta.items() if key not in ("content", "tool_calls")}
+            answer_delta = {key: value for key, value in delta.items() if key not in ("role", "reasoning")}
+            deltas = [reasoning_delta, answer_delta]
+
+        for index, piece in enumerate(deltas):
+            chunk = {
+                "id": completion_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "delta": piece,
+                    "finish_reason": finish_reason if index == len(deltas) - 1 else None
+                }]
+            }
+
+            yield f"data: {json.dumps(chunk)}\n\n"
 
         if ollama_chunk.get("done") is True:
             # Final chunk — stop streaming
@@ -1122,6 +1152,129 @@ def openai_stream_chunk_to_ollama(chunk: dict) -> dict:
         ollama_chunk["done_reason"] = finish_reason
 
     return ollama_chunk
+
+
+# The think tags of the models rkllama runs (Qwen3, Qwen3.5, Granite, DeepSeek-R1 distills). Ollama infers
+# them from the model template (thinking/template.go InferTags); the HF chat templates of the models
+# rkllama runs use these two. Unlike Ollama, rkllama does not infer the tags and always parses with them
+# when thinking is on.
+THINK_OPENING_TAG = "<think>"
+THINK_CLOSING_TAG = "</think>"
+
+# Go's unicode.IsSpace, which the parser trims with: Python's str.isspace() also holds the
+# separators U+001C to U+001F, which Go does not.
+GO_SPACE = ("\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+            "\u2028\u2029\u202f\u205f\u3000")
+
+
+def _think_overlap(text, delimiter):
+    """The length of the longest suffix of ``text`` that is a prefix of ``delimiter`` (``overlap``)."""
+    for length in range(min(len(delimiter), len(text)), 0, -1):
+        if text.endswith(delimiter[:length]):
+            return length
+    return 0
+
+
+class ThinkingParser:
+    """Splits a model's streamed text into thinking and answer text. A port of Ollama v0.40.21
+    thinking/parser.go (state machine, whitespace trimming and the hold-back of a partial tag
+    included), so that /api/chat and /api/generate answer as Ollama does.
+
+    ``add_content(text)`` returns ``(thinking, content)``, the parts to send now. Text that may
+    still become a tag is held back until the next call. Text still held when the answer ends is
+    never returned: Ollama drops it too (server/routes.go ChatHandler, the done chunk).
+    The tags are case-sensitive."""
+
+    LOOKING_FOR_OPENING = "LookingForOpening"
+    THINKING_STARTED_EATING_WHITESPACE = "ThinkingStartedEatingWhitespace"
+    THINKING = "Thinking"
+    THINKING_DONE_EATING_WHITESPACE = "ThinkingDoneEatingWhitespace"
+    THINKING_DONE = "ThinkingDone"
+
+    def __init__(self, opening_tag=THINK_OPENING_TAG, closing_tag=THINK_CLOSING_TAG):
+        self.opening_tag = opening_tag
+        self.closing_tag = closing_tag
+        self.state = self.LOOKING_FOR_OPENING
+        self.acc = ""
+
+    def add_content(self, content):
+        self.acc += content
+        thinking_parts = []
+        remaining_parts = []
+        # One call can pass through several states: loop, so that a caller never waits for
+        # text that is already unambiguous
+        keep_looping = True
+        while keep_looping:
+            thinking, remaining, keep_looping = self._eat()
+            thinking_parts.append(thinking)
+            remaining_parts.append(remaining)
+        return "".join(thinking_parts), "".join(remaining_parts)
+
+    def _eat(self):
+        """One step of the state machine: (thinking, content, whether to go on)."""
+        if self.state == self.LOOKING_FOR_OPENING:
+            trimmed = self.acc.lstrip(GO_SPACE)
+            if trimmed.startswith(self.opening_tag):
+                after = trimmed[len(self.opening_tag):].lstrip(GO_SPACE)
+                # after can hold more than thinking: keep parsing it instead of returning it here
+                self.acc = after
+                self.state = self.THINKING_STARTED_EATING_WHITESPACE if after == "" else self.THINKING
+                return "", "", True
+            if self.opening_tag.startswith(trimmed):
+                # a partial opening tag, or only whitespace so far: keep accumulating
+                return "", "", False
+            # Content before any tag: thinking was skipped. The text is returned untrimmed, so that
+            # the whitespace of a real answer is kept
+            self.state = self.THINKING_DONE
+            untrimmed = self.acc
+            self.acc = ""
+            return "", untrimmed, False
+        if self.state == self.THINKING_STARTED_EATING_WHITESPACE:
+            trimmed = self.acc.lstrip(GO_SPACE)
+            self.acc = ""
+            if trimmed == "":
+                return "", "", False
+            self.state = self.THINKING
+            self.acc = trimmed
+            return "", "", True
+        if self.state == self.THINKING:
+            acc = self.acc
+            if self.closing_tag in acc:
+                thinking, _, remaining = acc.partition(self.closing_tag)
+                remaining = remaining.lstrip(GO_SPACE)
+                self.acc = ""
+                self.state = self.THINKING_DONE_EATING_WHITESPACE if remaining == "" else self.THINKING_DONE
+                return thinking, remaining, False
+            overlap = _think_overlap(acc, self.closing_tag)
+            if overlap > 0:
+                # a candidate closing tag: held back until the next text settles it
+                self.acc = acc[len(acc) - overlap:]
+                return acc[:len(acc) - overlap], "", False
+            self.acc = ""
+            return acc, "", False
+        if self.state == self.THINKING_DONE_EATING_WHITESPACE:
+            trimmed = self.acc.lstrip(GO_SPACE)
+            self.acc = ""
+            if trimmed != "":
+                self.state = self.THINKING_DONE
+            return "", trimmed, False
+        # THINKING_DONE
+        acc = self.acc
+        self.acc = ""
+        return "", acc, False
+
+
+def new_thinking_parser(enable_thinking, prompt_text):
+    """The parser for the answer to one request, or None when thinking is off (the text is then
+    passed on as it is). Ollama feeds the opening tag first when the rendered prompt ends with it
+    (server/routes.go ChatHandler and GenerateHandler): the model then does not write the tag
+    itself, and its text starts as thinking."""
+    if not enable_thinking:
+        return None
+    parser = ThinkingParser()
+    if (prompt_text or "").rstrip(GO_SPACE).endswith(parser.opening_tag):
+        parser.add_content(parser.opening_tag)
+    return parser
 
 
 def strtobool (val):

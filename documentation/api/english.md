@@ -388,7 +388,26 @@ When a model calls a tool, the response includes `tool_calls`:
 - **Format normalization** - automatically handles `parameters` vs `arguments`
 - **Robust JSON parsing** with fallback methods
 - **Multiple tool calls** in a single response
-- **Thinking-aware** - with thinking on, calls are searched only after `</think>`; a call drafted while thinking is not a call
+- **Thinking-aware** - with thinking on, the thinking text is sent apart from the answer and calls are searched only in the answer. A call drafted while thinking is not a call
+
+### **Thinking Output**
+
+With thinking on, `/api/chat` and `/api/generate` send the thinking text apart from the answer, as Ollama does: in `message.thinking` on `/api/chat` and in `thinking` on `/api/generate`, in a non-stream answer and in every stream chunk that carries thinking. The field is left out when there is no thinking. `content` (`response` on `/api/generate`) holds only the answer, and the `<think>` and `</think>` tags of the thinking are not sent. The thinking starts when the prompt ends with `<think>` or when the model writes `<think>` first. A model that writes no `<think>` after a prompt that does not end with it gives only an answer. With thinking off, nothing changes.
+
+```json
+{
+  "model": "qwen3.5:2b",
+  "message": {
+    "role": "assistant",
+    "content": "It is sunny in Paris.",
+    "thinking": "The user asks about the weather in Paris."
+  },
+  "done_reason": "stop",
+  "done": true
+}
+```
+
+On `/v1/chat/completions` the thinking is `reasoning`, in `message` and in each streamed `delta`. `/v1/completions` leaves the thinking out of `text`. Details: `ollama-compatibility.md`, "Thinking".
 
 For complete documentation, see the [Tool Calling Guide](./tools.md).
 

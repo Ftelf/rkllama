@@ -110,8 +110,10 @@ class FakeManager:
         return FakePipe(self.tokens)
 
 
-def _server_utils(monkeypatch, tokens):
-    """The REAL server_utils.py on top of the REAL format_utils.py; the model answers `tokens`."""
+def _server_utils(monkeypatch, tokens, prompt_text="prompt", patch_prepare_prompt=True):
+    """The REAL server_utils.py on top of the REAL format_utils.py; the model answers `tokens`.
+    `prompt_text` is the rendered chat prompt prepare_prompt returns (its third value); the
+    real prepare_prompt stays with patch_prepare_prompt=False."""
     _install_fakes()
     _load_format_utils(monkeypatch, "rkllama.api.format_utils")   # restored after the test
     _stub_module(monkeypatch, "transformers", AutoTokenizer=object)
@@ -121,8 +123,9 @@ def _server_utils(monkeypatch, tokens):
     spec = importlib.util.spec_from_file_location("rkllama.api.server_utils", str(SERVER_UTILS))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    monkeypatch.setattr(mod.EndpointHandler, "prepare_prompt",
-                        staticmethod(lambda *args, **kwargs: ([1, 2, 3], "prompt-cache-file", "prompt")))
+    if patch_prepare_prompt:
+        monkeypatch.setattr(mod.EndpointHandler, "prepare_prompt",
+                            staticmethod(lambda *args, **kwargs: ([1, 2, 3], "prompt-cache-file", prompt_text)))
     return mod
 
 
@@ -157,11 +160,11 @@ def embed_route_answer(answer, openai):
     return response, code
 
 
-def _chat(monkeypatch, tokens, tools, stream=False, openai=False, enable_thinking=False):
+def _chat(monkeypatch, tokens, tools, stream=False, openai=False, enable_thinking=False, prompt_text="prompt"):
     """Run one /api/chat (or /v1/chat/completions) request through ChatEndpointHandler.
     Non-stream: the response body as a dict. Stream: the list of chunks (dicts for
     Ollama NDJSON lines, dicts of the `data:` payloads for OpenAI SSE)."""
-    server_utils = _server_utils(monkeypatch, tokens)
+    server_utils = _server_utils(monkeypatch, tokens, prompt_text)
     result = route_answer(server_utils.ChatEndpointHandler.handle_request(
         "qwen-test", [{"role": "user", "content": "q"}], stream=stream, tools=tools,
         enable_thinking=enable_thinking, api="openai" if openai else "ollama"), openai, stream, is_chat=True)
@@ -720,11 +723,13 @@ def test_closed_call_followed_by_unclosed_tags_is_found(fu):
     assert (calls, content, used_xml) == (PARIS_CALL, "<tool_call>\n<tool_call>\n<tool_call>", False)
 
 
-# --- thinking text in tool-call answers (#33) ------------------------------------------
-# The stream path keeps thinking text out of the call search (final_response_tokens); the
-# non-stream path searches and returns the whole text, thinking included.
+# --- thinking text in tool-call answers (#33, #228) -------------------------------------
+# With thinking on, the think-tag parser (format_utils.ThinkingParser, a port of Ollama's)
+# splits the text: the thinking goes to message.thinking, only the answer is searched for calls
+# and kept as content. Stream and non-stream do the same.
 
 THINKING = "<think>\nThe user wants the weather in Paris.\n</think>\n\n"
+THINK_PROMPT = "<|im_start|>assistant\n<think>\n"   # a rendered prompt that opens the thinking (Qwen3.5)
 
 
 def test_xml_chat_complete_keeps_thinking_out_of_content(monkeypatch):
@@ -733,6 +738,7 @@ def test_xml_chat_complete_keeps_thinking_out_of_content(monkeypatch):
     assert body["message"]["tool_calls"] == PARIS_CALL
     content = body["message"]["content"]
     assert "<think>" not in content and "The user wants" not in content, content
+    assert body["message"]["thinking"] == "The user wants the weather in Paris.\n"
 
 
 @pytest.mark.parametrize("call", [JSON_CALL, XML_CALL], ids=["json", "xml"])
@@ -756,8 +762,7 @@ def _stream_result(chunks):
 
 @pytest.mark.parametrize("call", [JSON_CALL, XML_CALL], ids=["json", "xml"])
 def test_call_after_thinking_gives_the_same_result_stream_and_non_stream(monkeypatch, call):
-    # </think> as its own token, as models send it (the stream path checks the first token
-    # only for <think>, so a first token holding the whole block would stay "thinking")
+    # </think> as its own token, as models send it
     tokens = ["<think>\nThe user wants the weather in Paris.\n", "</think>", "\n\nI will check.\n", call]
 
     body = _chat(monkeypatch, tokens, WEATHER_TOOLS, enable_thinking=True)
@@ -771,7 +776,7 @@ def test_call_after_thinking_gives_the_same_result_stream_and_non_stream(monkeyp
 @pytest.mark.parametrize("call", [JSON_CALL, XML_CALL], ids=["json", "xml"])
 def test_thinking_without_end_tag_gives_no_call(monkeypatch, call):
     # Thinking on and no </think>: the whole answer is thinking (the model ran out of tokens
-    # while thinking), so a call in it is not a call; the stream path already does this
+    # while thinking), so a call in it is not a call
     tokens = ["<think>\nMaybe ", call, " later."]
 
     body = _chat(monkeypatch, tokens, WEATHER_TOOLS, enable_thinking=True)
@@ -781,14 +786,15 @@ def test_thinking_without_end_tag_gives_no_call(monkeypatch, call):
     assert _stream_result(chunks) == (None, "stop")
 
 
-def test_thinking_answer_without_a_call_keeps_its_content(monkeypatch):
-    # Out of scope for #33: an answer with tools but no call keeps the thinking in content
+def test_thinking_answer_without_a_call_has_the_thinking_apart_from_the_content(monkeypatch):
+    # Issue #228: the thinking is no longer part of the content of an answer with tools and no call
     tokens = [THINKING, "It is sunny in Paris."]
 
     body = _chat(monkeypatch, tokens, WEATHER_TOOLS, enable_thinking=True)
 
     assert "tool_calls" not in body["message"]
-    assert body["message"]["content"] == THINKING + "It is sunny in Paris."
+    assert body["message"]["content"] == "It is sunny in Paris."
+    assert body["message"]["thinking"] == "The user wants the weather in Paris.\n"
 
 
 def test_call_with_thinking_off_is_still_found_after_a_think_block(monkeypatch):
@@ -845,19 +851,26 @@ def test_held_tokens_are_replayed_in_order_without_a_pause(monkeypatch, tokens):
 # --- every token is sent exactly once (issue #192) ---------------------------------------
 # Without tools every token is streamed live; at the end of an answer with no answer token
 # (thinking only, or an answer of only </think>) the replay of the short-answer branch sent
-# them all again. With thinking on, the first token gets a "<think>" prefix (count == 1).
+# them all again. With thinking on, the rendered prompt ends with <think> (issue #228), so the
+# text is thinking from the first token; the </think> tag itself is never sent.
+
+def _pairs(chunks):
+    """The (thinking, content) of each token chunk of a streamed /api/chat answer."""
+    return [(c["message"].get("thinking", ""), c["message"]["content"]) for c in chunks[:-1]]
+
 
 @pytest.mark.parametrize("tokens, tools, thinking, sent", [
-    (["a", " b"], None, True, ["<think>a", " b"]),                              # thinking only
-    (["</think>"], None, False, ["</think>"]),                                  # answer of only </think>
-    (["a", " b", "</think>"], None, True, ["<think>a", " b", "</think>"]),      # thinking, then </think>
-    (["a", " b"], WEATHER_TOOLS, True, ["<think>a", " b"]),                     # with tools: guard
+    (["a", " b"], None, True, [("a", ""), (" b", "")]),                          # thinking only
+    (["</think>"], None, False, [("", "</think>")]),                             # answer of only </think>
+    (["a", " b", "</think>"], None, True, [("a", ""), (" b", "")]),              # thinking, then </think>
+    (["a", " b"], WEATHER_TOOLS, True, [("a", ""), (" b", "")]),                 # with tools: guard
 ], ids=["thinking-only", "only-end-think", "thinking-then-end-think", "tools-thinking-only"])
 def test_each_token_is_streamed_exactly_once(monkeypatch, tokens, tools, thinking, sent):
     """Issue #192: each token is sent exactly once."""
-    chunks = _chat(monkeypatch, tokens, tools, stream=True, enable_thinking=thinking)
+    chunks = _chat(monkeypatch, tokens, tools, stream=True, enable_thinking=thinking,
+                   prompt_text=THINK_PROMPT if thinking else "prompt")
 
-    assert [c["message"]["content"] for c in chunks[:-1]] == sent
+    assert _pairs(chunks) == sent
     assert chunks[-1]["done"] is True
 
 
@@ -865,6 +878,7 @@ def test_each_token_is_streamed_exactly_once(monkeypatch, tokens, tools, thinkin
 # Thinking tokens are not counted in final_response_tokens, so the <tool_call> check of the
 # first 100 answer tokens also ran for them: a tag the model wrote inside its thinking held
 # the whole stream and turned a call after the 100th answer token into tool_calls.
+# Since issue #228 the thinking arrives in message.thinking and the tags are never sent.
 
 THINKING_WITH_TAG = ["<think>", "maybe <tool_call> later ", "</think>"]
 
@@ -893,7 +907,7 @@ def test_a_tool_call_tag_inside_the_thinking_does_not_hold_the_stream(monkeypatc
 
     assert unread_at_first_chunk > 0
     assert all("tool_calls" not in c["message"] for c in chunks)
-    assert [c["message"]["content"] for c in chunks[:-1]] == ["<think>"] + tokens[1:]
+    assert _pairs(chunks) == [("maybe <tool_call> later ", "")] + [("", token) for token in tokens[3:]]
     assert chunks[-1]["done"] is True
 
 
@@ -995,12 +1009,11 @@ def test_an_error_without_tools_ends_the_live_stream_unchanged(monkeypatch, end)
 
 # --- the thinking is streamed live with tools (issue #194) --------------------------------
 # With tools only answer tokens are held (up to 100, or a tool call being written); the tokens
-# of the thinking phase, before the first answer token, go out as they arrive. With thinking
-# on, the first token gets a "<think>" prefix (count == 1).
+# of the thinking phase, before the first answer token, go out as they arrive (as thinking, #228).
 
 def _stream_with_unread_count(monkeypatch, tokens, enable_thinking):
     """(chunks, worker messages still unread when the first chunk was yielded) of a streamed chat with tools."""
-    server_utils = _server_utils(monkeypatch, tokens)
+    server_utils = _server_utils(monkeypatch, tokens, THINK_PROMPT if enable_thinking else "prompt")
     pipes = []
     manager = sys.modules["rkllama.api.variables"].worker_manager_rkllm
     inference = manager.inference
@@ -1028,17 +1041,17 @@ def test_thinking_is_streamed_live_with_tools(monkeypatch):
     chunks, unread_at_first_chunk = _stream_with_unread_count(monkeypatch, tokens, enable_thinking=True)
 
     assert unread_at_first_chunk > len(thinking)
-    assert [c["message"]["content"] for c in chunks[:-1]] == ["<think>" + tokens[0]] + tokens[1:]
+    assert _pairs(chunks) == [(token, "") for token in thinking] + [("", token) for token in tokens[300 + 1:]]
     assert chunks[-1]["done"] is True
 
 
-def test_a_tool_call_after_streamed_thinking_gives_content_chunks_then_one_tool_chunk(monkeypatch):
-    """Issue #194: the thinking comes as content chunks, then one tool chunk with content "", then done_reason tool_calls."""
+def test_a_tool_call_after_streamed_thinking_gives_thinking_chunks_then_one_tool_chunk(monkeypatch):
+    """Issue #194, #228: the thinking comes as thinking chunks, then one tool chunk with content "", then done_reason tool_calls."""
     tokens = ["<think>\n", "The user wants the weather.\n", "</think>", "\n\n", JSON_CALL]
 
     chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True, enable_thinking=True)
 
-    assert [c["message"]["content"] for c in chunks[:-2]] == tokens[:3]
+    assert _pairs(chunks[:-1]) == [("The user wants the weather.\n", "")]
     assert all("tool_calls" not in c["message"] for c in chunks[:-2])
     assert chunks[-2]["message"]["tool_calls"] == PARIS_CALL and chunks[-2]["message"]["content"] == ""
     assert chunks[-1]["done"] is True and chunks[-1]["done_reason"] == "tool_calls"
@@ -1058,7 +1071,7 @@ def test_thinking_only_with_tools_sends_each_token_once(monkeypatch):
     """Issue #194: thinking only (no answer) with tools: each token once, live, then the final chunk."""
     tokens = ["a", " b", " c"]
 
-    chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True, enable_thinking=True)
+    chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True, enable_thinking=True, prompt_text=THINK_PROMPT)
 
-    assert [c["message"]["content"] for c in chunks[:-1]] == ["<think>a", " b", " c"]
+    assert _pairs(chunks) == [("a", ""), (" b", ""), (" c", "")]
     assert chunks[-1]["done"] is True
