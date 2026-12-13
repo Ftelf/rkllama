@@ -388,7 +388,26 @@ Quand un modèle appelle un outil, la réponse inclut `tool_calls` :
 - **Normalisation des formats** - gère automatiquement `parameters` vs `arguments`
 - **Analyse JSON robuste** avec méthodes de fallback
 - **Appels d'outils multiples** dans une seule réponse
-- **Prise en compte du raisonnement** - avec le raisonnement activé (thinking), les appels ne sont cherchés qu'après `</think>` ; un appel esquissé pendant le raisonnement n'est pas un appel
+- **Prise en compte du raisonnement** - avec le raisonnement activé (thinking), le texte de raisonnement est envoyé à part de la réponse et les appels ne sont cherchés que dans la réponse. Un appel esquissé pendant le raisonnement n'est pas un appel
+
+### **Sortie du Raisonnement**
+
+Avec le raisonnement activé (thinking), `/api/chat` et `/api/generate` envoient le texte de raisonnement à part de la réponse, comme Ollama : dans `message.thinking` sur `/api/chat` et dans `thinking` sur `/api/generate`, dans une réponse sans streaming et dans chaque morceau de flux qui porte du raisonnement. Le champ est omis quand il n'y a pas de raisonnement. `content` (`response` sur `/api/generate`) ne contient que la réponse, et les balises `<think>` et `</think>` du raisonnement ne sont pas envoyées. Le raisonnement commence quand le prompt se termine par `<think>` ou quand le modèle écrit `<think>` en premier. Un modèle qui n'écrit pas `<think>` après un prompt qui ne se termine pas par `<think>` ne donne qu'une réponse. Avec le raisonnement désactivé, rien ne change.
+
+```json
+{
+  "model": "qwen3.5:2b",
+  "message": {
+    "role": "assistant",
+    "content": "Il fait beau à Paris.",
+    "thinking": "L'utilisateur demande la météo à Paris."
+  },
+  "done_reason": "stop",
+  "done": true
+}
+```
+
+Sur `/v1/chat/completions` le raisonnement est `reasoning`, dans `message` et dans chaque `delta` du flux. `/v1/completions` laisse le raisonnement hors de `text`. Détails : `ollama-compatibility.md`, section "Thinking".
 
 Pour la documentation complète, des exemples et le dépannage, voir le [Guide d'Appel d'Outils](./tools.md).
 

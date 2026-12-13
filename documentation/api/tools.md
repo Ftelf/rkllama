@@ -240,12 +240,14 @@ RKLLama uses a multi-stage detection system:
 
 ### Tool Calls with Thinking
 
-With thinking on (`think` / `enable_thinking` in the request, `true` or a level such as `"high"`, a `/v1` reasoning effort that turns thinking on, `ENABLE_THINKING` in the Modelfile, or, with none of these, a model whose chat template reads `enable_thinking`; see `ollama-compatibility.md`, "Thinking"), calls are searched only in the text after the first `</think>`, streamed or not:
+With thinking on (`think` / `enable_thinking` in the request, `true` or a level such as `"high"`, a `/v1` reasoning effort that turns thinking on, `ENABLE_THINKING` in the Modelfile, or, with none of these, a model whose chat template reads `enable_thinking`; see `ollama-compatibility.md`, "Thinking"), the thinking text is split from the answer as Ollama does, and calls are searched only in the answer, streamed or not:
 
+- The thinking starts when the rendered prompt ends with `<think>`, or when the model writes `<think>` before any other text. Its text is in `message.thinking` (`reasoning` on `/v1/chat/completions`), not in `content`, and its `<think>` and `</think>` tags are not sent. A model that writes no `<think>` after a prompt that does not end with it gives no thinking: its whole text is the answer. The field is left out when there is no thinking.
 - A call the model only drafts inside `<think>` is not a call: no `tool_calls`, `done_reason: "stop"`.
-- An answer that ends without `</think>` (e.g. cut by the token limit while thinking) has no calls.
-- Without streaming, a tool-call answer has no thinking text in `content`. An answer without a call keeps it, as before.
-- With streaming, the thinking is sent as `content` chunks as it arrives, before the tool chunk (there is no separate `thinking` field).
+- An answer whose thinking started and that ends without `</think>` (for example cut by the token limit while thinking) is all thinking and has no calls.
+- A tool-call answer keeps its thinking in `message.thinking`. Its `content` follows the rules above: empty for the JSON form, and in a non-streamed answer the text around the XML blocks.
+- With streaming, the thinking is sent in `thinking` chunks as it arrives, before the tool chunk.
+- A client that sends an assistant message back with its `thinking` keeps that reasoning in the prompt: rkllama passes it to the chat template as `reasoning_content`, which a template such as Qwen3.5's renders for the turns of a tool loop.
 
 ## Complete Examples
 
