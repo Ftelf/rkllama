@@ -24,6 +24,10 @@ CYAN = "\033[36m"
 PORT = rkllama.config.get("server", "port")
 API_URL = f"http://127.0.0.1:{PORT}/"
 
+# The legacy /pull route needs username/repo_id/model_file.rkllm; the client
+# splits off the last part as the custom name.
+PULL_USAGE = "username/repo_id/model_file.rkllm/custom_model_name"
+
 
 # Displays the help menu with all available commands.
 def print_help():
@@ -33,7 +37,7 @@ def print_help():
     print(f"{YELLOW}serve{RESET}                    : Starts the server.")
     print(f"{YELLOW}list{RESET}                     : Lists all available models on the server.")
     print(f"{YELLOW}info{RESET}                     : Show informations for a specific model.")
-    print(f"{YELLOW}pull hf/model/file.rkllm{RESET} : Downloads a model via a file from Hugging Face.")
+    print(f"{YELLOW}pull {PULL_USAGE}{RESET} : Downloads a model via a file from Hugging Face.")
     print(f"{YELLOW}rm model.rkllm{RESET}           : Remove the model.")
     print(f"{YELLOW}load model.rkllm{RESET}         : Loads a specific model.")
     print(f"{YELLOW}unload model.rkllm{RESET}       : Unloads a specific model.")
@@ -291,10 +295,21 @@ def send_message(model, message):
 
 # Function for remove model
 def remove_model(model):
-    response_rm = requests.delete(API_URL + "rm", json={"model": model})
+    try:
+        response_rm = requests.delete(API_URL + "rm", json={"model": model})
+    except requests.RequestException as e:
+        print(f"{RED}Query error: {e}{RESET}")
+        return
 
     if response_rm.status_code == 200:
         print(f"{GREEN}The model has been successfully deleted!{RESET}")
+    else:
+        try:
+            body = response_rm.json()
+        except ValueError:
+            body = None
+        error = body.get('error', response_rm.text) if isinstance(body, dict) else response_rm.text
+        print(f"{RED}Error removing model: {response_rm.status_code} - {error}{RESET}")
 
 
 # Function for download model
@@ -308,6 +323,9 @@ def pull_model(model):
         model = repo.strip() + "/" + filename.strip()
     else:
         # Received format: punchnox/Tinnyllama-1.1B-rk3588-rkllm-1.1.4/TinyLlama-1.1B-Chat-v1.0-rk3588-w8a8-opt-0-hybrid-ratio-0.5.rkllm/tinyllama-chat:1.1b
+        if len(model.split("/")) < 4:
+            print(f"{RED}Error: Use pull {PULL_USAGE}{RESET}")
+            return
         model, model_name = model.rsplit("/", 1)
 
     try:
@@ -325,11 +343,17 @@ def pull_model(model):
             sys.stdout.write(text)
             sys.stdout.flush()
 
-        # Progress bar
+        # Progress bar. The status check above catches a non-200 answer. The
+        # route reports a failure inside a 200 stream as a text line that
+        # starts with "Error".
+        failed = False
         for line in response.iter_lines(decode_unicode=True):
             if line:
                 line = line.strip()
-                if line.endswith('%'):  # Checks if the line contains a percentage
+                if line.startswith("Error"):
+                    failed = True
+                    print(f"\n{RED}{line}{RESET}")
+                elif line.endswith('%'):  # Checks if the line contains a percentage
                     try:
                         progress = int(line.strip('%'))
                         update_progress(progress)
@@ -338,7 +362,8 @@ def pull_model(model):
                 else:
                     print(f"\n{line}")  # Displays other messages
 
-        print(f"\n{GREEN}Download complete.{RESET}")
+        if not failed:
+            print(f"\n{GREEN}Download complete.{RESET}")
     except requests.RequestException as e:
         print(f"Error connecting to server: {e}")
 
@@ -629,10 +654,12 @@ def main():
         if len(sys.argv) < 3:
             print(f"{RED}Error: You must specify the model name to chat.{RESET}")
             return
-        elif len(sys.argv) == 3:
-            if load_model(sys.argv[2]):
-                chat(sys.argv[2])
-            
+        elif len(sys.argv) > 3:
+            print(f"{RED}Error: run takes one model name.{RESET}")
+            return
+        if load_model(sys.argv[2]):
+            chat(sys.argv[2])
+
     elif command == "rm":
         if len(sys.argv) < 3:
             print(f"{RED}Error: You must specify the model name.{RESET}")
