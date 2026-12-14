@@ -1957,10 +1957,9 @@ def forward_request_to_llama_cpp_worker(is_openai_request,request):
 # Default route
 @app.route('/', methods=['GET'])
 def default_route():
-    return jsonify({
-        "message": "Welcome to RKLLama with Ollama API compatibility!",
-        "github": "https://github.com/notpunhnox/rkllama"
-    }), 200
+    # Ollama answers GET / with this text and HEAD / with status 200 and no body
+    # (server/routes.go); Flask adds HEAD to this GET route
+    return Response("Ollama is running", status=200, mimetype="text/plain")
 
 # Launch function
 def main():

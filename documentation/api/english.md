@@ -415,15 +415,12 @@ For complete documentation, see the [Tool Calling Guide](./tools.md).
 
 ### **7. GET /**
 #### **Description**
-Displays a welcome message and a link to the GitHub project.
+Answers `Ollama is running` as plain text, as Ollama does. A client can use it to check that the server runs. `HEAD /` answers the same status without a body.
 
 #### **Response**
-- **200 OK**:
-  ```json
-  {
-    "message": "Welcome to RK-LLama!",
-    "github": "https://github.com/notpunhnox/rkllama"
-  }
+- **200 OK** (`Content-Type: text/plain; charset=utf-8`):
+  ```text
+  Ollama is running
   ```
 
 #### **Example**

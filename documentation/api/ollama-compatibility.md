@@ -8,8 +8,9 @@ RKLLAMA now implements an Ollama-compatible API, providing an interface that mat
 
 | Endpoint | Method | Description | Status |
 |----------|--------|-------------|--------|
+| `/` | GET, HEAD | Answers `Ollama is running` (plain text) | ✅ |
 | `/api/tags` | GET | List available models | ✅ |
-| `/api/version` | GET | Get API version (Dummy version to fix some apps) | ✅ |
+| `/api/version` | GET, HEAD | Get API version (Dummy version to fix some apps) | ✅ |
 | `/api/show` | POST | Show model information | ✅ |
 | `/api/create` | POST | Create model from Modelfile (`model` + `modelfile` only, see "Important Differences") | ⚠️ Basic implementation |
 | `/api/pull` | POST | Pull a model | ⚠️ Basic implementation |

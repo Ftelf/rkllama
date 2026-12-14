@@ -415,15 +415,12 @@ Pour la documentation complète, des exemples et le dépannage, voir le [Guide d
 
 ### **7. GET /**
 #### **Description**
-Affiche un message de bienvenue et un lien vers le projet GitHub.
+Répond `Ollama is running` en texte brut, comme Ollama. Un client peut l'utiliser pour vérifier que le serveur fonctionne. `HEAD /` répond avec le même code, sans corps.
 
 #### **Réponse**
-- **Code 200** :
-  ```json
-  {
-    "message": "Bienvenue sur RK-LLama !",
-    "github": "https://github.com/notpunhnox/rkllama"
-  }
+- **Code 200** (`Content-Type: text/plain; charset=utf-8`) :
+  ```text
+  Ollama is running
   ```
 
 #### **Exemple**
