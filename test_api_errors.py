@@ -59,9 +59,9 @@ def test_protocol_of_a_path(errors, path, protocol):
     assert errors.protocol_of(path) == protocol
 
 
-def test_an_api_error_has_server_error_defaults(errors):
+def test_an_api_error_has_api_error_defaults(errors):
     err = errors.ApiError(500, "boom")
-    assert (err.status, err.message, err.type, err.code, err.param, err.headers) == (500, "boom", "server_error", None, None, None)
+    assert (err.status, err.message, err.type, err.code, err.param, err.headers) == (500, "boom", "api_error", None, None, None)
     assert str(err) == "boom"
 
 
@@ -78,7 +78,7 @@ def test_error_body_openai_is_an_error_response(errors):
 
 def test_error_body_openai_defaults_have_null_param_and_code(errors):
     assert errors.error_body("openai", errors.ApiError(503, "busy")) == {
-        "error": {"message": "busy", "type": "server_error", "param": None, "code": None}}
+        "error": {"message": "busy", "type": "api_error", "param": None, "code": None}}
 
 
 # --- every error site of server_utils.py --------------------------------------------------
@@ -119,18 +119,18 @@ def assert_bodies(sm, err, status, message, openai_error, headers=None):
     assert errors.error_body("openai", err) == {"error": dict(message=message, **openai_error)}
 
 
-SERVER_ERROR = {"type": "server_error", "param": None, "code": None}
+API_ERROR = {"type": "api_error", "param": None, "code": None}
 
 
 def test_no_free_model_slot_is_503(sm):
     busy = sm.ModelSlotsBusy("all model slots are taken")
     err = raised(sm, ScriptedManager([], "finished", load_error=busy), chat(sm))
-    assert_bodies(sm, err, 503, "all model slots are taken", SERVER_ERROR)
+    assert_bodies(sm, err, 503, "all model slots are taken", API_ERROR)
 
 
 def test_a_failed_load_is_500(sm):
     err = raised(sm, ScriptedManager([], "finished", load_error="no memory"), generate(sm))
-    assert_bodies(sm, err, 500, "Failed to load model 'qwen-test': no memory", SERVER_ERROR)
+    assert_bodies(sm, err, 500, "Failed to load model 'qwen-test': no memory", API_ERROR)
 
 
 @pytest.mark.parametrize("name, param", [("chat", "messages"), ("generate", "prompt")])
@@ -146,7 +146,7 @@ def test_a_prompt_longer_than_the_context_is_400_invalid_request(sm, name, param
 def test_a_worker_error_of_a_complete_answer_is_500(sm, name):
     call = chat(sm) if name == "chat" else generate(sm)
     err = raised(sm, ScriptedManager([], "error"), call)
-    assert_bodies(sm, err, 500, "the model failed", SERVER_ERROR)
+    assert_bodies(sm, err, 500, "the model failed", API_ERROR)
 
 
 @pytest.mark.parametrize("name", ["chat", "generate"])
@@ -156,14 +156,14 @@ def test_a_worker_timeout_is_504_with_no_retry(sm, name, stream):
     err = raised(sm, ScriptedManager([], "timeout"), call)
     timeout = int(sm.rkllama.config.get("model", "max_seconds_waiting_worker_response"))
     assert_bodies(sm, err, 504, sm.worker_timeout_message("qwen-test", timeout),
-                  {"type": "server_error", "param": None, "code": "timeout"}, TIMEOUT_HEADERS)
+                  {"type": "api_error", "param": None, "code": "timeout"}, TIMEOUT_HEADERS)
 
 
 def test_an_embed_timeout_is_504_with_no_retry(sm):
     err = raised(sm, EmbeddingManager([], "timeout"), embed(sm))
     timeout = int(sm.rkllama.config.get("model", "max_seconds_waiting_worker_response"))
     assert_bodies(sm, err, 504, sm.worker_timeout_message("qwen-test", timeout),
-                  {"type": "server_error", "param": None, "code": "timeout"}, TIMEOUT_HEADERS)
+                  {"type": "api_error", "param": None, "code": "timeout"}, TIMEOUT_HEADERS)
 
 
 class WordTokenizer:
@@ -188,12 +188,12 @@ def test_an_embed_worker_error_is_500(sm):
             return pipe
 
     err = raised(sm, ErrorPipeManager([], "finished"), embed(sm))
-    assert_bodies(sm, err, 500, "no vector", SERVER_ERROR)
+    assert_bodies(sm, err, 500, "no vector", API_ERROR)
 
 
 def test_an_embed_worker_that_closed_its_pipe_is_500(sm):
     err = raised(sm, EmbeddingManager([], "dead"), embed(sm))
-    assert_bodies(sm, err, 500, "the worker exited", SERVER_ERROR)
+    assert_bodies(sm, err, 500, "the worker exited", API_ERROR)
 
 
 def test_a_client_gone_before_the_first_token_is_still_a_returned_499(sm, monkeypatch):
@@ -245,8 +245,8 @@ def test_one_handler_is_registered_for_api_error(server):
 @pytest.mark.parametrize("path, body", [
     ("/api/chat", {"error": "late"}),
     ("/api/embed", {"error": "late"}),
-    ("/v1/chat/completions", {"error": {"message": "late", "type": "server_error", "param": None, "code": "timeout"}}),
-    ("/v1/embeddings", {"error": {"message": "late", "type": "server_error", "param": None, "code": "timeout"}}),
+    ("/v1/chat/completions", {"error": {"message": "late", "type": "api_error", "param": None, "code": "timeout"}}),
+    ("/v1/embeddings", {"error": {"message": "late", "type": "api_error", "param": None, "code": "timeout"}}),
 ])
 def test_the_handler_answers_in_the_shape_of_the_request_path(server, monkeypatch, path, body):
     monkeypatch.setattr(server, "request", types.SimpleNamespace(path=path))
@@ -302,7 +302,7 @@ def test_a_route_turns_any_other_exception_into_a_500_api_error(server, monkeypa
     boom = RuntimeError("boom")
     with pytest.raises(server.ApiError) as info:
         _route_with_handler(server, monkeypatch, route, handler_name, path, data, boom)
-    assert (info.value.status, info.value.message, info.value.type) == (500, "boom", "server_error")
+    assert (info.value.status, info.value.message, info.value.type) == (500, "boom", "api_error")
     assert (info.value.param, info.value.code, info.value.headers) == (None, None, None)
     assert info.value.__cause__ is boom
 
@@ -329,7 +329,7 @@ def _route(server, monkeypatch, route, path, data):
     return getattr(server, route)()
 
 
-def assert_api_error(err, status, message, type="server_error", param=None):
+def assert_api_error(err, status, message, type="api_error", param=None):
     assert (err.status, err.message, err.type, err.param, err.code, err.headers) == (status, message, type, param, None, None)
 
 
@@ -628,7 +628,8 @@ def test_a_gguf_model_without_llamacpp_is_404_server_error(server, manager, monk
     with pytest.raises(server.ApiError) as info:
         server.forward_request_to_llama_cpp_worker(True, _gguf_chat())
     assert_api_error(info.value, 404,
-                     "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server")
+                     "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server",
+                     "server_error")    # kept as server_error on purpose until issue #104 decides the status and type
     assert (manager.begin_calls, manager.end_calls) == (0, 0)
     assert [r.getMessage() for r in caplog.records if r.name == "rkllama.server"] == [
         "llama-server bin directory not exists defined"]
@@ -768,7 +769,7 @@ def test_a_failing_openai_conversion_ends_in_the_route_catch_all(server, monkeyp
     monkeypatch.setattr(server, converter, convert)
     with pytest.raises(server.ApiError) as info:
         getattr(server, route)()
-    assert (info.value.status, info.value.message, info.value.type) == (500, "convert failed", "server_error")
+    assert (info.value.status, info.value.message, info.value.type) == (500, "convert failed", "api_error")
     assert info.value.__cause__ is failure
 
 

@@ -24,7 +24,7 @@ class ApiError(Exception):
     are the OpenAI Error fields (only a /v1 answer shows them); ``headers`` go out with
     the answer on both protocols."""
 
-    def __init__(self, status, message, type="server_error", code=None, param=None, headers=None):
+    def __init__(self, status, message, type="api_error", code=None, param=None, headers=None):
         super().__init__(message)
         self.status = status
         self.message = message

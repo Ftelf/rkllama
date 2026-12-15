@@ -1790,7 +1790,8 @@ def forward_request_to_llama_cpp_worker(is_openai_request,request):
     # Check if llama.cpp directory exists defined
     if not rkllama.config.get_path("llamacpp"):
         logger.exception("llama-server bin directory not exists defined")
-        raise ApiError(404, "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server")
+        raise ApiError(404, "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server",
+                       type="server_error")  # type and status: issue #104
     
     # Get the data of the request
     data = request.get_json(force=True)

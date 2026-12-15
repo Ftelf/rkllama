@@ -6,8 +6,9 @@ Before the fix the exception left the stream generator, and Werkzeug cut the chu
 (the client saw a broken transfer, no error). Now (option B, decided by @Ftelf 2026-12-11):
 the stream ends with one Ollama error line, `{"error": <fixed text>}` (Ollama v0.40.21
 docs/api/errors.mdx, "Errors that occur while streaming"), which /v1 turns into its error
-frame, as for a worker error. The text is fixed, because an exception text can hold server
-paths (issue #160); the traceback goes to the server log, and the request ends as error.
+frame and `[DONE]` (issue #227), as for a worker error. The text is fixed, because an
+exception text can hold server paths (issue #160); the traceback goes to the server log, and
+the request ends as error.
 
 Deviation from Ollama, on purpose: an exception before the first chunk also gives the
 error line (status 200), not a 500, as a timeout during chat's held-back phase already does.
@@ -32,10 +33,18 @@ def _raise(*args, **kwargs):
 
 def _error_message(chunk, openai):
     if openai:
-        assert chunk["error"]["type"] == "server_error" and chunk["error"]["param"] is None, chunk
+        assert chunk["error"]["type"] == "api_error" and chunk["error"]["param"] is None, chunk
         return chunk["error"]["message"]
     assert list(chunk) == ["error"], chunk
     return chunk["error"]
+
+
+def _without_done(chunks, openai):
+    """On /v1, the stream without its closing [DONE] (exactly one). An /api stream is returned as it is."""
+    if openai:
+        assert chunks[-1] == "[DONE]" and chunks.count("[DONE]") == 1, chunks
+        return chunks[:-1]
+    return chunks
 
 
 def _assert_logged_with_traceback(caplog):
@@ -55,9 +64,10 @@ def test_an_exception_after_the_tokens_ends_the_stream_with_one_error_line(sm, c
     chunks = read_stream(call(sm, name, manager, openai), openai)
 
     assert [text_of(c, name, openai) for c in chunks[:2]] == ["Hel", "lo"]
-    assert len(chunks) == 3, chunks          # the two tokens and the error, nothing after it
+    # the two tokens and the error, nothing after it but [DONE] on /v1 (issue #227)
+    chunks = _without_done(chunks, openai)
+    assert len(chunks) == 3, chunks
     assert _error_message(chunks[-1], openai) == FIXED
-    assert "[DONE]" not in chunks
     assert SECRET not in repr(chunks)
     assert end_line(caplog)["outcome"] == "error"   # not the finished set before the final chunk
     _assert_logged_with_traceback(caplog)
@@ -68,7 +78,7 @@ def test_an_exception_before_the_first_chunk_gives_only_the_error_line(sm, caplo
     monkeypatch.setattr(sm.ChatEndpointHandler, "format_streaming_chunk", staticmethod(_raise))
     monkeypatch.setattr(sm.GenerateEndpointHandler, "format_streaming_chunk", staticmethod(_raise))
     manager = ScriptedManager(["Hel", "lo"], "finished")
-    chunks = read_stream(call(sm, name, manager, openai), openai)
+    chunks = _without_done(read_stream(call(sm, name, manager, openai), openai), openai)
 
     assert len(chunks) == 1, chunks
     assert _error_message(chunks[0], openai) == FIXED

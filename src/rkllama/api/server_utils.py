@@ -50,7 +50,7 @@ def worker_timeout_message(model_name, timeout):
 
 def worker_timeout_error(model_name, timeout):
     """The error for a worker that did not answer in time, for the caller to raise: status
-    WORKER_TIMEOUT_STATUS, OpenAI type ``server_error`` and code ``timeout`` (issue #69:
+    WORKER_TIMEOUT_STATUS, OpenAI type ``api_error`` and code ``timeout`` (issue #69:
     the server's error handler picks the body shape).
 
     ``x-should-retry: false`` stops the automatic retries of the OpenAI SDKs (they retry
