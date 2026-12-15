@@ -336,6 +336,47 @@ def test_unloading_a_model_wakes_a_waiting_load(env, monkeypatch):
     assert outcome == {"result": True}, outcome
 
 
+def test_load_does_not_sleep_when_the_busy_model_ends_before_the_wait(env, monkeypatch):
+    """Missed wakeup (issue #86): _make_room_for sees every model busy and returns the
+    state generation; the request then ends before _wait_for_free_domain takes the
+    condition lock. Its notify_all has no sleeper to wake, so a wait that did not compare
+    the generation first would sleep until the deadline although the busy model is now idle
+    and can be unloaded.
+    The end of the request is injected at exactly that point (right after the real
+    _make_room_for returned (None, generation)); the load must not call wait at all."""
+    _limit_models(env, monkeypatch, 1)
+    created = []
+    _use_fake_workers(env, monkeypatch, created)
+    _loaded(env, "a", 1, 5)
+    assert env.manager.begin_request("a")
+
+    real_make_room = env.manager._make_room_for
+    room_calls = []
+
+    def make_room_then_end_the_request(model_name):
+        result = real_make_room(model_name)
+        room_calls.append(result)
+        if len(room_calls) == 1:
+            env.manager.end_request("a")  # bumps the generation and notifies, before any waiter exists
+        return result
+
+    waits = []
+    monkeypatch.setattr(env.manager, "_make_room_for", make_room_then_end_the_request)
+    # The only _workers_cond.wait inside add_worker is the one of _wait_for_free_domain; a recorder that returns
+    # at once keeps a regression bounded (the load still finishes) instead of sleeping to the deadline
+    monkeypatch.setattr(env.manager._workers_cond, "wait", lambda timeout=None: waits.append(timeout) or True)
+
+    thread, outcome = _start_load(env, "b")
+    thread.join(5)
+
+    assert not thread.is_alive(), "the load never finished"
+    assert room_calls and room_calls[0][0] is None, f"the first look must find every model busy: {room_calls}"
+    assert outcome == {"result": True}, outcome
+    assert waits == [], f"the load slept ({waits}) although the busy model ended before the wait"
+    assert len(room_calls) == 2, f"expected one busy look and one retry, got {room_calls}"
+    assert set(env.manager.workers) == {"b"}
+
+
 def test_load_gives_up_with_clear_error_when_all_models_stay_busy(env, monkeypatch):
     _limit_models(env, monkeypatch, 1)
     created = []
