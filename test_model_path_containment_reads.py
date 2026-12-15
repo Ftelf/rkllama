@@ -240,10 +240,11 @@ def test_rknn_routes_reject_a_name_outside_the_models_dir_with_400(server, monke
 
 
 @pytest.mark.parametrize("route, path", RKNN_ROUTES[1:], ids=[p for _, p in RKNN_ROUTES[1:]])
-def test_rknn_audio_routes_still_load_a_valid_name_without_its_namespace(server, monkeypatch, spies,
+def test_rknn_audio_routes_still_load_a_valid_name_without_its_namespace(server, manager, monkeypatch, spies,
                                                                          rknn_handlers, route, path):
+    # The route loads the model through the busy-marked loader (issue #25) and releases the mark
     _call(server, monkeypatch, route, _rknn_request(path, "ns/good"))
-    assert spies["load_model"].calls == [("good",)]
+    assert (manager.begin_calls, manager.end_calls, manager.busy) == (1, 1, {"good": 0})
 
 
 def test_image_route_still_hands_a_valid_name_without_its_namespace_to_the_handler(server, monkeypatch, spies,

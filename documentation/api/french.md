@@ -439,7 +439,7 @@ curl -X GET http://localhost:8080/
 - **404 `Image not found`** : `GET /files/<model>/images/<file>` quand le modèle n'a pas ce fichier image (fichier absent, répertoire, `.` ou `..`, nom contenant un octet NUL ou plus long que 255 octets), ou que le modèle n'a pas de répertoire ou pas de dossier `images/`. Un nom de modèle invalide donne le 400 ci-dessus, pas ce 404.
 - **500** : Erreur interne au serveur.
 - **504** : le processus (worker) du modèle n'a pas répondu dans le délai `max_seconds_waiting_worker_response` (endpoints Ollama `/api/*` et OpenAI `/v1/*` ; en streaming seulement si aucun token n'a encore été envoyé, sinon le flux se termine par une ligne d'erreur). Envoyé avec l'en-tête `x-should-retry: false` ; détails dans `ollama-compatibility.md`, section "Worker timeouts".
-- Sur `/v1/*`, le corps d'erreur d'une requête de chat, de complétion ou d'embedding (modèles rkllm et `.gguf`) et de `/v1/models/<id>` est un objet d'erreur OpenAI (`message`, `type`, `param`, `code`) ; détails dans `ollama-compatibility.md`, section "Errors on /v1".
+- Sur `/v1/*`, le corps d'erreur d'une requête de chat, de complétion ou d'embedding (modèles rkllm et `.gguf`), d'une requête de synthèse vocale, de transcription ou de traduction (modèles RKNN) et de `/v1/models/<id>` est un objet d'erreur OpenAI (`message`, `type`, `param`, `code`) ; détails dans `ollama-compatibility.md`, section "Errors on /v1".
 
 ---
 

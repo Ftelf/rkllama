@@ -2262,20 +2262,28 @@ class WorkerManager:
             # Prepare the input for the vision encoder
             model_input = (model_encoder_path, images, image_width, image_height)
 
-            # Send the Encoder task of the image
-            parent_pipe = self.send_task(model_name, (WORKER_TASK_VISION_ENCODER,None, None, model_input, None))  
+            # Send the Encoder task of the image. The pipe watches the worker's process, so a
+            # worker that exits ends the wait at once (issue #25). The caller's request holds
+            # the busy mark, so this pipe releases nothing
+            worker = self.workers[model_name]
+            parent_pipe = TrackedConnection(
+                self._send_task_to(worker, model_name, (WORKER_TASK_VISION_ENCODER,None, None, model_input, None)),
+                None, worker)
 
             # Wait to confirm output of the image encoder
-            if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
-                image_embed = parent_pipe.recv()
-                # Close the parent connection
-                parent_pipe.close()
-            else:
-                # Error ENcoding the image. Return
-                logger.error(f"No response received by the Worker of the model {model_name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
-                # Close the parent connection
-                parent_pipe.close()
+            try:
+                if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
+                    image_embed = parent_pipe.recv()
+                else:
+                    # Error ENcoding the image. Return
+                    logger.error(f"No response received by the Worker of the model {model_name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
+                    return None
+            except (EOFError, OSError) as e:
+                logger.error(f"The vision encoder task of model {model_name} failed: {e}")
                 return None
+            finally:
+                # Close the parent connection
+                parent_pipe.close()
             
             if isinstance(image_embed, str) and image_embed ==  WORKER_TASK_ERROR:
                 return None
@@ -2331,121 +2339,67 @@ class WorkerManager:
         return image_list
 
 
-    def generate_speech(self, model_name, model_dir, input,voice,response_format,stream_format,speed) -> None:
+    def _run_rknn_task(self, model_name, task, what):
+        """Send an RKNN task and return the worker's answer (issue #25). The model stays busy
+        until this returns or raises: the pipe is closed on every path. Raises TimeoutError when the worker does not answer within
+        max_seconds_waiting_worker_response, and RuntimeError when the model is not loaded,
+        the worker reports an error, or the worker exits without a result."""
+        timeout = int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))
+        # The model stays busy until the returned pipe is closed
+        parent_pipe = self._send_tracked_task(model_name, task)
+        try:
+            if not parent_pipe.poll(timeout):
+                logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
+                raise TimeoutError(f"The worker of model '{model_name}' did not answer the {what} task within {timeout} seconds.")
+            try:
+                answer = parent_pipe.recv()
+            except (EOFError, OSError) as e:
+                logger.error(f"The {what} task of model {model_name} failed: {e}")
+                raise RuntimeError(f"The worker of model '{model_name}' failed the {what} task. Check the rkllama server log.") from e
+        finally:
+            # Close the parent connection (ends the busy mark on every path)
+            parent_pipe.close()
+
+        if isinstance(answer, str) and answer == WORKER_TASK_ERROR:
+            logger.error(f"The worker of model {model_name} reported an error for the {what} task.")
+            raise RuntimeError(f"The worker of model '{model_name}' failed the {what} task. Check the rkllama server log.")
+        return answer
+
+    def generate_speech(self, model_name, model_dir, input,voice,response_format,stream_format,speed):
         """
-        Send a generate speech task to the corresponding model worker
-        
+        Send a generate speech task to the corresponding model worker and return the audio.
+        Raises as _run_rknn_task does.
+
         Args:
             model_name (str): Worker name to send the task.
             model_dir (str): Model directory name to invoke
         """
         model_input = (model_dir, input,voice,response_format,stream_format,speed)
-        
-        if model_name in self.workers.keys():
-            # The model stays busy until the returned pipe is closed
-            parent_pipe = self._send_tracked_task(model_name, (WORKER_TASK_GENERATE_SPEECH, model_input))    
-            
-            # Wait for output 
-            try:
-                if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
-                    audio = parent_pipe.recv()
-                else:
-                    # Error Generating the speech. Return
-                    logger.error(f"No response received by the Worker of the model {model_name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
-                    return None
-            finally:
-                # Close the parent connection (ends the busy mark on every path)
-                parent_pipe.close()
-            
-            if isinstance(audio, str) and audio ==  WORKER_TASK_ERROR:
-                # Error Generating the speech. Return
-                return None
+        return self._run_rknn_task(model_name, (WORKER_TASK_GENERATE_SPEECH, model_input), "speech")
 
-            # Return the audio
-            return audio
-        
-        return None
-    
-    def generate_transcription(self, model_name, model_dir, file, language, response_format) -> None:
+    def generate_transcription(self, model_name, model_dir, file, language, response_format):
         """
-        Send a generate transcription task to the corresponding model worker
-        
+        Send a generate transcription task to the corresponding model worker and return the text.
+        Raises as _run_rknn_task does.
+
         Args:
             model_name (str): Worker name to send the task.
             model_dir (str): Model directory name to invoke
- 
         """
-
-        # Prepare the input for stt
         model_input = (model_dir, file, language)
-        
-        # Send the inference task of the Transcription
-        if model_name in self.workers.keys():
-            # The model stays busy until the returned pipe is closed
-            parent_pipe = self._send_tracked_task(model_name, (WORKER_TASK_GENERATE_TRANSCRIPTION, model_input))    
-            
-            # Wait for output 
-            try:
-                if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
-                    text = parent_pipe.recv()
-                else:
-                    # Error Generating the transcription. Return
-                    logger.error(f"No response received by the Worker of the model {model_name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
-                    return None
-            finally:
-                # Close the parent connection (ends the busy mark on every path)
-                parent_pipe.close()
+        return self._run_rknn_task(model_name, (WORKER_TASK_GENERATE_TRANSCRIPTION, model_input), "transcription")
 
-            if isinstance(text, str) and text ==  WORKER_TASK_ERROR:
-                # Error Generating the transcription. Return
-                return None
-
-            # Return the transcription
-            return text
-        
-        return None
-    
-
-    def generate_translation(self, model_name, model_dir, file, language, response_format) -> None:
+    def generate_translation(self, model_name, model_dir, file, language, response_format):
         """
-        Send a generate translation task to the corresponding model worker
-        
+        Send a generate translation task to the corresponding model worker and return the text.
+        Raises as _run_rknn_task does.
+
         Args:
             model_name (str): Worker name to send the task.
             model_dir (str): Model directory name to invoke
- 
         """
-
-        # Prepare the input for stt
         model_input = (model_dir, file, language)
-
-        # Send the inference task of the Translation
-        if model_name in self.workers.keys():
-            # The model stays busy until the returned pipe is closed
-            parent_pipe = self._send_tracked_task(model_name, (WORKER_TASK_GENERATE_TRANSLATION, model_input))    
-            
-            # Wait for output 
-            try:
-                if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
-                    text = parent_pipe.recv()
-                else:
-                    # Error Generating the translation. Return
-                    logger.error(f"No response received by the Worker of the model {model_name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
-                    return None
-            finally:
-                # Close the parent connection (ends the busy mark on every path)
-                parent_pipe.close()
-
-            if isinstance(text, str) and text ==  WORKER_TASK_ERROR:
-                # Error Generating the translation. Return
-                return None
-
-            # Return the translation
-            return text
-        
-        return None
-    
-
+        return self._run_rknn_task(model_name, (WORKER_TASK_GENERATE_TRANSLATION, model_input), "translation")
 
     def get_finished_inference_token(self):
         """
