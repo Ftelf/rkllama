@@ -175,16 +175,16 @@ Enter selection (1-2):
 
 ## Errors on /v1
 
-An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message. The `type` of a 5xx error that rkllama makes is `api_error`, as Ollama's `openai.NewError` gives for any status but 400 and 404 (`openai/openai.go`). The `.gguf` row with 404 keeps `server_error` until issue #104 decides its status and type. On `/v1`, a non-stream error answer of llama-server itself passes through with its own status and body. A streamed one does not yet (issue #73):
+An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), a speech, transcription or translation request (RKNN models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message. The `type` of a 5xx error that rkllama makes is `api_error`, as Ollama's `openai.NewError` gives for any status but 400 and 404 (`openai/openai.go`). The `.gguf` row with 404 keeps `server_error` until issue #104 decides its status and type. On `/v1`, a non-stream error answer of llama-server itself passes through with its own status and body. A streamed one does not yet (issue #73):
 
 | Error | Status | `type` | `param` | `code` |
 |---|---|---|---|---|
 | No model slot freed up in time (also `.gguf`) | 503 | `api_error` | `null` | `null` |
-| The model failed to load (also `.gguf`) | 500 | `api_error` | `null` | `null` |
+| The model failed to load (also `.gguf` and the RKNN audio routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`) | 500 | `api_error` | `null` | `null` |
 | Prompt longer than the context (`/v1/chat/completions`) | 400 | `invalid_request_error` | `"messages"` | `null` |
 | Prompt longer than the context (`/v1/completions`) | 400 | `invalid_request_error` | `"prompt"` | `null` |
-| The worker reported an error (non-stream answer) | 500 | `api_error` | `null` | `null` |
-| Worker timeout (see "Worker timeouts") | 504 | `api_error` | `null` | `"timeout"` |
+| The worker reported an error, or exited without a result (non-stream answer; also the RKNN audio routes. After a worker exited, the next request loads the model again) | 500 | `api_error` | `null` | `null` |
+| Worker timeout (see "Worker timeouts"; also the RKNN audio routes) | 504 | `api_error` | `null` | `"timeout"` |
 | Embedding input too long with `"truncate": false` | 400 | `invalid_request_error` | `"input"` | `null` |
 | Embedding failed, or the worker closed its connection | 500 | `api_error` | `null` | `null` |
 | Body that is not valid JSON, empty, or JSON that is not an object (`null`, `[]`, `"x"`) (all three routes; message `Request body must be a JSON object`) | 400 | `invalid_request_error` | `null` | `null` |
@@ -227,7 +227,7 @@ Each loaded model answers through its own worker process. When the worker sends 
 - `/api/generate`, `/api/chat` with `"stream": false`, and with `"stream": true` when no token was sent yet: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`, never the timeout text as the model's answer. Text generated before the timeout is dropped: a non-stream answer is complete or an error.
 - `/v1/chat/completions`, `/v1/completions`, under the same conditions: the OpenAI error object below.
 - `/api/embed`, `/api/embeddings`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`. With a list `input`, a timeout on any entry fails the whole request (no partial list of vectors) and the entries after it are not sent.
-- `/v1/embeddings`, and the `/v1` routes above (non-stream, or a stream before its first token): an OpenAI error object, `{"error": {"message": "...", "type": "api_error", "param": null, "code": "timeout"}}`.
+- `/v1/embeddings`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, and the `/v1` routes above (non-stream, or a stream before its first token): an OpenAI error object, `{"error": {"message": "...", "type": "api_error", "param": null, "code": "timeout"}}`.
 
 `.gguf` models are outside this section: their requests are proxied to llama-server with a fixed connect/read timeout of 120 s, which `max_seconds_waiting_worker_response` does not change. The key still bounds the wait for a free model slot and for llama-server to start.
 

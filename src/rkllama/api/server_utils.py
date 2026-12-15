@@ -60,6 +60,18 @@ def worker_timeout_error(model_name, timeout):
                     code="timeout", headers={"x-should-retry": "false"})
 
 
+def rknn_task_result(model_name, run):
+    """The answer of an RKNN worker task (speech, transcription, translation), with its
+    failures as typed errors (issue #25): a timeout is the worker timeout error (504), and a
+    worker error, a worker that exited or a model that is not loaded is a 500."""
+    try:
+        return run()
+    except TimeoutError as e:
+        raise worker_timeout_error(model_name, int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))) from e
+    except RuntimeError as e:
+        raise ApiError(500, str(e)) from e
+
+
 # The error line of a stream that failed in rkllama's own code. Fixed text: the exception
 # text can hold server paths (issue #160); the traceback goes to the server log.
 UNEXPECTED_STREAM_ERROR_MESSAGE = "Internal server error; details are in the rkllama server log"
@@ -1610,7 +1622,8 @@ class GenerateSpeechEndpointHandler(EndpointHandler):
         model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
 
         # Send the task of generate speech to the model
-        audio = variables.worker_manager_rkllm.generate_speech(model_name, model_dir, input,voice,response_format,stream_format,speed)
+        audio = rknn_task_result(model_name, lambda: variables.worker_manager_rkllm.generate_speech(
+            model_name, model_dir, input,voice,response_format,stream_format,speed))
         
         # Return the audio
         return audio
@@ -1669,7 +1682,8 @@ class GenerateTranscriptionsEndpointHandler(EndpointHandler):
         model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
 
         # Send the task of generate transcription to the model
-        transcription_text = variables.worker_manager_rkllm.generate_transcription(model_name, model_dir, file, language, response_format)
+        transcription_text = rknn_task_result(model_name, lambda: variables.worker_manager_rkllm.generate_transcription(
+            model_name, model_dir, file, language, response_format))
 
         # Return the transcription text
         return transcription_text
@@ -1709,7 +1723,8 @@ class GenerateTranslationsEndpointHandler(EndpointHandler):
         model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
 
         # Send the task of generate translation to the model
-        translation_text = variables.worker_manager_rkllm.generate_translation(model_name, model_dir, file, language, response_format)
+        translation_text = rknn_task_result(model_name, lambda: variables.worker_manager_rkllm.generate_translation(
+            model_name, model_dir, file, language, response_format))
         
         # Return the translation text
         return translation_text

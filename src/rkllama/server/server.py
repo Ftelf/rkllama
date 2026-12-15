@@ -1647,21 +1647,22 @@ def generate_speech_openai():
             logger.debug(f"API OpenAI Generate Speech request data: {data}")
 
 
-        # Load model if needed
-        if not variables.worker_manager_rkllm.exists_model_loaded(model_name):    
-            _, error = load_model(model_name, request_options=None)
-            if error:
-                return jsonify({"error": f"Failed to load model '{model_name}': {error}"}), 500
-        
-        # Process the request
-        from rkllama.api.server_utils import GenerateSpeechEndpointHandler
-        return GenerateSpeechEndpointHandler.handle_request(
-              model_name=model_name,
-              input=input,
-              voice=voice,
-              response_format=response_format,
-              stream_format=stream_format,
-              speed=speed)
+        # Load the model, or load it again when its worker died (issue #25). The busy mark
+        # keeps it loaded until the answer is ready
+        from rkllama.api.server_utils import load_and_begin_request_or_error
+        load_and_begin_request_or_error(model_name)
+        try:
+            # Process the request
+            from rkllama.api.server_utils import GenerateSpeechEndpointHandler
+            return GenerateSpeechEndpointHandler.handle_request(
+                  model_name=model_name,
+                  input=input,
+                  voice=voice,
+                  response_format=response_format,
+                  stream_format=stream_format,
+                  speed=speed)
+        finally:
+            variables.worker_manager_rkllm.end_request(model_name)
 
     except ApiError:
         raise
@@ -1707,20 +1708,21 @@ def generate_transcriptions_openai():
         if DEBUG_MODE:
             logger.debug(f"API OpenAI Generate Transcription request data: {form}")
 
-        # Load model if needed
-        if not variables.worker_manager_rkllm.exists_model_loaded(model_name):    
-            _, error = load_model(model_name, request_options=None)
-            if error:
-                return jsonify({"error": f"Failed to load model '{model_name}': {error}"}), 500
-            
-        # Process the request
-        from rkllama.api.server_utils import GenerateTranscriptionsEndpointHandler
-        return GenerateTranscriptionsEndpointHandler.handle_request(
-              model_name=model_name,
-              file=file,
-              language=language,
-              response_format=response_format,
-              stream=stream)
+        # Load the model, or load it again when its worker died (issue #25). The busy mark
+        # keeps it loaded until the answer is ready
+        from rkllama.api.server_utils import load_and_begin_request_or_error
+        load_and_begin_request_or_error(model_name)
+        try:
+            # Process the request
+            from rkllama.api.server_utils import GenerateTranscriptionsEndpointHandler
+            return GenerateTranscriptionsEndpointHandler.handle_request(
+                  model_name=model_name,
+                  file=file,
+                  language=language,
+                  response_format=response_format,
+                  stream=stream)
+        finally:
+            variables.worker_manager_rkllm.end_request(model_name)
 
     except ApiError:
         raise
@@ -1755,19 +1757,20 @@ def generate_translations_openai():
         if DEBUG_MODE:
             logger.debug(f"API OpenAI Generate Transcription request data: {form}")
 
-        # Load model if needed
-        if not variables.worker_manager_rkllm.exists_model_loaded(model_name):    
-            _, error = load_model(model_name, request_options=None)
-            if error:
-                return jsonify({"error": f"Failed to load model '{model_name}': {error}"}), 500
-            
-        # Process the request
-        from rkllama.api.server_utils import GenerateTranslationsEndpointHandler
-        return GenerateTranslationsEndpointHandler.handle_request(
-              model_name=model_name,
-              file=file,
-              language=language,
-              response_format=response_format)
+        # Load the model, or load it again when its worker died (issue #25). The busy mark
+        # keeps it loaded until the answer is ready
+        from rkllama.api.server_utils import load_and_begin_request_or_error
+        load_and_begin_request_or_error(model_name)
+        try:
+            # Process the request
+            from rkllama.api.server_utils import GenerateTranslationsEndpointHandler
+            return GenerateTranslationsEndpointHandler.handle_request(
+                  model_name=model_name,
+                  file=file,
+                  language=language,
+                  response_format=response_format)
+        finally:
+            variables.worker_manager_rkllm.end_request(model_name)
 
     except ApiError:
         raise

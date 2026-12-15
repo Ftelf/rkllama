@@ -432,7 +432,8 @@ def test_rknn_task_marks_the_model_busy_until_the_answer_is_read(env, call):
 def test_rknn_task_releases_the_model_when_the_worker_reports_an_error(env, call):
     queue = _rknn_worker(env, env.worker_mod.WORKER_TASK_ERROR)
 
-    assert call(env.manager) is None
+    with pytest.raises(RuntimeError, match="failed the .* task"):    # a typed error, not None (issue #25)
+        call(env.manager)
 
     assert queue.busy_when_queued == [True]
     assert not env.manager.is_busy("tts")
@@ -450,7 +451,8 @@ def test_rknn_task_releases_the_model_on_a_response_timeout(env, call, monkeypat
 
     monkeypatch.setattr(env.worker_mod.rkllama.config, "get", get)
 
-    assert call(env.manager) is None
+    with pytest.raises(TimeoutError):    # a typed error, not None (issue #25)
+        call(env.manager)
 
     assert queue.busy_when_queued == [True]
     assert not env.manager.is_busy("tts")
@@ -460,8 +462,9 @@ def test_rknn_task_releases_the_model_on_a_response_timeout(env, call, monkeypat
 def test_rknn_task_releases_the_model_when_reading_the_answer_raises(env, call):
     queue = _rknn_worker(env, _CLOSE_WITHOUT_ANSWER)
 
-    with pytest.raises(EOFError):
+    with pytest.raises(RuntimeError, match="failed the .* task") as info:    # issue #25
         call(env.manager)
+    assert isinstance(info.value.__cause__, EOFError)
 
     assert queue.busy_when_queued == [True]
     assert not env.manager.is_busy("tts")
