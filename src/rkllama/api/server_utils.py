@@ -40,6 +40,11 @@ logger = logging.getLogger("rkllama.server_utils")
 # a crash (500). The same status is meant for every endpoint that times out.
 WORKER_TIMEOUT_STATUS = 504
 
+# HTTP status of a request whose client closed its connection before the answer was complete
+# (issue #92), as the stream that ends before its first token already answers. The client is gone,
+# so nobody reads the answer.
+CLIENT_GONE_STATUS = 499
+
 
 def worker_timeout_message(model_name, timeout):
     """The text of the worker timeout error (HTTP answer and stream error line alike)."""
@@ -102,7 +107,7 @@ def guarded_stream(stream, model_name, trace):
 EMBED_TEMPLATE_MARGIN = 64
 
 
-# While a stream waits for its first token, how often the client socket is checked (issue #31)
+# While a request waits for a worker message, how often the client socket is checked (issues #31, #92)
 FIRST_MESSAGE_POLL_SLICE = 0.25
 
 
@@ -132,6 +137,57 @@ def _peer_closed(sock):
         return False
 
 
+# What wait_for_worker_message found
+WAIT_MESSAGE = "message"           # a worker message is ready to be received
+WAIT_TIMEOUT = "timeout"           # none came within the timeout
+WAIT_CLIENT_GONE = "client gone"   # the client closed its connection first
+
+
+def wait_for_worker_message(parent_pipe, timeout, check_ready=False):
+    """Wait up to ``timeout`` seconds for one worker message, and return WAIT_MESSAGE,
+    WAIT_TIMEOUT or WAIT_CLIENT_GONE (issues #31, #92). The client socket is checked every
+    FIRST_MESSAGE_POLL_SLICE seconds of the wait; the caller aborts and closes the pipe on
+    WAIT_CLIENT_GONE and on WAIT_TIMEOUT. Without a client socket: one poll, as before.
+
+    A message that is ready at once ends the wait without a check, unless ``check_ready``:
+    a non-stream request reads a message per token, and tokens come faster than the slice,
+    so only a check on each message sees a drop in the middle of its answer. With ``check_ready``
+    the client drop wins over a message that is ready at the same time: if the worker's error or
+    its death is pending and the client has left, the request ends as client gone, and the
+    worker's error text is not read or logged (the worker's exit is still logged by the pipe)."""
+    client = _client_socket()
+    if client is None:
+        return WAIT_MESSAGE if parent_pipe.poll(timeout) else WAIT_TIMEOUT
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return WAIT_TIMEOUT
+        ready = parent_pipe.poll(min(FIRST_MESSAGE_POLL_SLICE, remaining))
+        if ready and not check_ready:
+            return WAIT_MESSAGE
+        if _peer_closed(client):
+            return WAIT_CLIENT_GONE
+        if ready:
+            return WAIT_MESSAGE
+
+
+def client_left_nonstream_error(parent_pipe, model_name, trace, tokens_read, started):
+    """End a non-stream request whose client closed its connection while the worker was
+    still answering (issue #92): abort it on its own pipe, so the worker stops decoding it,
+    and close the pipe. Returns the ApiError for the caller to raise: status
+    CLIENT_GONE_STATUS, in the error shape of the request's protocol like the worker
+    timeout error. The decorator ``_with_loaded_model`` ends the trace with the outcome set
+    here and releases the model's busy mark. ``started`` is the time.time() the request began."""
+    parent_pipe.request_abort()
+    trace.set_outcome(CLIENT_GONE)
+    trace.tokens = tokens_read  # answer tokens read before the drop
+    logger.info(f"The client of model {model_name} disconnected {time.time() - started:.1f} s into a non-stream "
+                f"request, after {tokens_read} answer tokens: request aborted")
+    parent_pipe.close()
+    return ApiError(CLIENT_GONE_STATUS, "The client disconnected before the answer was complete.")
+
+
 def wait_for_first_message(parent_pipe, model_name, trace):
     """Wait for the worker's first message of a stream, before the response starts (issue #47).
     Returns (first_message, None), or (None, response) when the client left during the wait
@@ -141,30 +197,18 @@ def wait_for_first_message(parent_pipe, model_name, trace):
     A running prefill still finishes on the NPU (rkllm_abort cannot cut it). Without a
     client socket: one poll, as before."""
     timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
-    client = _client_socket()
     started = time.monotonic()
-    if client is None:
-        ready = parent_pipe.poll(timeout)
-    else:
-        deadline = started + timeout
-        ready = False
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            if parent_pipe.poll(min(FIRST_MESSAGE_POLL_SLICE, remaining)):
-                ready = True
-                break
-            if _peer_closed(client):
-                parent_pipe.request_abort()
-                trace.set_outcome(CLIENT_GONE)
-                trace.tokens = 0
-                logger.info(f"The client of model {model_name} disconnected {time.monotonic() - started:.1f} s into the wait "
-                            f"for the first token: request aborted (a running prefill still finishes on the NPU)")
-                parent_pipe.close()
-                return None, (jsonify({"error": "The client disconnected before the first token."}), 499)
+    waited = wait_for_worker_message(parent_pipe, timeout)
 
-    if ready:
+    if waited == WAIT_CLIENT_GONE:
+        parent_pipe.request_abort()
+        trace.set_outcome(CLIENT_GONE)
+        trace.tokens = 0
+        logger.info(f"The client of model {model_name} disconnected {time.monotonic() - started:.1f} s into the wait "
+                    f"for the first token: request aborted (a running prefill still finishes on the NPU)")
+        parent_pipe.close()
+        return None, (jsonify({"error": "The client disconnected before the first token."}), CLIENT_GONE_STATUS)
+    if waited == WAIT_MESSAGE:
         first_message = EndpointHandler.receive_worker_message(parent_pipe)
         variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
         return first_message, None
@@ -836,7 +880,10 @@ class ChatEndpointHandler(EndpointHandler):
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
         while not thread_finished:
-            if parent_pipe.poll(timeout):  # Timeout in seconds
+            waited = wait_for_worker_message(parent_pipe, timeout, check_ready=True)  # Timeout in seconds
+            if waited == WAIT_CLIENT_GONE:
+                raise client_left_nonstream_error(parent_pipe, model_name, trace, count, start_time)
+            if waited == WAIT_MESSAGE:
                 token = EndpointHandler.receive_worker_message(parent_pipe)
             else:
                 # Abort the current inference
@@ -1205,7 +1252,10 @@ class GenerateEndpointHandler(EndpointHandler):
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
         while not thread_finished:
-            if parent_pipe.poll(timeout):  # Timeout in seconds
+            waited = wait_for_worker_message(parent_pipe, timeout, check_ready=True)  # Timeout in seconds
+            if waited == WAIT_CLIENT_GONE:
+                raise client_left_nonstream_error(parent_pipe, model_name, trace, count, start_time)
+            if waited == WAIT_MESSAGE:
                 token = EndpointHandler.receive_worker_message(parent_pipe)
             else:
                 # Abort the current inference

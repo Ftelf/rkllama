@@ -185,6 +185,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | Prompt longer than the context (`/v1/completions`) | 400 | `invalid_request_error` | `"prompt"` | `null` |
 | The worker reported an error, or exited without a result (non-stream answer; also the RKNN audio routes. After a worker exited, the next request loads the model again) | 500 | `api_error` | `null` | `null` |
 | Worker timeout (see "Worker timeouts"; also the RKNN audio routes) | 504 | `api_error` | `null` | `"timeout"` |
+| The client closed its connection before a non-stream chat or completion answer of an rkllm model was complete (see "A client that disconnects before the answer is complete"; nobody reads this answer) | 499 | `api_error` | `null` | `null` |
 | Embedding input too long with `"truncate": false` | 400 | `invalid_request_error` | `"input"` | `null` |
 | Embedding failed, or the worker closed its connection | 500 | `api_error` | `null` | `null` |
 | Body that is not valid JSON, empty, or JSON that is not an object (`null`, `[]`, `"x"`) (all three routes; message `Request body must be a JSON object`) | 400 | `invalid_request_error` | `null` | `null` |
@@ -236,13 +237,15 @@ Each loaded model answers through its own worker process. When the worker sends 
 - `/api/generate`, `/api/chat`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}` as the last line.
 - `/v1/chat/completions`, `/v1/completions`: `data: {"error": {"message": "...", "type": "api_error", "param": null, "code": null}}`, then `data: [DONE]` as the last event, as Ollama's `writeMidStreamError` sends (`middleware/openai.go`). The OpenAI SDKs raise the error frame as an `APIError`. Nothing follows `[DONE]`. Any other error line of an Ollama stream, such as a runtime failure, reaches a `/v1` stream the same way.
 
-## A client that disconnects before the first token
+## A client that disconnects before the answer is complete
 
-A streamed `/api/generate`, `/api/chat`, `/v1/chat/completions` or `/v1/completions` request waits for the model's first token before the response starts. During that wait rkllama checks every 0.25 s whether the client has closed its connection (a "stop" click on a long prompt). If it has, the request is aborted and the server log says so.
+A streamed `/api/generate`, `/api/chat`, `/v1/chat/completions` or `/v1/completions` request for an rkllm model waits for the model's first token before the response starts. During that wait rkllama checks every 0.25 s whether the client has closed its connection (a "stop" click on a long prompt). If it has, the request is aborted and the server log says so.
 
 - A request that was still queued behind another one on the same model is skipped: it never runs.
 - A request whose prompt the model is already processing (the prefill) still runs to the end of the prefill on the NPU: the RKLLM runtime cannot stop a running prefill. A request queued behind it on the same model waits for that, then for its own answer. On a long prompt this can take minutes.
 - The check needs the built-in server (werkzeug), which exposes the client socket. A client that shuts down only its sending side while it waits is taken as gone.
+
+A non-stream `/api/generate`, `/api/chat`, `/v1/chat/completions` or `/v1/completions` request is checked the same way for its whole run, not only before the first token: the server checks the client socket each time it waits for the worker's next message. If the client has closed its connection, the request is aborted, the worker stops decoding it, and the request ends with HTTP 499 (in the error shape of the API, as for any other error) and `outcome=client gone` in the request log. A client that stays connected gets the same answer as before. A client that shuts down only its sending side (`shutdown(SHUT_WR)`) and keeps reading is taken as gone too. For a non-stream request this now holds for the whole run, so such a client gets 499 where it got an answer before. Only chat and completion requests of rkllm models are checked: embed requests wait for the worker with a plain poll, and `.gguf` requests are forwarded to llama-server without a check of the client socket.
 
 ## Optional Debugging Mode
 
