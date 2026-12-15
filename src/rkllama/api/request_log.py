@@ -26,7 +26,7 @@ logger = logging.getLogger("rkllama.request")
 # The outcomes of a request, as written in the end line
 FINISHED = "finished"
 TOKEN_LIMIT = "token limit"      # the answer was cut by max_new_tokens
-CLIENT_GONE = "client gone"      # the client closed a streamed answer; only streams can see it
+CLIENT_GONE = "client gone"      # the client closed its connection before the answer was complete
 ABORTED = "aborted"              # the worker reported empty stats although this request did not time out
 TIMED_OUT = "timed out"          # no worker answer within max_seconds_waiting_worker_response
 WORKER_DEAD = "worker dead"      # the worker process exited or closed the pipe without a result

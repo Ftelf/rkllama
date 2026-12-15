@@ -15,7 +15,7 @@ Only categories, numbers and the model name are logged. Prompt text, answer text
 |---|---|
 | `finished` | the worker finished the answer |
 | `token limit` | the answer was cut by `max_new_tokens`. The worker reports no finish reason, and on RK3588 (rkllm 1.3.x) the runtime counts one token less than the limit at a cut (limits 6, 8, 12, 16 gave 5, 7, 11, 15), so this is `tokens >= max_new_tokens - 1`; a model that ends by itself on exactly that count looks the same |
-| `client gone` | the client closed a streamed answer. Only streams can show it: a non-stream request writes nothing until it is done. `tokens` is what was read so far |
+| `client gone` | the client closed its connection before the answer was complete. A non-stream chat or completion request of an rkllm model shows it too: the server checks the client socket while it waits for the worker (it needs the built-in werkzeug server). Embed and `.gguf` requests do not: they are never checked. `tokens` is what was read so far |
 | `aborted` | the worker reported empty stats although this request did not time out. A request's timeout aborts only its own run (issue #37), so this is not expected; an unverified possible cause is a run that reports all-zero stats by itself (e.g. a prompt-cache hit) |
 | `timed out` | no worker message within `max_seconds_waiting_worker_response`. `tokens` is what was read before the timeout: the answer tokens of a generate or chat, or the input tokens of the entries an embed request had already embedded; `0` when nothing was read. The timeout itself is never counted |
 | `worker dead` | the worker process exited or closed the pipe without a result |
@@ -41,7 +41,7 @@ request 3fa9c21e end outcome=client gone duration_ms=2210 tokens=12
 
 A worker handles one task at a time, so every worker line between `run started` and `run ended` of an id belongs to that request. If the worker dies, the request also logs `request <id> worker exited exitcode=<n>`.
 
-A request that timed out (or whose client left) while its task was still queued is not run: the worker logs `request <id> run skipped outcome=aborted` (or `outcome=client gone`) instead of `run started` / `run ended`. The worker's `run ended outcome=aborted` means the request's own reader aborted it on a timeout; the request's end line then says `timed out`.
+A request that timed out (or whose client left) while its task was still queued is not run: the worker logs `request <id> run skipped outcome=aborted` (or `outcome=client gone`) instead of `run started` / `run ended`. The worker's `run ended outcome=aborted` means the request's own reader aborted it, on a timeout or after its client left; the request's end line then says `timed out` or `client gone`.
 
 ## Model lifecycle
 
