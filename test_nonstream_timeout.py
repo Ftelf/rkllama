@@ -68,7 +68,7 @@ def test_a_timed_out_non_stream_request_answers_the_worker_timeout_error(sm, cap
     assert list(body) == ["error"], body    # no response / message / choices next to the error
     if openai:
         error = body["error"]
-        assert error["type"] == "server_error" and error["code"] == "timeout" and error["param"] is None
+        assert error["type"] == "api_error" and error["code"] == "timeout" and error["param"] is None
         message = error["message"]
     else:
         message = body["error"]

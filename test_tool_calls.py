@@ -945,8 +945,9 @@ def _stream_ending_in(monkeypatch, tokens, end, tools=WEATHER_TOOLS, openai=Fals
     lines = [line for line in result.response]
     if openai:
         payloads = [line[len("data: "):].strip() for line in lines]
-        assert "[DONE]" not in payloads    # nothing follows an error
-        return [json.loads(p) for p in payloads]
+        # the error frame, then one [DONE], as Ollama sends (issue #227)
+        assert payloads[-1] == "[DONE]" and payloads.count("[DONE]") == 1, payloads
+        return [json.loads(p) for p in payloads[:-1]]
     return [json.loads(line) for line in lines]
 
 
@@ -976,6 +977,7 @@ def test_held_tokens_are_sent_before_the_error_on_v1(monkeypatch, end, error):
 
     assert _openai_texts(chunks) == ["Hello ", "world "]
     assert error in chunks[-1]["error"]["message"]
+    assert chunks[-1]["error"]["type"] == "api_error"    # Ollama's type for a mid-stream error (issue #227)
 
 
 @pytest.mark.parametrize("count", [99, 100, 150])

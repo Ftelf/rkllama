@@ -632,8 +632,15 @@ def ollama_embedding_to_openai_v1_embeddingns(ollama_response: dict) -> dict:
 
 def ollama_stream_error_to_openai(ollama_chunk):
     """OpenAI's error object (ErrorResponse) for an Ollama stream error line ``{"error": msg}``.
-    The line carries only the message, so ``code`` is null."""
-    return {"error": {"message": str(ollama_chunk.get("error")), "type": "server_error", "param": None, "code": None}}
+    The line carries only the message, so ``code`` is null. The type is Ollama's for a
+    mid-stream error, a 500 (``openai.NewError``, issue #227)."""
+    return {"error": {"message": str(ollama_chunk.get("error")), "type": "api_error", "param": None, "code": None}}
+
+
+# The last frame of a /v1 stream that rkllama converts from its Ollama stream (rkllm models):
+# after the final chunk, and after an error frame as Ollama's writeMidStreamError sends.
+# .gguf streams are llama-server's own.
+OPENAI_STREAM_DONE = "data: [DONE]\n\n"
 
 
 def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, completion_id=None, created=None):
@@ -661,8 +668,10 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
 
         if "error" in ollama_chunk:
             # An Ollama error line ends the stream: send OpenAI's error object instead of an empty
-            # content chunk (the OpenAI SDKs raise it as APIError). Nothing follows it, no [DONE].
+            # content chunk (the OpenAI SDKs raise it as APIError), then [DONE] as Ollama does.
+            # handle_ollama_response sends nothing after [DONE] (issue #227).
             yield f"data: {json.dumps(ollama_stream_error_to_openai(ollama_chunk))}\n\n"
+            yield OPENAI_STREAM_DONE
             break
 
         content_piece = ollama_chunk.get("message", {}).get("content", "")
@@ -747,7 +756,7 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
                 "usage": usage
             }
             yield f"data: {json.dumps(final_chunk)}\n\n"
-            yield "data: [DONE]\n\n"
+            yield OPENAI_STREAM_DONE
             break
 
 
@@ -776,8 +785,10 @@ def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines, com
 
         if "error" in ollama_chunk:
             # An Ollama error line ends the stream: send OpenAI's error object instead of an empty
-            # content chunk (the OpenAI SDKs raise it as APIError). Nothing follows it, no [DONE].
+            # content chunk (the OpenAI SDKs raise it as APIError), then [DONE] as Ollama does.
+            # handle_ollama_response sends nothing after [DONE] (issue #227).
             yield f"data: {json.dumps(ollama_stream_error_to_openai(ollama_chunk))}\n\n"
+            yield OPENAI_STREAM_DONE
             break
 
         content_piece = ollama_chunk.get("response", "")
@@ -809,7 +820,7 @@ def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines, com
                 "choices": []
             }
             yield f"data: {json.dumps(final_chunk)}\n\n"
-            yield "data: [DONE]\n\n"
+            yield OPENAI_STREAM_DONE
             break
 
 
@@ -833,19 +844,26 @@ def handle_ollama_response(response, stream=False, is_chat=True):
             # the converters below run once per line
             completion_id = f"{'chatcmpl' if is_chat else 'cmpl'}-{uuid.uuid4().hex}"
             created = int(time.time())
+            convert = (ollama_chat_stream_to_openai_chat_completions_chunks if is_chat
+                       else ollama_generate_stream_to_openai_completions_chunks)
+            ended = False
             # Read the Flask Response iterable (bytes or str)
             for raw in response.response:
+                if ended:
+                    # [DONE] was sent: nothing may follow it (issue #227). Read on without
+                    # sending, so the answer's generator ends here and its finally block
+                    # (the request end line) runs now, not whenever the answer object is freed
+                    continue
                 # Ensure bytes are decoded
                 if isinstance(raw, bytes):
                     raw = raw.decode("utf-8")
                 raw = raw.strip()
                 if raw:
-                    # CHeck if cht or generate response
-                    if is_chat:
-                        yield from ollama_chat_stream_to_openai_chat_completions_chunks([raw], completion_id, created)
-                    else:
-                        yield from ollama_generate_stream_to_openai_completions_chunks([raw], completion_id, created)
-                        
+                    for frame in convert([raw], completion_id, created):
+                        yield frame
+                        if frame == OPENAI_STREAM_DONE:
+                            ended = True
+
         return stream_chunks()
     else:
         # Full JSON response

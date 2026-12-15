@@ -9,7 +9,8 @@ Now (design B, decided by @Ftelf 2026-11-29):
   error of issue #43 (HTTP 504, `x-should-retry: false`), as a non-stream request does;
 - after N tokens: the N tokens stay, then one error line and no final chunk: Ollama's
   `{"error": ...}` (errors.mdx, "Errors that occur while streaming"), and on /v1 an
-  OpenAI error object `data: {"error": {...}}` (which the OpenAI SDKs raise), no [DONE].
+  OpenAI error object `data: {"error": {...}}` (which the OpenAI SDKs raise), then
+  `data: [DONE]` as Ollama's writeMidStreamError sends (issue #227).
 
 The REAL server_utils.py and format_utils.py run on the scripted worker pipe of
 test_request_log.py.
@@ -98,7 +99,7 @@ def test_a_stream_that_times_out_before_its_first_token_answers_the_worker_timeo
     assert list(body) == ["error"], body
     message = body["error"]["message"] if openai else body["error"]
     if openai:
-        assert body["error"]["code"] == "timeout" and body["error"]["type"] == "server_error"
+        assert body["error"]["code"] == "timeout" and body["error"]["type"] == "api_error"
     assert "did not answer within" in message and "qwen-test" in message
     pipe = manager.pipes[0]
     assert pipe.aborts == 1 and pipe.closed
@@ -111,14 +112,16 @@ def test_a_stream_that_times_out_after_two_tokens_keeps_them_and_ends_with_an_er
     chunks = read_stream(call(sm, name, manager, openai), openai)
 
     assert [text_of(c, name, openai) for c in chunks[:2]] == ["Hel", "lo"]
-    last = chunks[-1]
-    assert len(chunks) == 3, chunks          # the two tokens and the error, nothing after it
     if openai:
-        assert last["error"]["type"] == "server_error" and last["error"]["param"] is None
+        # the two tokens, the error and [DONE], nothing after it (issue #227)
+        assert len(chunks) == 4 and chunks[-1] == "[DONE]", chunks
+        last = chunks[-2]
+        assert last["error"]["type"] == "api_error" and last["error"]["param"] is None
         message = last["error"]["message"]
-        assert "[DONE]" not in chunks
         assert all(c.get("choices", [{}])[0].get("finish_reason") in (None,) for c in chunks[:2])
     else:
+        last = chunks[-1]
+        assert len(chunks) == 3, chunks          # the two tokens and the error, nothing after it
         assert list(last) == ["error"], last
         message = last["error"]
         assert not any(c.get("done") for c in chunks), "a final success chunk was sent"
@@ -177,5 +180,6 @@ def test_a_worker_error_line_reaches_a_v1_stream_as_an_openai_error(sm, name):
     which a /v1 stream used to turn into an empty content chunk."""
     manager = ScriptedManager(["Hel"], "error")
     chunks = read_stream(call(sm, name, manager, True), True)
-    assert chunks[-1] == {"error": {"message": "the model failed", "type": "server_error", "param": None, "code": None}}
-    assert "[DONE]" not in chunks
+    assert chunks[-2:] == [{"error": {"message": "the model failed", "type": "api_error", "param": None, "code": None}},
+                           "[DONE]"], chunks
+    assert chunks.count("[DONE]") == 1

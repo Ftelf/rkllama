@@ -167,7 +167,7 @@ Enter selection (1-2):
 - A longer input with `truncate` on is cut to its first (context length - 64) tokens. Each entry of a list `input` is cut on its own.
 - With `"truncate": false`: **HTTP 400** `{"error": "The input has <n> tokens, more than the <fit> tokens that fit the model's context length of <c> tokens ..."}`, or on `/v1/embeddings` an OpenAI error object with `"type": "invalid_request_error"`, `"param": "input"`, `"code": null`. With a list `input`, one such entry fails the whole request and nothing is embedded.
 - `/v1/embeddings` has no `truncate` field in the OpenAI API; rkllama applies Ollama's default there too, as for any request without the field.
-- An input the runtime still rejects, or any other run without a vector: **HTTP 500** with the reason (`{"error": ...}`, or an OpenAI error object with `"type": "server_error"`). Never a vector of another input, and never a partial list.
+- An input the runtime still rejects, or any other run without a vector: **HTTP 500** with the reason (`{"error": ...}`, or an OpenAI error object with `"type": "api_error"`). Never a vector of another input, and never a partial list.
 
 ## Message roles on /v1/chat/completions
 
@@ -175,18 +175,18 @@ Enter selection (1-2):
 
 ## Errors on /v1
 
-An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message:
+An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message. The `type` of a 5xx error that rkllama makes is `api_error`, as Ollama's `openai.NewError` gives for any status but 400 and 404 (`openai/openai.go`). The `.gguf` row with 404 keeps `server_error` until issue #104 decides its status and type. On `/v1`, a non-stream error answer of llama-server itself passes through with its own status and body. A streamed one does not yet (issue #73):
 
 | Error | Status | `type` | `param` | `code` |
 |---|---|---|---|---|
-| No model slot freed up in time (also `.gguf`) | 503 | `server_error` | `null` | `null` |
-| The model failed to load (also `.gguf`) | 500 | `server_error` | `null` | `null` |
+| No model slot freed up in time (also `.gguf`) | 503 | `api_error` | `null` | `null` |
+| The model failed to load (also `.gguf`) | 500 | `api_error` | `null` | `null` |
 | Prompt longer than the context (`/v1/chat/completions`) | 400 | `invalid_request_error` | `"messages"` | `null` |
 | Prompt longer than the context (`/v1/completions`) | 400 | `invalid_request_error` | `"prompt"` | `null` |
-| The worker reported an error (non-stream answer) | 500 | `server_error` | `null` | `null` |
-| Worker timeout (see "Worker timeouts") | 504 | `server_error` | `null` | `"timeout"` |
+| The worker reported an error (non-stream answer) | 500 | `api_error` | `null` | `null` |
+| Worker timeout (see "Worker timeouts") | 504 | `api_error` | `null` | `"timeout"` |
 | Embedding input too long with `"truncate": false` | 400 | `invalid_request_error` | `"input"` | `null` |
-| Embedding failed, or the worker closed its connection | 500 | `server_error` | `null` | `null` |
+| Embedding failed, or the worker closed its connection | 500 | `api_error` | `null` | `null` |
 | Body that is not valid JSON, empty, or JSON that is not an object (`null`, `[]`, `"x"`) (all three routes; message `Request body must be a JSON object`) | 400 | `invalid_request_error` | `null` | `null` |
 | No, `null`, empty (`""`) or non-string `model` (all three routes; message `Missing model name`; see below the table) | 400 | `invalid_request_error` | `"model"` | `null` |
 | A `model` whose namespace or name is not a single directory name: `"."`, `".."`, empty (`"ns/"`, `"/m"`), more than one `/`, or a model name containing a NUL byte (`"a\u0000b"`), longer than 255 bytes in UTF-8, or that cannot be encoded (a lone surrogate, `"\ud800"`) (all three routes and the RKNN routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`; message `Invalid model name`) | 400 | `invalid_request_error` | `"model"` | `null` |
@@ -195,15 +195,15 @@ An error that ends a chat, completion or embedding request before its answer sta
 | No, `null`, non-list or empty `messages` (`/v1/chat/completions`, rkllm models; the model is not loaded. `/api/chat` with no or empty `messages` still loads the model, as in Ollama) | 400 | `invalid_request_error` | `"messages"` | `null` |
 | A `reasoning_effort` or `reasoning.effort` that Ollama does not map (`/v1/chat/completions`, rkllm models; also a `reasoning` that is not an object or an effort that is not a string, where Ollama's message is Go's decoder text; message `invalid reasoning value: <v> (must be "minimal", "low", "medium", "high", "xhigh", "ultra", "max", or "none")`, where `<v>` is the value as JSON, so a string is in double quotes; see "Thinking") | 400 | `invalid_request_error` | `null` | `null` |
 | A `reasoning_effort` or `reasoning.effort` that turns thinking on, for a model that cannot think (`/v1/chat/completions`, rkllm models; message `"<model>" does not support thinking`; see "Thinking") | 400 | `invalid_request_error` | `null` | `null` |
-| Any other error before the answer starts (message: the error's text) | 500 | `server_error` | `null` | `null` |
+| Any other error before the answer starts (message: the error's text) | 500 | `api_error` | `null` | `null` |
 | `.gguf` model, but the server was started without `--llamacpp` | 404 | `server_error` | `null` | `null` |
-| `.gguf` model unloaded right after it was loaded for this request | 500 | `server_error` | `null` | `null` |
-| `.gguf` model: the request to its llama-server failed (non-stream) | 500 | `server_error` | `null` | `null` |
+| `.gguf` model unloaded right after it was loaded for this request | 500 | `api_error` | `null` | `null` |
+| `.gguf` model: the request to its llama-server failed (non-stream) | 500 | `api_error` | `null` | `null` |
 | `/v1/models/<id>`: no such model | 404 | `invalid_request_error` | `null` | `null` |
 
 The body check runs first, then the `model` checks, all before any model lookup or filesystem access: such a request never reaches a `.gguf` model's llama-server and never loads a model. When both `model` and `messages` are missing, the error names `model`.
 
-An error after a stream has started stays an error line of the stream (see "Worker timeouts"). An unexpected error in rkllama itself while a chat or generate stream runs also ends the stream with one error line, `{"error": "Internal server error; details are in the rkllama server log"}` (on `/v1` the error frame of a `server_error`). The details are in the server log, not in the answer. Unlike Ollama, this also happens when the error comes after the worker's first message but before the first chunk: the status stays 200. An error before the worker's first message still answers HTTP 500.
+An error after a stream has started stays an error line of the stream (see "Worker timeouts"). An unexpected error in rkllama itself while a chat or generate stream runs also ends the stream with one error line, `{"error": "Internal server error; details are in the rkllama server log"}` (on `/v1` the error frame of an `api_error`, then `data: [DONE]`). The details are in the server log, not in the answer. Unlike Ollama, this also happens when the error comes after the worker's first message but before the first chunk: the status stays 200. An error before the worker's first message still answers HTTP 500.
 
 ## Thinking
 
@@ -227,14 +227,14 @@ Each loaded model answers through its own worker process. When the worker sends 
 - `/api/generate`, `/api/chat` with `"stream": false`, and with `"stream": true` when no token was sent yet: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`, never the timeout text as the model's answer. Text generated before the timeout is dropped: a non-stream answer is complete or an error.
 - `/v1/chat/completions`, `/v1/completions`, under the same conditions: the OpenAI error object below.
 - `/api/embed`, `/api/embeddings`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`. With a list `input`, a timeout on any entry fails the whole request (no partial list of vectors) and the entries after it are not sent.
-- `/v1/embeddings`, and the `/v1` routes above (non-stream, or a stream before its first token): an OpenAI error object, `{"error": {"message": "...", "type": "server_error", "param": null, "code": "timeout"}}`.
+- `/v1/embeddings`, and the `/v1` routes above (non-stream, or a stream before its first token): an OpenAI error object, `{"error": {"message": "...", "type": "api_error", "param": null, "code": "timeout"}}`.
 
 `.gguf` models are outside this section: their requests are proxied to llama-server with a fixed connect/read timeout of 120 s, which `max_seconds_waiting_worker_response` does not change. The key still bounds the wait for a free model slot and for llama-server to start.
 
-`x-should-retry: false` tells the OpenAI SDKs not to retry automatically: the timed-out run keeps the NPU busy until it ends (the runtime cannot abort a prompt prefill), so an immediate retry would wait behind it. A stream waits for the worker's first token before its response starts, so a timeout before that is the HTTP error above. A stream that has already sent tokens keeps its status 200; a timeout then ends it with one error line and no final `done` chunk (Ollama's rule for errors while streaming). With `tools` on `/api/chat` and `/v1/chat/completions`, the tokens still held back are sent first, but not a pending `<tool_call>` tag and what follows it (a worker error is treated the same):
+`x-should-retry: false` tells the OpenAI SDKs not to retry automatically: the timed-out run keeps the NPU busy until it ends (the runtime cannot abort a prompt prefill), so an immediate retry would wait behind it. A stream waits for the worker's first token before its response starts, so a timeout before that is the HTTP error above. A stream that has already sent tokens keeps its status 200; a timeout then ends it with one error line instead of the final `done` chunk of a finished answer (Ollama's rule for errors while streaming). On `/v1`, `[DONE]` still follows the error line. With `tools` on `/api/chat` and `/v1/chat/completions`, the tokens still held back are sent first, but not a pending `<tool_call>` tag and what follows it (a worker error is treated the same):
 
 - `/api/generate`, `/api/chat`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}` as the last line.
-- `/v1/chat/completions`, `/v1/completions`: `data: {"error": {"message": "...", "type": "server_error", "param": null, "code": null}}` as the last event, with no `[DONE]` (the OpenAI SDKs raise it as an `APIError`). Any other error line of an Ollama stream, such as a runtime failure, reaches a `/v1` stream the same way.
+- `/v1/chat/completions`, `/v1/completions`: `data: {"error": {"message": "...", "type": "api_error", "param": null, "code": null}}`, then `data: [DONE]` as the last event, as Ollama's `writeMidStreamError` sends (`middleware/openai.go`). The OpenAI SDKs raise the error frame as an `APIError`. Nothing follows `[DONE]`. Any other error line of an Ollama stream, such as a runtime failure, reaches a `/v1` stream the same way.
 
 ## A client that disconnects before the first token
 

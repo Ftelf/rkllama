@@ -92,7 +92,7 @@ def assert_timeout_answer(response, code, body, openai):
     if openai:
         error = body["error"]
         assert set(error) >= {"message", "type", "param", "code"}, error
-        assert error["type"] == "server_error" and error["code"] == "timeout" and error["param"] is None
+        assert error["type"] == "api_error" and error["code"] == "timeout" and error["param"] is None
         message = error["message"]
     else:
         message = body["error"]
