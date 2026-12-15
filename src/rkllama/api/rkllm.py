@@ -308,9 +308,18 @@ class RKLLM(object):
 
             # Load cache if already exists
             if os.path.isfile(prompt_cache_file_path):
-                self.rkllm_load_prompt_cache(self.handle, ctypes.c_char_p((prompt_cache_file_path).encode('utf-8')))
+                # rkllm.h: 0 for success, non-zero for failure (issue #225)
+                load_ret = self.rkllm_load_prompt_cache(self.handle, ctypes.c_char_p((prompt_cache_file_path).encode('utf-8')))
+                if load_ret != 0:
+                    logger.warning(f"Prompt cache load failed (rkllm_load_prompt_cache returned {load_ret}): {prompt_cache_file_path}")
+                else:
+                    logger.info(f"Prompt cache load succeeded (rkllm_load_prompt_cache returned {load_ret}): {prompt_cache_file_path}")
+            elif int(prompt_cache_file[-3:]) <= 2:
+                # The name ends in the message count, and a run saves its successor under count + 2,
+                # so a first turn (1 or 2 messages) can never find a file
+                logger.info(f"No prompt cache exists yet (first turn of the chat): {prompt_cache_file_path}")
             else:
-                logger.warning(f"Not found expected prompt cache file for fast inference: {prompt_cache_file_path}!!!")
+                logger.warning(f"Not found expected prompt cache file for fast inference: {prompt_cache_file_path}")
    
             # Prepare the new cache filename to save
             new_prompt_cache_file = self.increase_prompt_cache_num_messages(prompt_cache_file, 2) # Assistant Response + Future User Message
