@@ -180,4 +180,43 @@ def test_the_vision_encoder_wait_ends_at_once_when_its_worker_is_dead(dead_tts, 
     waited = time.monotonic() - started
 
     assert result is None
+    # The pipe saw the worker's exit: proof without timing (a plain pipe would only time out)
+    assert dead_tts.manager.workers["tts"].pipe_closed_without_result is True
     assert waited < 1, f"the vision encoder waited {waited:.1f}s for a worker that is already dead"
+
+
+class _AnsweringQueue:
+    """A worker task queue that answers each task at once on the task's own pipe."""
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.tasks = []
+
+    def put(self, item):
+        self.tasks.append(item[1:])
+        item[0].send(self.answer)
+
+    def close(self):
+        pass
+
+
+def test_the_vision_encoder_returns_the_answer_of_a_live_worker(env, monkeypatch, tmp_path):
+    encoder = tmp_path / "encoder.rknn"
+    encoder.write_bytes(b"x")
+    monkeypatch.setattr(env.manager, "is_memory_available_for_model", lambda size: True)
+    process = _started_process()
+    worker = _real_worker("vlm", process)
+    worker.task_queue.close()
+    worker.task_queue = queue = _AnsweringQueue("embedding")
+    try:
+        env.manager.workers["vlm"] = worker
+
+        result = env.manager.get_images_embed("vlm", str(encoder), ["image"], 448, 448)
+
+        assert result == "embedding"
+        assert queue.tasks == [(env.worker_mod.WORKER_TASK_VISION_ENCODER, None, None,
+                                (str(encoder), ["image"], 448, 448), None)]
+        assert worker.pipe_closed_without_result is False
+    finally:
+        process.kill()
+        process.join(10)
