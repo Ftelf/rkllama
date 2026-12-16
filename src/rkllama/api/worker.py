@@ -1740,7 +1740,7 @@ class WorkerManager:
         """
         # From the dictionary of workers, we create an array of worker info that holds the size of each one
         with self._workers_cond:
-            worker_rknn_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if not is_rkllm_model(model) and not self.is_busy(model)]
+            worker_rknn_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if self._is_rknn_worker(self.workers[model].worker_model_info) and not self.is_busy(model)]
 
         # Calculate the current
         # Loop over the array by the oldest worker RKNN model
@@ -1792,7 +1792,7 @@ class WorkerManager:
 
         # From the dictionary of workers, we create an array of RKNN worker names
         with self._workers_cond:
-            rknn_worker_models = [ model for model in self.workers.keys() if not is_rkllm_model(model) and not self.is_busy(model) ]
+            rknn_worker_models = [ model for model in self.workers.keys() if self._is_rknn_worker(self.workers[model].worker_model_info) and not self.is_busy(model) ]
 
         # Loop over the array by the RKNN workers model
         for model_name in rknn_worker_models:
@@ -1818,6 +1818,15 @@ class WorkerManager:
         return psutil.virtual_memory().available > (model_size * 1.20) # Include 20% more memory required than the model size
     
 
+    @staticmethod
+    def _is_rknn_worker(worker_model_info) -> bool:
+        """True for a worker whose only NPU domain is 0, where all RKNN models share one 4 GB budget.
+        RKLLM and GGUF workers hold domains 1 and up (free_base_domain_ids), so they neither
+        use that budget nor are victims of its evictions (issue #95). A worker stored with
+        another shape of domain list would not count as RKNN."""
+        return worker_model_info.base_domain_id == [0]
+
+
     def is_memory_available_for_rknn_model(self, model_size) -> bool:
         """
         Check if exist memory available for RKNN model load
@@ -1826,7 +1835,7 @@ class WorkerManager:
         """
 
         # Get the current RKNN models loaded in memory
-        rknn_worker_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if not is_rkllm_model(model) ]
+        rknn_worker_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if self._is_rknn_worker(self.workers[model].worker_model_info) ]
 
         # Sum the memory used by the RKNN models
         current_used_memory_by_rknn = 0
