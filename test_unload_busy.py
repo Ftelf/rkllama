@@ -175,8 +175,12 @@ MEMORY_EVICTIONS = [
 ]
 
 
+def _domains(rkllm, second=False):
+    """The NPU domain of a fake worker: RKLLM models hold domains 1 and up, RKNN models share domain 0 (issue #95)."""
+    return ((2 if second else 1),) if rkllm else (0,)
+
+
 def _evict(env, monkeypatch, method, rkllm, check):
-    monkeypatch.setattr(env.worker_mod, "is_rkllm_model", lambda name: rkllm)
     monkeypatch.setattr(env.worker_mod.time, "sleep", lambda seconds: None)  # eviction waits 1 s per model
     if check is not None:
         monkeypatch.setattr(env.manager, check, lambda size: False)  # never enough memory: tries every model
@@ -185,8 +189,8 @@ def _evict(env, monkeypatch, method, rkllm, check):
 
 @pytest.mark.parametrize("method, rkllm, check", MEMORY_EVICTIONS)
 def test_memory_eviction_keeps_a_busy_model_and_stops_an_idle_one(env, stops, monkeypatch, method, rkllm, check):
-    _loaded(env, "busy-old", 1, 30)  # the oldest: the first candidate
-    _loaded(env, "idle-new", 2, 1)
+    _loaded(env, "busy-old", *_domains(rkllm), 30)  # the oldest: the first candidate
+    _loaded(env, "idle-new", *_domains(rkllm, second=True), 1)
     assert env.manager.begin_request("busy-old")
 
     _evict(env, monkeypatch, method, rkllm, check)
@@ -197,7 +201,7 @@ def test_memory_eviction_keeps_a_busy_model_and_stops_an_idle_one(env, stops, mo
 
 @pytest.mark.parametrize("method, rkllm, check", MEMORY_EVICTIONS)
 def test_memory_eviction_with_only_busy_models_unloads_nothing(env, stops, monkeypatch, method, rkllm, check):
-    _loaded(env, "a", 1, 30)
+    _loaded(env, "a", *_domains(rkllm), 30)
     assert env.manager.begin_request("a")
 
     _evict(env, monkeypatch, method, rkllm, check)  # returns: the load goes on as before
@@ -208,7 +212,7 @@ def test_memory_eviction_with_only_busy_models_unloads_nothing(env, stops, monke
 
 @pytest.mark.parametrize("method, rkllm, check", MEMORY_EVICTIONS)
 def test_memory_eviction_skips_a_model_that_became_busy_after_the_snapshot(env, stops, monkeypatch, method, rkllm, check):
-    _loaded(env, "a", 1, 30)
+    _loaded(env, "a", *_domains(rkllm), 30)
     real = env.manager._stop_if_idle
 
     def busy_first(*args, **kwargs):
