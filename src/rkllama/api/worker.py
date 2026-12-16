@@ -766,7 +766,7 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
         gguf_model_dir (str): Directory where the model resides 
         gguf_model_path (str): GGUF Model to load
         port (int): port to assign to the llama.cpp model
-        base_domain_id (int): Domain to execute the llama.cpp server
+        base_domain_id (list[int]): NPU domains the llama.cpp server may use (rk-llama.cpp sorts them and fills the lowest id first)
     
     Returns the CompletedProcess object.
     """
@@ -782,7 +782,8 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
         configuration.read(config_file)
 
         # Read custom environment vars to llama.cpp
-        rk_llama_cpp_env = { "RKNPU_DOMAINS": f"{','.join(str(base_domain_id))}"}
+        # One domain id per token, as rk-llama.cpp parses it (rk-llama.cpp, ggml/src/ggml-rknpu2/ggml-rknpu2.cpp, parse_domain_list)
+        rk_llama_cpp_env = { "RKNPU_DOMAINS": ",".join(str(domain) for domain in base_domain_id)}
         if configuration is not None and "ENV" in configuration.keys():
             for var in configuration["ENV"].keys():
                 var = var.upper()
