@@ -102,3 +102,43 @@ def test_the_retry_with_more_domains_sends_a_longer_clean_list(launched, monkeyp
 
     assert [env["RKNPU_DOMAINS"] for env in launched.envs] == ["9", "9,8"]
     assert worker.worker_model_info.base_domain_id == [9, 8]
+
+
+# --- a load that runs out of domains fails; it never registers a worker without a llama-server ---
+
+def _worker_and_offer(launched, monkeypatch):
+    monkeypatch.setattr(launched.module, "get_model_size", lambda name: 0)
+    monkeypatch.setattr(launched.module, "is_gguf_model", lambda name: True)
+    return launched.new_worker()
+
+
+def test_a_load_whose_every_try_runs_out_of_memory_fails(launched, monkeypatch, caplog):
+    """Two domains offered, both tries 'out of memory': the load must fail (before: it returned True with
+    process == -1, and the model was registered with no llama-server behind it)."""
+    launched.results.extend([(False, True), (False, True)])
+    worker = _worker_and_offer(launched, monkeypatch)
+
+    with caplog.at_level("ERROR", logger="rkllama.worker"):
+        loaded = worker.create_worker_process([9, 8], str(launched.model_dir / "m.gguf"), str(launched.model_dir))
+
+    assert loaded is False
+    assert [env["RKNPU_DOMAINS"] for env in launched.envs] == ["9", "9,8"]    # it did try everything it was offered
+    assert any(MODEL in record.getMessage() and "do not fit" in record.getMessage() for record in caplog.records)
+
+
+def test_a_single_offered_domain_that_is_too_small_fails_the_load(launched, monkeypatch):
+    """max_number_models_loaded_in_memory = 1 (or one free domain left) and a model above about 2 GiB."""
+    launched.results.append((False, True))
+    worker = _worker_and_offer(launched, monkeypatch)
+
+    assert worker.create_worker_process([1], str(launched.model_dir / "m.gguf"), str(launched.model_dir)) is False
+    assert [env["RKNPU_DOMAINS"] for env in launched.envs] == ["1"]
+
+
+def test_success_on_the_last_offered_domain_still_loads(launched, monkeypatch):
+    """The last try is the edge of the guard: it must not turn a late success into a failure."""
+    launched.results.extend([(False, True), (True, None)])
+    worker = _worker_and_offer(launched, monkeypatch)
+
+    assert worker.create_worker_process([9, 8], str(launched.model_dir / "m.gguf"), str(launched.model_dir)) is True
+    assert worker.worker_model_info.base_domain_id == [9, 8]

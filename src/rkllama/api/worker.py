@@ -2475,6 +2475,12 @@ class Worker:
 
                         # Exit the loop
                         break
+                    else:
+                        # Every try ran out of memory: the offered domains are all used up. Do not
+                        # register a worker without a llama-server (issue #251: a load is no longer
+                        # given domain 0 by accident, so a model larger than the domains it gets can fail here)
+                        logger.error(f"Cannot load the GGUF model {self.worker_model_info.model}: its weights do not fit the NPU domains {domains_assigned} (each holds about 2 GiB). Free NPU domains (max_number_models_loaded_in_memory) and load it again.")
+                        return False
 
                     # SUccess
                     return True
