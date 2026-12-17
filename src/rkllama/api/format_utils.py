@@ -847,22 +847,35 @@ def handle_ollama_response(response, stream=False, is_chat=True):
             convert = (ollama_chat_stream_to_openai_chat_completions_chunks if is_chat
                        else ollama_generate_stream_to_openai_completions_chunks)
             ended = False
-            # Read the Flask Response iterable (bytes or str)
-            for raw in response.response:
-                if ended:
-                    # [DONE] was sent: nothing may follow it (issue #227). Read on without
-                    # sending, so the answer's generator ends here and its finally block
-                    # (the request end line) runs now, not whenever the answer object is freed
-                    continue
-                # Ensure bytes are decoded
-                if isinstance(raw, bytes):
-                    raw = raw.decode("utf-8")
-                raw = raw.strip()
-                if raw:
-                    for frame in convert([raw], completion_id, created):
-                        yield frame
-                        if frame == OPENAI_STREAM_DONE:
-                            ended = True
+            source = response.response
+            try:
+                # Read the Flask Response iterable (bytes or str)
+                for raw in source:
+                    if ended:
+                        # [DONE] was sent: nothing may follow it (issue #227). Read on without
+                        # sending, so the answer's generator ends here and its finally block
+                        # (the request end line) runs now, not whenever the answer object is freed
+                        continue
+                    try:
+                        # Ensure bytes are decoded
+                        if isinstance(raw, bytes):
+                            raw = raw.decode("utf-8")
+                        raw = raw.strip()
+                        if raw:
+                            for frame in convert([raw], completion_id, created):
+                                yield frame
+                                if frame == OPENAI_STREAM_DONE:
+                                    ended = True
+                    except Exception as e:
+                        # The conversion failed, not the client: pass the exception into the
+                        # answer's generator first, so its guard ends the request as an error and
+                        # the run is aborted, instead of client gone at the close below (issue #98)
+                        source.throw(e)
+                        raise
+            finally:
+                # Close the answer's generator now when this stream ends or the client left, so
+                # the run is aborted at once and not when the answer object is freed (issue #98)
+                source.close()
 
         return stream_chunks()
     else:

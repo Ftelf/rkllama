@@ -33,15 +33,18 @@ request 3fa9c21e model reused model=qwen2.5:3b            (or: loading (not load
 request 3fa9c21e queued model=qwen2.5:3b
 request 3fa9c21e run started task=inference model=qwen2.5:3b          <- worker process
 Running inference for model qwen2.5:3b...                  <- existing worker lines, no id
-The client of model qwen2.5:3b disconnected during the answer ...
+Aborting inference for model qwen2.5:3b...
 Run of model qwen2.5:3b stopped after 93 ms (aborted=True, ...)
-request 3fa9c21e run ended outcome=client gone model=qwen2.5:3b
+Could not deliver inference result for model qwen2.5:3b: the requesting client already disconnected
+request 3fa9c21e run ended outcome=aborted tokens=0 model=qwen2.5:3b
 request 3fa9c21e end outcome=client gone duration_ms=2210 tokens=12
 ```
 
+This example is a stream whose client left after 12 tokens. The server aborts the run on the request's pipe and then closes the pipe. So the worker usually logs `run ended outcome=aborted`, and an aborted run reports `tokens=0`. The worker then sends the result of the run to the closed pipe. That send usually fails, and the worker logs the WARNING `Could not deliver inference result for model ...: the requesting client already disconnected`. The worker can also send a token after the server closed the pipe and before the worker reads the abort. Then that send fails first. The worker logs `The client of model ... disconnected during the answer (...): stopping the run` and `run ended outcome=client gone`. When the worker finds the pipe closed without an abort, it logs `The client of model ... disconnected during the answer (its end of the request pipe is closed): stopping the run` and `run ended outcome=client gone`.
+
 A worker handles one task at a time, so every worker line between `run started` and `run ended` of an id belongs to that request. If the worker dies, the request also logs `request <id> worker exited exitcode=<n>`.
 
-A request that timed out (or whose client left) while its task was still queued is not run: the worker logs `request <id> run skipped outcome=aborted` (or `outcome=client gone`) instead of `run started` / `run ended`. The worker's `run ended outcome=aborted` means the request's own reader aborted it, on a timeout or after its client left; the request's end line then says `timed out` or `client gone`.
+A request that timed out (or whose client left) while its task was still queued is not run: the worker logs `request <id> run skipped outcome=aborted` (or `outcome=client gone`) instead of `run started` / `run ended`. The worker's `run ended outcome=aborted` means that the request's own reader aborted the run. The reader does this on a timeout, after its client left, or when rkllama's own code failed in a stream (an exception in the stream, or a failure of the `/v1` converter). The request's end line then says `timed out`, `client gone` or `error`.
 
 ## Model lifecycle
 

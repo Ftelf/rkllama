@@ -76,6 +76,7 @@ class FakePipe:
     """A worker pipe that returns the answer tokens, then the finished tuple."""
     def __init__(self, tokens):
         self.messages = list(tokens) + [("<RKLLM_TASK_FINISHED>", 7, len(tokens), 10, 20)]
+        self.closed = False
 
     def poll(self, timeout=None):
         return True
@@ -84,7 +85,7 @@ class FakePipe:
         return self.messages.pop(0)
 
     def close(self):
-        pass
+        self.closed = True
 
     def request_abort(self):
         pass
