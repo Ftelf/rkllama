@@ -1068,6 +1068,11 @@ class TrackedConnection:
         self._pipe_at_eof = False
 
     @property
+    def worker(self):
+        """The Worker object this request went to (see _worker), for a stop of exactly that worker."""
+        return self._worker
+
+    @property
     def worker_gone(self):
         """True once this request saw its worker exit or close the pipe without a result."""
         return self._worker_died or self._pipe_at_eof
@@ -1949,7 +1954,7 @@ class WorkerManager:
         with self._load_lock:
             self._stop_worker_locked(model_name, timeout, reason)
 
-    def _stop_if_idle(self, model_name, reason, expected=None, only_if=None) -> bool:
+    def _stop_if_idle(self, model_name, reason, expected=None, only_if=None, timeout=None) -> bool:
         """
         Stop/Unload a model only if it has no running request. The idle check and the
         removal from self.workers happen in one hold of self._workers_cond, so a
@@ -1965,6 +1970,8 @@ class WorkerManager:
                       new load of the same name is left alone.
             only_if: If given, called with the registered Worker under the lock; the model
                      stays loaded when it returns False (e.g. no longer expired).
+            timeout: Seconds to wait for a graceful exit before the kill (see
+                     _stop_worker_locked); None for its default. 0 kills at once.
 
         Returns:
             bool: True if the model was stopped; False if it is busy, not loaded, replaced or
@@ -1980,7 +1987,10 @@ class WorkerManager:
                 if only_if is not None and not only_if(worker):
                     return False
                 del self.workers[model_name]
-            self._stop_worker_locked(model_name, reason=reason, worker=worker)
+            if timeout is None:
+                self._stop_worker_locked(model_name, reason=reason, worker=worker)
+            else:
+                self._stop_worker_locked(model_name, timeout, reason=reason, worker=worker)
             return True
 
     def unload_when_idle(self, model_name, reason="api", timeout=None) -> None:
@@ -2040,8 +2050,9 @@ class WorkerManager:
         Args:
             model_name (str): Workers to unload.
             timeout (int): Seconds to wait for a graceful shutdown before
-                           force-killing the worker process. Default 30.
-            reason (str): Why the model is unloaded (idle, slot, memory, shutdown, api),
+                           force-killing the worker process. Default 30; 0 kills
+                           at once (logged at INFO, not as a hung worker).
+            reason (str): Why the model is unloaded (idle, slot, memory, shutdown, api, prefill drop),
                           for the one lifecycle line of the unload (issue #29).
             worker: The worker, already removed from self.workers by the caller
                     (slot swap); None to remove the one registered under model_name.
@@ -2086,7 +2097,10 @@ class WorkerManager:
 
         # --- 3. Force-kill if still alive ---------------------------------
         if process is not None and self.is_process_alive(process):
-            if not is_gguf_model(model_name):
+            if timeout == 0:
+                # No graceful wait was asked for: the kill is intended, not a worker that hung
+                logger.info(f"Killing worker {model_name} without waiting (reason: {reason}).")
+            elif not is_gguf_model(model_name):
                 logger.warning(
                     f"Worker {model_name} did not exit within {timeout}s, "
                     "sending SIGKILL to reclaim resources."
