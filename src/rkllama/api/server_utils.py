@@ -1,3 +1,4 @@
+import contextvars
 import functools
 import json
 import time
@@ -194,30 +195,79 @@ def wait_for_worker_message(parent_pipe, timeout, check_ready=False):
             return WAIT_MESSAGE
 
 
-def client_left_nonstream_error(parent_pipe, model_name, trace, tokens_read, started):
+# The unload reason of a worker killed because the client of its long prefill left (issue #87)
+PREFILL_DROP_UNLOAD_REASON = "prefill drop"
+
+# The prefill drop of the current request (issue #87): _with_loaded_model sets a fresh dict for each
+# request, note_prefill_drop fills it. A context variable, so the requests on other Flask threads
+# never see it.
+_prefill_drop = contextvars.ContextVar("prefill_drop", default=None)
+
+
+def prompt_tokens_of(final_prompt, images):
+    """The token count of a chat or generate prompt, for note_prefill_drop: a text-only request
+    sends the HF tokens of its rendered template (prepare_prompt), so their count. A request
+    with images sends text, whose token count is not known here: None."""
+    return None if images else len(final_prompt)
+
+
+def note_prefill_drop(parent_pipe, prompt_tokens):
+    """At a client drop before the first answer token: ask ``_with_loaded_model`` to kill the worker
+    the request went to, when the prompt has at least ``prefill_drop_kill_min_tokens`` tokens (0
+    turns it off), issue #87. rkllm_abort cannot cut a running prefill short, so without the kill
+    the worker stays busy with a prompt nobody reads. ``prompt_tokens`` is the token count of the
+    rendered prompt, or None when it is not known (a request with images): then it never kills.
+    Called outside _with_loaded_model it records nothing."""
+    min_tokens = int(rkllama.config.get("model", "prefill_drop_kill_min_tokens"))
+    record = _prefill_drop.get()
+    if record is not None and min_tokens > 0 and prompt_tokens is not None and prompt_tokens >= min_tokens:
+        record.update(worker=parent_pipe.worker, prompt_tokens=prompt_tokens, min_tokens=min_tokens)
+
+
+def _kill_worker_after_prefill_drop(manager, model_name, trace, record):
+    """The kill note_prefill_drop asked for, once the request has released its busy marks. The
+    worker is stopped without a graceful wait, and only if no other request runs or waits on the
+    model and the model still runs on the worker the dropped request went to (_stop_if_idle). The
+    next request loads the model again. One line after the decision: killed or not killed."""
+    killed = manager._stop_if_idle(model_name, reason=PREFILL_DROP_UNLOAD_REASON, expected=record["worker"], timeout=0)
+    drop = (f"request {trace.id}: the client of model {model_name} left before the first token of a prompt of "
+            f"{record['prompt_tokens']} tokens (prefill_drop_kill_min_tokens={record['min_tokens']})")
+    if killed:
+        logger.info(f"{drop}: killed its worker (unload reason: {PREFILL_DROP_UNLOAD_REASON})")
+    else:
+        logger.info(f"{drop}: its worker was not killed, because another request runs or waits on the model, "
+                    f"or the model was unloaded or loaded again meanwhile")
+
+
+def client_left_nonstream_error(parent_pipe, model_name, trace, tokens_read, started, prompt_tokens=None):
     """End a non-stream request whose client closed its connection while the worker was
     still answering (issue #92): abort it on its own pipe, so the worker stops decoding it,
     and close the pipe. Returns the ApiError for the caller to raise: status
     CLIENT_GONE_STATUS, in the error shape of the request's protocol like the worker
     timeout error. The decorator ``_with_loaded_model`` ends the trace with the outcome set
-    here and releases the model's busy mark. ``started`` is the time.time() the request began."""
+    here and releases the model's busy mark. ``started`` is the time.time() the request began.
+    A drop before the first answer token can kill the worker (note_prefill_drop, issue #87);
+    ``prompt_tokens`` is the token count of the prompt, None when unknown."""
     parent_pipe.request_abort()
     trace.set_outcome(CLIENT_GONE)
     trace.tokens = tokens_read  # answer tokens read before the drop
     logger.info(f"The client of model {model_name} disconnected {time.time() - started:.1f} s into a non-stream "
                 f"request, after {tokens_read} answer tokens: request aborted")
+    if tokens_read == 0:
+        note_prefill_drop(parent_pipe, prompt_tokens)
     parent_pipe.close()
     return ApiError(CLIENT_GONE_STATUS, "The client disconnected before the answer was complete.")
 
 
-def wait_for_first_message(parent_pipe, model_name, trace):
+def wait_for_first_message(parent_pipe, model_name, trace, prompt_tokens=None):
     """Wait for the worker's first message of a stream, before the response starts (issue #47).
     Returns (first_message, None), or (None, response) when the client left during the wait
     (issue #31); raises the worker timeout error (ApiError) when the worker did not answer in
     time. The client socket is checked every FIRST_MESSAGE_POLL_SLICE seconds; on a drop
     the request is aborted on its own pipe, so the worker skips it if it is still queued.
-    A running prefill still finishes on the NPU (rkllm_abort cannot cut it). Without a
-    client socket: one poll, as before."""
+    A running prefill still finishes on the NPU (rkllm_abort cannot cut it), unless the drop
+    kills the worker (note_prefill_drop, issue #87; ``prompt_tokens`` is the token count of the
+    prompt, None when unknown). Without a client socket: one poll, as before."""
     timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
     started = time.monotonic()
     waited = wait_for_worker_message(parent_pipe, timeout)
@@ -228,6 +278,7 @@ def wait_for_first_message(parent_pipe, model_name, trace):
         trace.tokens = 0
         logger.info(f"The client of model {model_name} disconnected {time.monotonic() - started:.1f} s into the wait "
                     f"for the first token: request aborted (a running prefill still finishes on the NPU)")
+        note_prefill_drop(parent_pipe, prompt_tokens)
         parent_pipe.close()
         return None, (jsonify({"error": "The client disconnected before the first token."}), CLIENT_GONE_STATUS)
     if waited == WAIT_MESSAGE:
@@ -305,7 +356,12 @@ def _with_loaded_model(endpoint):
     The route passes that conversion as the keyword ``convert`` (taken out here too, None for
     none); it runs on the handler's answer before the trace ends, so a conversion that raises
     ends the trace as an error (over the handler's outcome) and its time is in the end line's
-    duration."""
+    duration.
+
+    A client that left before the first answer token of a long prompt (note_prefill_drop,
+    issue #87) gets its worker killed here, once: after end_request, so the request's own busy
+    mark is gone (its pipe was closed at the drop), and after the end line, so the kill is not in
+    the request's duration. One place for stream and non-stream, chat and generate, /api and /v1."""
     def decorator(handle_request):
         @functools.wraps(handle_request)
         def wrapper(cls, model_name, *args, **kwargs):
@@ -318,23 +374,30 @@ def _with_loaded_model(endpoint):
             except ApiError:
                 trace.end(ERROR)
                 raise
+            prefill_drop = {}
+            context = _prefill_drop.set(prefill_drop)
             try:
-                result = handle_request(cls, model_name, *args, _trace=trace, **kwargs)
-                if convert is not None:
-                    try:
-                        result = convert(result)
-                    except BaseException:
-                        # The handler's outcome (finished) is not what the client gets: it gets the error
-                        trace.outcome = ERROR
-                        raise
-            except BaseException:
-                trace.end(ERROR)
-                raise
+                try:
+                    result = handle_request(cls, model_name, *args, _trace=trace, **kwargs)
+                    if convert is not None:
+                        try:
+                            result = convert(result)
+                        except BaseException:
+                            # The handler's outcome (finished) is not what the client gets: it gets the error
+                            trace.outcome = ERROR
+                            raise
+                except BaseException:
+                    trace.end(ERROR)
+                    raise
+                finally:
+                    _prefill_drop.reset(context)
+                    manager.end_request(model_name)
+                if not trace.owned_by_stream:
+                    trace.end()
+                return result
             finally:
-                manager.end_request(model_name)
-            if not trace.owned_by_stream:
-                trace.end()
-            return result
+                if prefill_drop:
+                    _kill_worker_after_prefill_drop(manager, model_name, trace, prefill_drop)
         return wrapper
     return decorator
 
@@ -684,7 +747,7 @@ class ChatEndpointHandler(EndpointHandler):
         # token before too, so clients see no change in timing. A client that leaves during the
         # wait is noticed here (issue #31).
         request_start = time.time()
-        first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace)
+        first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace, prompt_tokens_of(final_prompt, images))
         if early_response is not None:
             return early_response
 
@@ -904,7 +967,8 @@ class ChatEndpointHandler(EndpointHandler):
         while not thread_finished:
             waited = wait_for_worker_message(parent_pipe, timeout, check_ready=True)  # Timeout in seconds
             if waited == WAIT_CLIENT_GONE:
-                raise client_left_nonstream_error(parent_pipe, model_name, trace, count, start_time)
+                raise client_left_nonstream_error(parent_pipe, model_name, trace, count, start_time,
+                                                  prompt_tokens_of(final_prompt, images))
             if waited == WAIT_MESSAGE:
                 token = EndpointHandler.receive_worker_message(parent_pipe)
             else:
@@ -1126,7 +1190,7 @@ class GenerateEndpointHandler(EndpointHandler):
         # token before too, so clients see no change in timing. A client that leaves during the
         # wait is noticed here (issue #31).
         request_start = time.time()
-        first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace)
+        first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace, prompt_tokens_of(final_prompt, images))
         if early_response is not None:
             return early_response
 
@@ -1276,7 +1340,8 @@ class GenerateEndpointHandler(EndpointHandler):
         while not thread_finished:
             waited = wait_for_worker_message(parent_pipe, timeout, check_ready=True)  # Timeout in seconds
             if waited == WAIT_CLIENT_GONE:
-                raise client_left_nonstream_error(parent_pipe, model_name, trace, count, start_time)
+                raise client_left_nonstream_error(parent_pipe, model_name, trace, count, start_time,
+                                                  prompt_tokens_of(final_prompt, images))
             if waited == WAIT_MESSAGE:
                 token = EndpointHandler.receive_worker_message(parent_pipe)
             else:

@@ -273,6 +273,7 @@ def create_rkllama_schema() -> ConfigSchema:
     model.string("max_number_models_loaded_in_memory", 9, "Max number of RKLLM/GGUF models loaded at once (one NPU domain each). Loading another one unloads the least recently used idle model, or waits while all are busy")
     model.string("max_seconds_waiting_worker_response", 300, "Max number of seconds waiting for a worker response in an inference, or for a free model slot while all loaded models are busy")
     model.string("max_days_prompt_cache", 1, "Max number of days to wait before delete unused prompt cache files")
+    model.string("prefill_drop_kill_min_tokens", 1000, "Min prompt tokens of an RKLLM text request whose client left before the first token for its worker to be killed (the prefill cannot be aborted); the next request loads the model again. 0 turns it off")
 
     
     
