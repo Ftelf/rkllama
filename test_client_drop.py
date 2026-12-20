@@ -385,10 +385,10 @@ def test_a_failing_stop_sequence_does_not_break_the_next_request(env, caplog):
 # --- partial UTF-8 bytes, through the real callback.py -------------------------
 
 def _load_real_callback(monkeypatch):
-    """callback.py as the worker imports it. Its package-relative imports: the
-    real classes.py (registered by _install_fakes) and an empty variables
-    module (the real one starts a WorkerManager); numpy is only used for
-    embeddings, so an empty stand-in is enough when it is not installed."""
+    """callback.py as the worker imports it. Its package-relative import: the
+    real classes.py (registered by _install_fakes). The empty variables module
+    is left from before issue #177, when callback.py imported it; numpy is only
+    used for embeddings, so an empty stand-in is enough when it is not installed."""
     monkeypatch.setitem(sys.modules, "rkllama.api.variables", types.ModuleType("rkllama.api.variables"))
     if importlib.util.find_spec("numpy") is None:
         monkeypatch.setitem(sys.modules, "numpy", types.ModuleType("numpy"))
