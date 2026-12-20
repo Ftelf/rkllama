@@ -1,7 +1,6 @@
 import ctypes, sys
 import numpy as np
 from .classes import *
-from .variables import *
 
 global_status = -1
 global_text = []
