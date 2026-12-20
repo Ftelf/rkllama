@@ -379,6 +379,116 @@ def test_stop_all_for_a_shutdown_stops_a_busy_model_at_once(env, stops, call):
     assert stops == [("a", "shutdown")]
 
 
+# --- issue #87: _stop_if_idle with a timeout (the kill after a prefill drop) -------------------
+
+@pytest.fixture
+def timed_stops(env, monkeypatch):
+    """The unloads that reached the process part: (model name, reason, timeout)."""
+    recorded = []
+    monkeypatch.setattr(env.manager, "_shut_down_worker",
+                        lambda model_name, worker, timeout, reason: recorded.append((model_name, reason, timeout)))
+    return recorded
+
+
+def test_stop_if_idle_passes_a_timeout_of_0_through(env, timed_stops):
+    _loaded(env, "a", 1, 5)
+    worker = env.manager.workers["a"]
+
+    assert env.manager._stop_if_idle("a", reason="prefill drop", expected=worker, timeout=0)
+
+    assert timed_stops == [("a", "prefill drop", 0)]
+    assert env.manager.workers == {}
+
+
+def test_stop_if_idle_without_a_timeout_keeps_the_default_graceful_wait(env, timed_stops):
+    _loaded(env, "a", 1, 5)
+
+    assert env.manager._stop_if_idle("a", reason="idle")
+
+    assert timed_stops == [("a", "idle", 30)]
+
+
+def test_stop_if_idle_with_a_timeout_of_0_keeps_a_busy_model(env, timed_stops):
+    _loaded(env, "a", 1, 5)
+    worker = env.manager.workers["a"]
+    assert env.manager.begin_request("a")   # another request is running or queued
+
+    assert not env.manager._stop_if_idle("a", reason="prefill drop", expected=worker, timeout=0)
+
+    assert timed_stops == []
+    assert env.manager.workers["a"] is worker
+
+
+def test_stop_if_idle_with_a_timeout_of_0_keeps_a_worker_that_replaced_the_expected_one(env, timed_stops):
+    _loaded(env, "a", 1, 5)
+    expected = env.manager.workers["a"]
+    _loaded(env, "a", 2, 0)                 # a new load of the same model meanwhile
+    replacement = env.manager.workers["a"]
+
+    assert not env.manager._stop_if_idle("a", reason="prefill drop", expected=expected, timeout=0)
+
+    assert timed_stops == []
+    assert env.manager.workers["a"] is replacement
+
+
+class _FakeProcess:
+    """A worker process that only exits when it is killed; records the timeouts it was joined with."""
+
+    def __init__(self):
+        self.alive = True
+        self.joins = []
+        self.kills = 0
+
+    def is_alive(self):
+        return self.alive
+
+    def join(self, timeout=None):
+        self.joins.append(timeout)
+
+    def kill(self):
+        self.kills += 1
+        self.alive = False
+
+
+def _loaded_rkllm_with_process(env, monkeypatch):
+    monkeypatch.setattr(env.worker_mod, "is_rkllm_model", lambda name: True)
+    monkeypatch.setattr(env.worker_mod, "is_gguf_model", lambda name: False)
+    _loaded(env, "a", 1, 5)
+    worker = env.manager.workers["a"]
+    worker.process = _FakeProcess()
+    return worker
+
+
+def _worker_logs(caplog, level):
+    return [r.getMessage() for r in caplog.records if r.name == "rkllama.worker" and r.levelno == level]
+
+
+def test_a_stop_with_a_timeout_of_0_kills_at_once_and_logs_the_kill_at_info(env, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="rkllama.worker")
+    worker = _loaded_rkllm_with_process(env, monkeypatch)
+
+    assert env.manager._stop_if_idle("a", reason="prefill drop", expected=worker, timeout=0)
+
+    assert worker.process.kills == 1
+    assert worker.process.joins == [0, 5], "no graceful wait, then at most 5 s for the killed process"
+    assert env.manager.workers == {}
+    infos = _worker_logs(caplog, logging.INFO)
+    assert "Unloading model a (reason: prefill drop)" in infos
+    assert any("Killing worker a without waiting (reason: prefill drop)" in line for line in infos), infos
+    assert not any("did not exit" in line for line in _worker_logs(caplog, logging.WARNING))
+
+
+def test_a_stop_with_the_default_timeout_still_warns_about_a_worker_that_did_not_exit(env, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="rkllama.worker")
+    worker = _loaded_rkllm_with_process(env, monkeypatch)
+
+    assert env.manager._stop_if_idle("a", reason="idle")
+
+    assert worker.process.joins == [30, 5]
+    assert any("did not exit within 30s" in line for line in _worker_logs(caplog, logging.WARNING))
+    assert not any("Killing worker" in line for line in _worker_logs(caplog, logging.INFO))
+
+
 # --- RKNN tasks mark their model busy ------------------------------------------------------------
 
 class _AnsweringQueue:
