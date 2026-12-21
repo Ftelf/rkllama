@@ -959,7 +959,7 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
                 # Not implemented in RKNNLite
                 continue
 
-            elif task in [WORKER_TASK_GENERATE_SPEECH, WORKER_TASK_GENERATE_IMAGE, WORKER_TASK_GENERATE_TRANSCRIPTION, WORKER_TASK_GENERATE_TRANSLATION]:
+            elif task in [WORKER_TASK_GENERATE_SPEECH, WORKER_TASK_GENERATE_TRANSCRIPTION, WORKER_TASK_GENERATE_TRANSLATION]:
                 
                 logger.info(f"Checking the task to execute for model {name}...")
                 if task == WORKER_TASK_GENERATE_SPEECH:
