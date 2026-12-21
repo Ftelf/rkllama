@@ -6,13 +6,13 @@ import numpy as np
 
 logger = logging.getLogger("rkllama.rkllm")
 
-# Define the RKLLM class, which includes initialization, inference, and release operations for the RKLLM model in the dynamic library
 def has_vision_encoder(model_dir) -> bool:
     """True when the model dir holds a *.rknn vision encoder (same rule as
     model_utils.get_encoder_model_path)."""
     return os.path.isdir(model_dir) and any(file.endswith(".rknn") for file in os.listdir(model_dir))
 
 
+# Define the RKLLM class, which includes initialization, inference, and release operations for the RKLLM model in the dynamic library
 class RKLLM(object):
     # Calls of rkllm_run so far: the worker tells from it whether a run reached the runtime (issue #39)
     runs_started = 0
