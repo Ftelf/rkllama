@@ -35,6 +35,15 @@ from multiprocessing.connection import wait
 
 PR_SET_PDEATHSIG = 1
 
+# How long _kill_orphaned_workers waits for the killed orphans to exit. The reap runs at
+# the import of server.py, shortly before the server binds. Without the wait, a restarted
+# server failed with "Address already in use" (rk-sbox record C-178). The cause is probably
+# that the orphan, forked from the old server, still holds the inherited listening socket
+# until its last thread exits (board data, rk-sbox C-178 and C-179, fit this; not proven).
+# Measured on RK3588: 0.9 s for a 2B worker, about 2.1 s for a 4B worker. 15 s leaves room
+# for larger models.
+ORPHAN_EXIT_WAIT_SECONDS = 15
+
 
 def _set_parent_death_signal():
     """No-op: PR_SET_PDEATHSIG is bound to the forking *thread*, not the
@@ -52,10 +61,13 @@ def _kill_orphaned_workers():
 
     Only matches processes whose cmdline contains ``rkllama_server``, so
     unrelated python processes are left alone. Called once at parent
-    startup.
+    startup. Returns only when the killed orphans are gone or
+    ORPHAN_EXIT_WAIT_SECONDS has passed, so that the orphans are gone
+    before the server binds (they probably still hold the old listening
+    socket they inherited).
     """
     my_pid = os.getpid()
-    killed = 0
+    killed = []
     for proc in psutil.process_iter(["pid", "ppid", "cmdline"]):
         try:
             info = proc.info
@@ -71,11 +83,19 @@ def _kill_orphaned_workers():
                 info["pid"], " ".join(cmd[:3]),
             )
             proc.kill()
-            killed += 1
+            killed.append(proc)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-    if killed:
-        logger.info("Reaped %d orphaned worker(s) from previous run", killed)
+    if not killed:
+        return
+    # kill() only sends SIGKILL. A process that is no longer there counts as gone.
+    gone, alive = psutil.wait_procs(killed, timeout=ORPHAN_EXIT_WAIT_SECONDS)
+    if alive:
+        logger.warning(
+            "Orphaned worker(s) pid=%s still alive %d s after SIGKILL; the port may still be bound",
+            ", ".join(str(p.pid) for p in alive), ORPHAN_EXIT_WAIT_SECONDS,
+        )
+    logger.info("Reaped %d orphaned worker(s) from previous run", len(gone))
 
 from datetime import datetime, timedelta
 from.model_utils import context_length_from_options, get_model_size, get_encoder_model_path, get_property_modelfile, is_rkllm_model, is_gguf_model, get_rknn_onnx_files_from_model
