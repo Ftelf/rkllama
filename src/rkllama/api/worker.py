@@ -517,13 +517,13 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
     try:
         model_rkllm = RKLLM(callback, model_path, model_dir, options, base_domain_id=base_domain_id)
     
-        # Announce the creation of the RKLLM model failed
+        # Announce the creation of the RKLLM model in memory
         result_queue.put(WORKER_TASK_FINISHED)
 
 
     except Exception as e:
         logger.error(f"Failed creating the worker for model '{name}': {str(e)}")
-        # Announce the creation of the RKLLM model in memory
+        # Announce the creation of the RKLLM model failed
         result_queue.put(WORKER_TASK_ERROR)
         return
 
@@ -923,12 +923,12 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
             # Add the runtime of the model to the dictionary of runtimes
             models_runtimes[model] = runtime
              
-        # Announce the creation of the RKLLM model failed
+        # Announce the creation of the RKNN models in memory
         result_queue.put(WORKER_TASK_FINISHED)
 
     except Exception as e:
         logger.error(f"Failed creating the worker for model '{name}': {str(e)}")
-        # Announce the creation of the RKLLM model in memory
+        # Announce the creation of the RKNN models failed
         result_queue.put(WORKER_TASK_ERROR)
         return
 
@@ -1559,6 +1559,9 @@ class WorkerManager:
 
         Args:
             model_name (str): model name to load in memory
+            model_path (str): file of the model to load (the .rkllm or .gguf file); None for RKNN models
+            model_dir (str): directory of the model in the models path
+            options (dict): model options (num_ctx, sampling parameters, ...); only the .rkllm worker reads them
             loaded_by (str): identifier of the client/process that triggered the load
 
         Returns:
