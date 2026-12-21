@@ -281,28 +281,6 @@ class RKLLAMAConfig:
             if hasattr(args, "llamacpp") and args.llamacpp:
                 self.set("paths", "llamacpp", args.llamacpp)   
 
-            if hasattr(args, "config") and args.config:
-                # Load custom config file with highest priority
-                custom_config = Path(args.config)
-                if custom_config.exists():
-                    self._load_config_file(custom_config)
-                else:
-                    logger.warning(f"Specified config file not found: {args.config}")
-                
-            # Look for any other args of the form section_key
-            for arg_name, arg_value in vars(args).items():
-                if arg_value is None:
-                    continue
-                    
-                if '_' in arg_name:
-                    try:
-                        section, key = arg_name.split('_', 1)
-                        # Command-line args are already typed, so use them directly
-                        self.set(section, key, arg_value)
-                    except ValueError:
-                        # Not a valid section_key pattern
-                        continue
-    
     def _clear_command_line_args(self):
         """
         Clear any settings that were previously set by command line args.
