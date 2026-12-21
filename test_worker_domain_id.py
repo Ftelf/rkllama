@@ -5,8 +5,8 @@ RKLLM.__init__ as base_domain_id.
 Worker.create_worker_process passes the domain positionally in the Process
 args to run_rkllm_worker, which passes it to RKLLM by keyword. If an argument
 is dropped from the Process args (or a parameter is added before
-base_domain_id) while the signature stays, the domain shifts into
-prompt_cache_path; base_domain_id then takes run_rkllm_worker's default 0 and
+base_domain_id) while the signature stays, the domain shifts into an earlier
+parameter such as options; base_domain_id then takes run_rkllm_worker's default 0 and
 the model silently loads on a domain another model may hold. The RKLLM half
 guards the keyword hand-off against the real signature.
 

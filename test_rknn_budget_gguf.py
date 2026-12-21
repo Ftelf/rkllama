@@ -120,7 +120,7 @@ def test_loading_an_rknn_model_next_to_a_big_gguf_model_evicts_nothing(env, stop
     _worker(env, "gguf", LLM_DOMAIN, int(4.5 * GB), 30)
     created = _fake_load(env, monkeypatch, 300_000_000)
 
-    assert env.manager._create_worker("tts", [RKNN_DOMAIN], "/m/tts", "/m", None, None, "test")
+    assert env.manager._create_worker("tts", [RKNN_DOMAIN], "/m/tts", "/m", None, "test")
 
     assert stops == []
     assert set(env.manager.workers) == {"gguf", "tts"}
@@ -133,7 +133,7 @@ def test_loading_an_rknn_model_that_does_not_fit_evicts_the_rknn_model_and_keeps
     _worker(env, "old-tts", RKNN_DOMAIN, int(3.5 * GB), 10)
     created = _fake_load(env, monkeypatch, int(0.6 * GB))
 
-    assert env.manager._create_worker("new-tts", [RKNN_DOMAIN], "/m/new-tts", "/m", None, None, "test")
+    assert env.manager._create_worker("new-tts", [RKNN_DOMAIN], "/m/new-tts", "/m", None, "test")
 
     assert stops == [("old-tts", "memory")]
     assert set(env.manager.workers) == {"gguf", "new-tts"}

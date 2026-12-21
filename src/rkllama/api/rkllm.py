@@ -17,7 +17,7 @@ class RKLLM(object):
     # Calls of rkllm_run so far: the worker tells from it whether a run reached the runtime (issue #39)
     runs_started = 0
 
-    def __init__(self, callback, model_path, model_dir, options=None, prompt_cache_path = None, base_domain_id = 1):
+    def __init__(self, callback, model_path, model_dir, options=None, base_domain_id = 1):
         
         logger.debug(f"Initializing RKLLM model from {model_path} with options: {options}")
 
