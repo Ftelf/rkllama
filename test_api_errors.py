@@ -538,59 +538,16 @@ def test_v1_chat_without_model_and_messages_reports_the_model(server, manager, m
 
 
 @pytest.mark.parametrize("data", [{"model": "m"}, {"model": "m", "messages": []}], ids=["missing", "empty"])
-def test_api_chat_with_no_messages_still_reaches_the_handler(server, manager, monkeypatch, data):
-    """Control: Ollama's /api/chat load convention is unchanged."""
+def test_api_chat_with_no_messages_reaches_the_handler_as_a_load(server, manager, monkeypatch, data):
+    """Control: /api/chat follows Ollama's load convention (issue #84, test_empty_prompt.py)."""
     calls = _chat_spied(server, manager, monkeypatch, "/api/chat", data)
     server.chat_ollama()
-    assert [c["messages"] for c in calls["handler"]] == [[]]
+    assert ([c["messages"] for c in calls["handler"]], calls["stop_worker"]) == ([None], [])
 
 
-# --- generate route: an empty prompt (issue #75) -------------------------------------------
-# docs/specs openai openapi.yaml CreateCompletionRequest: `prompt` is required, but "" and null
-# are valid values. Ollama /api/generate unloads the model on an empty prompt; /v1/completions
-# must not. A list is valid for OpenAI too, but Ollama refuses it (issue #83, below).
-
-def _generate(server, manager, monkeypatch, path, data, stops):
-    """Run generate_ollama for a rkllm model with the REAL /v1 converter; stop_worker calls go
-    to ``stops``. Returns (route result, handler kwargs or None)."""
-    from test_tool_calls import _load_format_utils
-    converter = _load_format_utils(monkeypatch).openai_to_ollama_generate_request
-    handled = []
-    manager.unload_when_idle = lambda *args, **kwargs: stops.append((args, kwargs))
-
-    def handle_request(**kwargs):
-        handled.append(kwargs)
-        return "answered"
-
-    monkeypatch.setattr(server, "request", FakeRequest(path, data))
-    monkeypatch.setattr(server, "is_gguf_model", lambda name: False)
-    monkeypatch.setattr(server, "get_model_full_options", lambda name, path, options: options)
-    monkeypatch.setattr(server, "openai_to_ollama_generate_request", converter)
-    monkeypatch.setattr(server, "get_property_modelfile", lambda *args: "")   # the converter drops think
-    monkeypatch.setattr(sys.modules["rkllama.api.server_utils"], "GenerateEndpointHandler",
-                        types.SimpleNamespace(handle_request=handle_request), raising=False)
-    return server.generate_ollama(), (handled[0] if handled else None)
-
-
-def test_v1_completions_without_prompt_is_400_and_keeps_the_model(server, manager, monkeypatch):
-    stops = []
-    with pytest.raises(server.ApiError) as info:
-        _generate(server, manager, monkeypatch, "/v1/completions", {"model": "m", "think": False}, stops)
-    assert_api_error(info.value, 400, "Missing prompt", "invalid_request_error", "prompt")
-    assert stops == []
-
-
-@pytest.mark.parametrize("prompt", ["", None], ids=["empty-string", "null"])
-def test_v1_completions_with_an_empty_prompt_generates_from_an_empty_prompt(server, manager, monkeypatch, prompt):
-    """rk-sbox play 20261202T194149Z (TinyLlama, Qwen3.5-2B): an empty prompt generates; null
-    must reach the handler as "" because TinyLlama's chat template concatenates the content."""
-    stops = []
-    result, handled = _generate(server, manager, monkeypatch, "/v1/completions",
-                                {"model": "m", "prompt": prompt, "think": False}, stops)
-    assert result == "answered"
-    assert stops == []
-    assert handled["prompt"] == ""
-
+# --- /v1/completions: the prompt (issues #83 and #84) ---------------------------------------
+# As Ollama (openai/openai.go, CompletionRequest.Prompt is a string): a missing, null or empty
+# prompt loads the model (test_empty_prompt.py), and a list is refused, unlike in OpenAI.
 
 @pytest.mark.parametrize("prompt", [[1212, 318], [[1212], [318]], ["a", 5], ["a", "b"], [], 0, False, {"text": "a"}],
                          ids=["token-ids", "token-id-lists", "mixed-list", "texts", "empty-list", "number", "bool",
@@ -637,17 +594,6 @@ def test_embed_with_bad_fields_for_a_gguf_model_goes_to_the_proxy(server, monkey
     monkeypatch.setattr(server, "is_gguf_model", lambda name: True)
     server.embeddings_ollama()
     assert (calls["gguf_proxy"], calls["handler"]) == ([(server.request,)], [])
-
-
-@pytest.mark.parametrize("data", [{"model": "m", "think": False}, {"model": "m", "prompt": "", "think": False}],
-                         ids=["missing", "empty"])
-def test_api_generate_with_an_empty_prompt_still_unloads_the_model(server, manager, monkeypatch, data):
-    """Control: Ollama's unload convention on /api/generate is unchanged."""
-    stops = []
-    (response, status), handled = _generate(server, manager, monkeypatch, "/api/generate", data, stops)
-    assert (json.loads(response.response), status) == ({"unload": True, "model": "m"}, 200)
-    assert stops == [(("m",), {"reason": "api"})]
-    assert handled is None
 
 
 def test_the_chat_catch_all_still_logs_the_exception(server, monkeypatch, caplog):

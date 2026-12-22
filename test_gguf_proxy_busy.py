@@ -160,7 +160,7 @@ def _load_server(monkeypatch, tmp_path, manager):
     _stub_module(monkeypatch, "rkllama.api.format_utils", strtobool=None, openai_to_ollama_chat_request=None,
                  openai_to_ollama_generate_request=None, ollama_to_openai_chat=lambda data: data,
                  openai_to_ollama_response=lambda content: content, OpenAIToOllamaStreamConverter=object,
-                 openai_answer=None, handle_ollama_embedding_response=None,
+                 openai_answer=None, handle_ollama_embedding_response=None, ollama_empty_answer=None,
                  ollama_chat_to_generate=None, openai_embeddings_to_ollama=None,
                  ollama_stream_error_to_openai=None, OPENAI_STREAM_DONE=None)
     _stub_module(monkeypatch, "rkllama.api.model_utils", extract_model_details=None,
@@ -285,7 +285,8 @@ def test_connection_error_before_the_answer_is_500_and_releases_once(server, man
     monkeypatch.setattr(server.requests, "post", refuse)
 
     with pytest.raises(server.ApiError) as info:
-        server.forward_request_to_llama_cpp_worker(FakeRequest(path, {"model": MODEL, "stream": stream}))
+        server.forward_request_to_llama_cpp_worker(FakeRequest(path, {
+            "model": MODEL, "stream": stream, "messages": [{"role": "user", "content": "hi"}]}))
 
     assert (info.value.status, info.value.message, info.value.type) == (500, "connection refused", "api_error")
     assert (manager.begin_calls, manager.end_calls, manager.busy[MODEL]) == (1, 1, 0)

@@ -13,7 +13,7 @@ import rkllama.api.variables as variables
 from .worker import worker_error_message, WORKER_TASK_ERROR
 from transformers import AutoTokenizer
 from flask import jsonify, Response
-from .format_utils import create_format_instruction, validate_format_response, get_tool_calls, extract_tool_calls, get_base64_image_from_pil, get_url_image_from_pil, new_thinking_parser
+from .format_utils import create_format_instruction, validate_format_response, get_tool_calls, extract_tool_calls, get_base64_image_from_pil, get_url_image_from_pil, new_thinking_parser, ollama_empty_answer
 from .model_utils import get_property_modelfile, context_length_from_options, prompt_too_long_message
 from .worker import ModelSlotsBusy
 from .errors import ApiError, OLLAMA
@@ -671,8 +671,15 @@ class ChatEndpointHandler(EndpointHandler):
     @_with_loaded_model("chat")
     def handle_request(cls, model_name, messages, system="", stream=True, format_spec=None, options=None, tools=None, enable_thinking=False, images=None, _trace=None):
         """Process a chat request with proper format handling. Answers in Ollama's format; the route
-        converts a /v1 answer (format_utils.openai_answer)."""
+        converts a /v1 answer (format_utils.openai_answer). ``messages`` None only loads the model;
+        an empty list does not, because the route takes a system message out of the list."""
         trace = _trace if _trace is not None else NULL_TRACE
+
+        # As Ollama's ChatHandler: a request without messages only loads the model (issue #84)
+        if messages is None:
+            trace.tokens = 0
+            trace.set_outcome(FINISHED)
+            return jsonify(ollama_empty_answer(model_name, "load", is_chat=True)), 200
 
         if format_spec:
             format_instruction = create_format_instruction(format_spec)
@@ -1115,6 +1122,13 @@ class GenerateEndpointHandler(EndpointHandler):
         """Process a generate request with proper format handling. Answers in Ollama's format; the route
         converts a /v1 answer (format_utils.openai_answer)."""
         trace = _trace if _trace is not None else NULL_TRACE
+
+        # As Ollama's GenerateHandler: a request without prompt only loads the model (issue #84)
+        if not prompt:
+            trace.tokens = 0
+            trace.set_outcome(FINISHED)
+            return jsonify(ollama_empty_answer(model_name, "load")), 200
+
         messages = [{"role": "user", "content": prompt}]
 
         if DEBUG_MODE:

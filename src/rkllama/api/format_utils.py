@@ -387,7 +387,7 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
     # The route accepts only a string or null as "prompt" (issue #83)
     prompt = openai_payload.get("prompt", "")
     if prompt is None:
-        # null is a valid OpenAI prompt; a chat template may concatenate the content (issue #75)
+        # null is no prompt, as "" and a missing one: the request only loads the model (issue #84)
         prompt = ""
     
     model = openai_payload.get("model")
@@ -561,27 +561,23 @@ def ollama_generate_to_openai_v1_completion(ollama_response: dict) -> dict:
         "finish_reason": finish_reason
     }
 
-    # Usage
-    usage = {}
-    if "prompt_eval_count" in ollama_response:
-        usage["prompt_tokens"] = ollama_response["prompt_eval_count"]
-    if "eval_count" in ollama_response:
-        usage["completion_tokens"] = ollama_response["eval_count"]
-    if usage:
-        usage["total_tokens"] = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
+    # Usage: zeros for an answer without counts, which only loaded the model (Ollama ToUsageGenerate)
+    prompt_tokens = ollama_response.get("prompt_eval_count", 0)
+    completion_tokens = ollama_response.get("eval_count", 0)
 
     # Assemble OpenAI-style response
-    openai_completion_response = {
+    return {
         "id": completion_id,
         "object": "text_completion",
         "created": created,
         "model": model,
-        "choices": [choice]
+        "choices": [choice],
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens
+        }
     }
-    if usage:
-        openai_completion_response["usage"] = usage
-
-    return openai_completion_response
 
 
 def ollama_embedding_to_openai_v1_embeddingns(ollama_response: dict, encoding_format: str = "float") -> dict:
@@ -822,7 +818,9 @@ def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines, com
                 "model": model,
                 "choices": []
             }
-            yield f"data: {json.dumps(final_chunk)}\n\n"
+            # As Ollama's CompleteWriter, the answer to a request without prompt is one chunk (issue #84)
+            if finish_reason != "load":
+                yield f"data: {json.dumps(final_chunk)}\n\n"
             yield OPENAI_STREAM_DONE
             break
 
@@ -916,12 +914,17 @@ def openai_answer(answer, stream, is_chat):
     endpoint handler; the route converts it (issue #71).
 
     - stream: the Ollama stream (a Response) as OpenAI SSE chunks. A (response, status) tuple is
-      the answer of a stream whose client left before it started: passed on as it is.
+      no stream: a 200 is the answer to a request without prompt, which only loaded the model, and
+      becomes a stream of that one line (issue #84). Any other status is the answer of a stream
+      whose client left before it started: passed on as it is.
     - non-stream: (response, status); only a 200 body is converted.
     """
     if stream:
         if isinstance(answer, tuple):
-            return answer
+            response, code = answer
+            if code != 200:
+                return answer
+            answer = Response(line for line in [response.get_data()])
         return Response(stream_with_context(handle_ollama_response(answer, stream=True, is_chat=is_chat)),
                         mimetype="text/event-stream")
     response, code = answer
@@ -1109,6 +1112,19 @@ def openai_to_ollama_response(
 
     return ollama_response
 
+
+
+def ollama_empty_answer(model: str, done_reason: str, is_chat: bool = False) -> dict:
+    """The answer to an /api/generate request without prompt, or with ``is_chat`` to an /api/chat
+    request without messages (Ollama server/routes.go, GenerateHandler and ChatHandler): the
+    request only loaded (``done_reason`` "load") or unloaded ("unload") the model (issue #84)."""
+    return {
+        "model": model,
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S.000000Z", time.gmtime()),
+        **({"message": {"role": "assistant", "content": ""}} if is_chat else {"response": ""}),
+        "done": True,
+        "done_reason": done_reason,
+    }
 
 
 def ollama_chat_to_generate(chat: dict) -> dict:
