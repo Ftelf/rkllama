@@ -106,6 +106,7 @@ def test_model_routes_still_pass_a_valid_name_as_sent_to_the_gguf_check(server, 
     spies["forward_request_to_llama_cpp_worker"].result = "forwarded"
     assert _call(server, monkeypatch, route, FakeRequest(path, {**body, "model": name})) == "forwarded"
     assert spies["is_gguf_model"].calls == [(name,)]
+    assert spies["forward_request_to_llama_cpp_worker"].calls == [(server.request,)]
 
 
 @pytest.mark.parametrize("path, shape", [("/api/chat", {"error": "Invalid model name"}),

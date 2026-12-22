@@ -312,7 +312,7 @@ def test_a_gguf_model_that_cannot_load_raises_and_is_not_released(server, manage
     request = FakeRequest("/v1/chat/completions", {"model": MODEL, "stream": False,
                                                     "messages": [{"role": "user", "content": "hi"}]})
     with pytest.raises(server.ApiError) as info:
-        server.forward_request_to_llama_cpp_worker(True, request)
+        server.forward_request_to_llama_cpp_worker(request)
     assert info.value.status == 500
     assert manager.end_calls == 0, "a model that did not load was never marked busy"
 
@@ -626,7 +626,7 @@ def test_a_gguf_model_without_llamacpp_is_404_server_error(server, manager, monk
     monkeypatch.setattr(rkllama.config, "get_path", lambda key: None if key == "llamacpp" else str(tmp_path))
     caplog.set_level(logging.ERROR, logger="rkllama.server")
     with pytest.raises(server.ApiError) as info:
-        server.forward_request_to_llama_cpp_worker(True, _gguf_chat())
+        server.forward_request_to_llama_cpp_worker(_gguf_chat())
     assert_api_error(info.value, 404,
                      "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server",
                      "server_error")    # kept as server_error on purpose until issue #104 decides the status and type
@@ -640,7 +640,7 @@ def test_a_gguf_worker_gone_is_500_raised_once_and_released_once(server, manager
     manager.unload_inside_busy_mark = True
     caplog.set_level(logging.DEBUG, logger="rkllama.server")
     with pytest.raises(server.ApiError) as info:
-        server.forward_request_to_llama_cpp_worker(True, _gguf_chat())
+        server.forward_request_to_llama_cpp_worker(_gguf_chat())
     assert_api_error(info.value, 500,
                      f"Model '{MODEL}' is not loaded (it may have been unloaded meanwhile). Try again.")
     assert info.value.__cause__ is None, "not re-wrapped by the proxy's catch-all"
@@ -658,7 +658,7 @@ def test_a_gguf_proxy_failure_is_500_logged_and_released_once(server, manager, m
     monkeypatch.setattr(server.requests, "post", fake_post)
     caplog.set_level(logging.ERROR, logger="rkllama.server")
     with pytest.raises(server.ApiError) as info:
-        server.forward_request_to_llama_cpp_worker(True, _gguf_chat())
+        server.forward_request_to_llama_cpp_worker(_gguf_chat())
     assert_api_error(info.value, 500, "connection refused")
     assert info.value.__cause__ is refused
     assert (manager.begin_calls, manager.end_calls, manager.busy[MODEL]) == (1, 1, 0)
@@ -670,7 +670,7 @@ def test_a_gguf_proxy_answer_is_still_returned(server, manager, monkeypatch):
     """Positive control for the proxy tests above: the same request with a llama-server that answers."""
     manager.add_loaded_worker(MODEL, PORT)
     monkeypatch.setattr(server.requests, "post", lambda url, **kwargs: FakeLlamaServerResponse([]))
-    content, status = server.forward_request_to_llama_cpp_worker(True, _gguf_chat())
+    content, status = server.forward_request_to_llama_cpp_worker(_gguf_chat())
     assert status == 200
     assert manager.end_calls == 1
 

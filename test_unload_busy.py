@@ -688,7 +688,7 @@ def test_unload_models_route_unloads_for_the_api(route_server, monkeypatch):
 
 def test_gguf_empty_prompt_unload_waits_for_running_requests(route_server):
     _, status = route_server.server.forward_request_to_llama_cpp_worker(
-        False, FakeRequest("/api/generate", {"model": "m", "prompt": ""}))
+        FakeRequest("/api/generate", {"model": "m", "prompt": ""}))
 
     assert status == 200
     assert route_server.manager.unloads == [("m", "api")]

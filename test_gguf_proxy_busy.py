@@ -207,7 +207,7 @@ def test_model_unloaded_after_busy_mark_answers_500_and_releases_once(server, ma
     manager.unload_inside_busy_mark = True
 
     with pytest.raises(server.ApiError) as info:
-        server.forward_request_to_llama_cpp_worker(True, _chat(stream=False))
+        server.forward_request_to_llama_cpp_worker(_chat(stream=False))
 
     assert info.value.status == 500
     assert MODEL in info.value.message
@@ -226,7 +226,7 @@ def test_non_stream_proxy_releases_once(server, manager, monkeypatch):
 
     monkeypatch.setattr(server.requests, "post", fake_post)
 
-    content, status = server.forward_request_to_llama_cpp_worker(True, _chat(stream=False))
+    content, status = server.forward_request_to_llama_cpp_worker(_chat(stream=False))
 
     assert status == 200
     assert content["choices"][0]["message"]["content"] == "hi"
@@ -239,7 +239,7 @@ def test_stream_proxy_releases_once_after_the_stream_ends(server, manager, monke
     monkeypatch.setattr(server.requests, "post",
                         lambda url, **kwargs: FakeLlamaServerResponse([b"data: one", b"data: two"]))
 
-    response = server.forward_request_to_llama_cpp_worker(True, _chat(stream=True))
+    response = server.forward_request_to_llama_cpp_worker(_chat(stream=True))
 
     assert manager.end_calls == 0  # still busy while the client reads the stream
     assert list(response.response) == ["data: one\n", "data: two\n"]
