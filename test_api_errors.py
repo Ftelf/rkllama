@@ -547,9 +547,9 @@ def test_api_chat_with_no_messages_still_reaches_the_handler(server, manager, mo
 
 
 # --- generate route: an empty prompt (issue #75) -------------------------------------------
-# docs/specs openai openapi.yaml CreateCompletionRequest: `prompt` is required, but "", null and
-# [] (array of strings without minItems) are valid values. Ollama /api/generate unloads the
-# model on an empty prompt; /v1/completions must not.
+# docs/specs openai openapi.yaml CreateCompletionRequest: `prompt` is required, but "" and null
+# are valid values. Ollama /api/generate unloads the model on an empty prompt; /v1/completions
+# must not. A list is valid for OpenAI too, but Ollama refuses it (issue #83, below).
 
 def _generate(server, manager, monkeypatch, path, data, stops):
     """Run generate_ollama for a rkllm model with the REAL /v1 converter; stop_worker calls go
@@ -581,7 +581,7 @@ def test_v1_completions_without_prompt_is_400_and_keeps_the_model(server, manage
     assert stops == []
 
 
-@pytest.mark.parametrize("prompt", ["", None, []], ids=["empty-string", "null", "empty-array"])
+@pytest.mark.parametrize("prompt", ["", None], ids=["empty-string", "null"])
 def test_v1_completions_with_an_empty_prompt_generates_from_an_empty_prompt(server, manager, monkeypatch, prompt):
     """rk-sbox play 20261202T194149Z (TinyLlama, Qwen3.5-2B): an empty prompt generates; null
     must reach the handler as "" because TinyLlama's chat template concatenates the content."""
@@ -591,6 +591,35 @@ def test_v1_completions_with_an_empty_prompt_generates_from_an_empty_prompt(serv
     assert result == "answered"
     assert stops == []
     assert handled["prompt"] == ""
+
+
+@pytest.mark.parametrize("prompt", [[1212, 318], [[1212], [318]], ["a", 5], ["a", "b"], [], 0, False, {"text": "a"}],
+                         ids=["token-ids", "token-id-lists", "mixed-list", "texts", "empty-list", "number", "bool",
+                              "object"])
+def test_v1_completions_with_a_prompt_that_is_no_text_is_400_before_the_load(server, monkeypatch, prompt):
+    """Issue #83: as Ollama v0.40.21 (openai/openai.go, CompletionRequest.Prompt is a string),
+    unlike OpenAI. The .gguf proxy runs before this check: llama-server decides there."""
+    calls = _model_route_spied(server, monkeypatch, "generate_ollama", "GenerateEndpointHandler", "/v1/completions",
+                               {"model": "m", "prompt": prompt})
+    with pytest.raises(server.ApiError) as info:
+        server.generate_ollama()
+    assert_api_error(info.value, 400, "prompt must be a string", "invalid_request_error", "prompt")
+    assert calls["handler"] == []
+    response, status = server.handle_api_error(info.value)
+    assert (json.loads(response.response), status) == ({"error": {
+        "message": "prompt must be a string", "type": "invalid_request_error", "param": "prompt", "code": None}}, 400)
+
+
+@pytest.mark.parametrize("route, handler_name, path, field", [
+    ("generate_ollama", "GenerateEndpointHandler", "/v1/completions", "prompt"),
+    ("embeddings_ollama", "EmbedEndpointHandler", "/v1/embeddings", "input"),
+], ids=["completions", "embeddings"])
+def test_v1_token_ids_for_a_gguf_model_go_to_llama_server(server, monkeypatch, route, handler_name, path, field):
+    """Issue #83: the type checks are for rkllm models only."""
+    calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {"model": "m", field: [1212, 318]})
+    monkeypatch.setattr(server, "is_gguf_model", lambda name: True)
+    getattr(server, route)()
+    assert (calls["gguf_proxy"], calls["handler"]) == ([(server.request,)], [])
 
 
 @pytest.mark.parametrize("data", [{"model": "m", "think": False}, {"model": "m", "prompt": "", "think": False}],

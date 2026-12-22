@@ -169,6 +169,15 @@ For an `.rkllm` model, `/api/embed`, `/api/embeddings` and `/v1/embeddings` foll
 - `/v1/embeddings` has no `truncate` field in the OpenAI API; rkllama applies Ollama's default there too, as for any request without the field.
 - An input the runtime still rejects, or any other run without a vector: **HTTP 500** with the reason (`{"error": ...}`, or an OpenAI error object with `"type": "api_error"`). Never a vector of another input, and never a partial list.
 
+## Token ids as input
+
+The OpenAI API accepts token ids (a list of integers, or a list of such lists) as `input` on `/v1/embeddings` and as `prompt` on `/v1/completions`. Ollama v0.40.21 does not accept them (`server/routes.go`, `EmbedHandler`; `openai/openai.go`, `CompletionRequest`), and rkllama follows Ollama for rkllm models:
+
+- `/v1/embeddings` and `/api/embed`: `input` is a text or a list of texts. Any other type answers **HTTP 400** `invalid input type` before the model loads. No input, `null`, `""` and `[]` answer **HTTP 400** `Missing input`. `/api/embeddings` has the same checks. Ollama also accepts objects with `text`, `image` or `audio` in `input`. rkllama does not.
+- `/v1/completions`: `prompt` is one text or `null`. Any other type answers **HTTP 400** `prompt must be a string` before the model loads. A list of texts is refused too. Send one request for each prompt.
+
+`.gguf` models are different. rkllama sends a `/v1/embeddings` or `/v1/completions` request to llama-server without a check of these types, and llama-server decides what it accepts. For `/api/embed` and `/api/embeddings` with a `.gguf` model, see the next section.
+
 ## Generate and embed with .gguf models
 
 rkllama sends these requests to the llama-server of the model and returns the answer in the Ollama format.
@@ -205,7 +214,9 @@ An error that ends a chat, completion or embedding request before its answer sta
 | No, `null`, empty (`""`) or non-string `model` (all three routes; message `Missing model name`; see below the table) | 400 | `invalid_request_error` | `"model"` | `null` |
 | A `model` whose namespace or name is not a single directory name: `"."`, `".."`, empty (`"ns/"`, `"/m"`), more than one `/`, or a model name containing a NUL byte (`"a\u0000b"`), longer than 255 bytes in UTF-8, or that cannot be encoded (a lone surrogate, `"\ud800"`) (all three routes and the RKNN routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`; message `Invalid model name`) | 400 | `invalid_request_error` | `"model"` | `null` |
 | No or empty `input` (`/v1/embeddings`) | 400 | `invalid_request_error` | `"input"` | `null` |
-| No `prompt` field (`/v1/completions`, rkllm models; `""`, `null` and `[]` generate from an empty prompt and keep the model loaded) | 400 | `invalid_request_error` | `"prompt"` | `null` |
+| An `input` that is not a text or a list of texts, for example token ids (`/v1/embeddings`, rkllm models; message `invalid input type`; the model is not loaded; see "Token ids as input") | 400 | `invalid_request_error` | `"input"` | `null` |
+| No `prompt` field (`/v1/completions`, rkllm models; `""` and `null` generate from an empty prompt and keep the model loaded) | 400 | `invalid_request_error` | `"prompt"` | `null` |
+| A `prompt` that is not a text or `null`, for example token ids or any list, also `[]` (`/v1/completions`, rkllm models; message `prompt must be a string`; the model is not loaded; see "Token ids as input") | 400 | `invalid_request_error` | `"prompt"` | `null` |
 | No, `null`, non-list or empty `messages` (`/v1/chat/completions`, rkllm models; the model is not loaded. `/api/chat` with no or empty `messages` still loads the model, as in Ollama) | 400 | `invalid_request_error` | `"messages"` | `null` |
 | A `reasoning_effort` or `reasoning.effort` that Ollama does not map (`/v1/chat/completions`, rkllm models; also a `reasoning` that is not an object or an effort that is not a string, where Ollama's message is Go's decoder text; message `invalid reasoning value: <v> (must be "minimal", "low", "medium", "high", "xhigh", "ultra", "max", or "none")`, where `<v>` is the value as JSON, so a string is in double quotes; see "Thinking") | 400 | `invalid_request_error` | `null` | `null` |
 | A `reasoning_effort` or `reasoning.effort` that turns thinking on, for a model that cannot think (`/v1/chat/completions`, rkllm models; message `"<model>" does not support thinking`; see "Thinking") | 400 | `invalid_request_error` | `null` | `null` |

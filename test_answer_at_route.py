@@ -301,3 +301,53 @@ def test_one_id_and_created_per_v1_stream(monkeypatch, tmp_path, endpoint, prefi
     assert {chunk["object"] for chunk in chunks} == {obj}
     if endpoint == "generate":
         assert all("logprobs" in choice for chunk in chunks for choice in chunk["choices"])
+
+
+# --- embed: the type of the input (issue #83) ----------------------------------------------
+# Ollama v0.40.21 server/routes.go EmbedHandler: a text or a list of texts, else 400 "invalid
+# input type". OpenAI also accepts token ids; rkllama follows Ollama on both APIs. Ollama also
+# accepts objects with text, image or audio, which rkllama does not support ("object" below).
+
+def _embed(monkeypatch, tmp_path, path, text):
+    """(server, worker) with an embed request of ``text`` for a rkllm model waiting to run."""
+    worker = EmbeddingManager([], "finished")
+    server, _ = _route(monkeypatch, tmp_path, worker)
+    monkeypatch.setattr(server, "request", FakeRequest(path, {"model": MODEL, "input": text}))
+    return server, worker
+
+
+@pytest.mark.parametrize("text", [[1212, 318], [[1212], [318]], ["a", 5], 5, 0, False, {}, {"text": "a"}],
+                         ids=["token-ids", "token-id-lists", "mixed-list", "number", "zero", "bool", "empty-object",
+                              "object"])
+@pytest.mark.parametrize("path, body", [
+    ("/api/embed", {"error": "invalid input type"}),
+    ("/v1/embeddings", {"error": {"message": "invalid input type", "type": "invalid_request_error",
+                                  "param": "input", "code": None}}),
+], ids=["ollama", "openai"])
+def test_embed_input_that_is_no_text_is_400_before_the_load(monkeypatch, tmp_path, path, body, text):
+    server, worker = _embed(monkeypatch, tmp_path, path, text)
+    looked_up = []
+    monkeypatch.setattr(server, "get_model_full_options", lambda *args: looked_up.append(args))
+
+    with pytest.raises(server.ApiError) as info:
+        server.embeddings_ollama()
+
+    response, status = server.handle_api_error(info.value)
+    assert (status, json.loads(response.response)) == (400, body)
+    assert (looked_up, worker.loads) == ([], [])
+
+
+@pytest.mark.parametrize("path, vectors", [("/api/embed", "embeddings"), ("/v1/embeddings", "data")],
+                         ids=["ollama", "openai"])
+def test_embed_input_that_is_a_list_of_texts_gives_one_vector_per_text(monkeypatch, tmp_path, path, vectors):
+    """Control for the type check; one text is in test_route_answers_as_on_main."""
+    server, worker = _embed(monkeypatch, tmp_path, path, ["a", "b"])
+    status, body, _, _ = _answer(server.embeddings_ollama())
+    assert (status, len(json.loads(body)[vectors]), len(worker.loads)) == (200, 2, 1)
+
+
+def test_embed_input_that_is_an_empty_list_is_still_missing(monkeypatch, tmp_path):
+    server, worker = _embed(monkeypatch, tmp_path, "/api/embed", [])
+    with pytest.raises(server.ApiError) as info:
+        server.embeddings_ollama()
+    assert (info.value.status, info.value.message, worker.loads) == (400, "Missing input", [])
