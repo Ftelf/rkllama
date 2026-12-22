@@ -18,7 +18,7 @@ RKLLAMA now implements an Ollama-compatible API, providing an interface that mat
 | `/api/generate` | POST | Generate a completion | ✅ |
 | `/api/chat` | POST | Generate a chat completion | ✅ **With Tool Calling** |
 | `/api/embeddings` | POST | Generate one embedding (legacy, reads only `prompt`, see "Fields of the embed routes") | ✅ |
-| `/api/embed` | POST | Generate embeddings | ✅ (`truncate` applied for `.rkllm` models, see "Embedding input longer than the context") |
+| `/api/embed` | POST | Generate embeddings | ✅ (`truncate` and `dimensions` applied for `.rkllm` models, see "Embedding input longer than the context" and "Fields of the embed routes") |
 
 ## Usage Examples
 
@@ -171,6 +171,25 @@ For an rkllm model, each embed route reads one text field, as in Ollama v0.40.21
 
 On `/api/embed`, `[""]` is a list with one empty text, so the answer has one vector.
 
+Two more fields change the vectors of an rkllm model:
+
+| Route | `dimensions` | `encoding_format` |
+|---|---|---|
+| `/api/embed` | Applied | Ignored |
+| `/api/embeddings` | Ignored | Ignored |
+| `/v1/embeddings` | Applied | Applied |
+
+- `dimensions` is the number of values in each vector. rkllama keeps the first values and scales the shorter vector to an L2 norm of 1. A missing field, `null`, `0` or a negative number gives the full vector.
+- `dimensions` that is not an integer answers **HTTP 400** `dimensions must be an integer` before the model loads, also without text. A number above the length of the vector answers **HTTP 400** `dimensions <d> exceeds embedding length <n>`. rkllama knows the length only after the first vector, so this error comes after the model loads. rkllama then does not embed the other texts.
+- `encoding_format` is `"float"` or `"base64"`, in any letter case. `"float"` gives a list of numbers. A missing field, `null` and `""` do the same. `"base64"` gives one base64 string for each vector, with the values as little-endian 32-bit floats.
+- Any other `encoding_format` answers **HTTP 400** before the model loads. See "Errors on /v1".
+
+rkllama differs from Ollama in these points:
+
+- Ollama refuses `dimensions` that a model was not trained for, if the model lists its sizes. rkllama has no such check and accepts each number up to the length of the vector. A size that the model was not trained for can give worse results.
+- On `/api/embed` and `/v1/embeddings`, Ollama scales every vector to an L2 norm of 1. rkllama scales only a vector that `dimensions` made shorter. A full vector keeps the values of the runtime, so its L2 norm can differ from 1. On `/api/embeddings`, Ollama does not scale the vector either.
+- For `dimensions` of the wrong type on `/api/embed` and `/v1/embeddings`, and for `encoding_format` of the wrong type on `/v1/embeddings`, both answer **HTTP 400**, but the message is different.
+
 ## Embedding input longer than the context
 
 For an `.rkllm` model, `/api/embed`, `/api/embeddings` and `/v1/embeddings` follow Ollama's `truncate` rule (default `true`): an input longer than the model's context is cut at its end to fit, and `"truncate": false` answers an error instead. On `/api/embeddings` and `/v1/embeddings`, the `truncate` field is an extension of rkllama. Ollama does not read it there.
@@ -202,7 +221,7 @@ rkllama sends these requests to the llama-server of the model and returns the an
 - As in Ollama, an embed request without its text (missing, `null` or empty) loads the model and answers **HTTP 200** with an empty `embeddings` or `embedding` list.
 - `/api/embed` and `/api/embeddings`: the model must run with embeddings on. See "Embeddings with a .gguf model" in the README. Without it, the answer is **HTTP 501**, and `error` is the message of llama-server (`This server does not support embeddings. ...`).
 - An error of llama-server has the shape of the API that the client used. See "Errors of llama-server (.gguf models)".
-- `truncate`, `dimensions`, `options` and `keep_alive` have no effect on an embed request for a `.gguf` model. The section "Embedding input longer than the context" applies to `.rkllm` models only.
+- `truncate`, `dimensions`, `encoding_format`, `options` and `keep_alive` have no effect on a `/api/embed` or `/api/embeddings` request for a `.gguf` model. On `/v1/embeddings`, rkllama replaces `model` with the name of the model file and sends all other fields to llama-server unchanged. The section "Embedding input longer than the context" applies to `.rkllm` models only.
 
 ## Message roles on /v1/chat/completions
 
@@ -210,7 +229,7 @@ rkllama sends these requests to the llama-server of the model and returns the an
 
 ## Errors on /v1
 
-An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), a speech, transcription or translation request (RKNN models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message. Requests without their main field are an exception. For an rkllm model, `/v1/embeddings` answers 400 if `input` is missing, `null` or `[]`, but `/api/embed` and `/api/embeddings` answer 200 without text (see "Fields of the embed routes"). `/v1/chat/completions` without `messages` and `/v1/completions` without a `prompt` field answer 400 too, but `/api/chat` and `/api/generate` answer 200. For a `.gguf` model, llama-server decides the status of these requests on `/v1`. The `type` of a 5xx error that rkllama makes is `api_error`, as Ollama's `openai.NewError` gives for any status but 400 and 404 (`openai/openai.go`). The `.gguf` row with 404 keeps `server_error` until issue #104 decides its status and type. An error answer of llama-server keeps its status and its message. Its other fields go only to the server log (see "Errors of llama-server (.gguf models)"):
+An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), a speech, transcription or translation request (RKNN models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message. Requests without their main field are an exception. For an rkllm model, `/v1/embeddings` answers 400 if `input` is missing, `null` or `[]`, but `/api/embed` and `/api/embeddings` answer 200 without text (see "Fields of the embed routes"). A field that only some routes read is an exception too. For an rkllm model, a bad `encoding_format` answers 400 only on `/v1/embeddings`. Bad `dimensions` answer 400 on `/v1/embeddings` and `/api/embed`. The other embed routes ignore the field. `/v1/chat/completions` without `messages` and `/v1/completions` without a `prompt` field answer 400 too, but `/api/chat` and `/api/generate` answer 200. For a `.gguf` model, llama-server decides the status of these requests on `/v1`. The `type` of a 5xx error that rkllama makes is `api_error`, as Ollama's `openai.NewError` gives for any status but 400 and 404 (`openai/openai.go`). The `.gguf` row with 404 keeps `server_error` until issue #104 decides its status and type. An error answer of llama-server keeps its status and its message. Its other fields go only to the server log (see "Errors of llama-server (.gguf models)"):
 
 | Error | Status | `type` | `param` | `code` |
 |---|---|---|---|---|
@@ -228,6 +247,9 @@ An error that ends a chat, completion or embedding request before its answer sta
 | A `model` whose namespace or name is not a single directory name: `"."`, `".."`, empty (`"ns/"`, `"/m"`), more than one `/`, or a model name containing a NUL byte (`"a\u0000b"`), longer than 255 bytes in UTF-8, or that cannot be encoded (a lone surrogate, `"\ud800"`) (all three routes and the RKNN routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`; message `Invalid model name`) | 400 | `invalid_request_error` | `"model"` | `null` |
 | No `input`, `null` or `[]` (`/v1/embeddings`, rkllm models; message `invalid input`; the model is not loaded; `""` is embedded as one empty text) | 400 | `invalid_request_error` | `"input"` | `null` |
 | An `input` that is not a text or a list of texts, for example token ids (`/v1/embeddings`, rkllm models; message `invalid input type`; the model is not loaded; see "Token ids as input") | 400 | `invalid_request_error` | `"input"` | `null` |
+| An `encoding_format` that is not `"float"` or `"base64"` (`/v1/embeddings`, rkllm models; message `Invalid value for 'encoding_format' = <v>. Supported values: ['float', 'base64'].`, or `encoding_format must be a string`; the model is not loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `"encoding_format"` | `null` |
+| `dimensions` that is not an integer (`/v1/embeddings`, rkllm models; message `dimensions must be an integer`; the model is not loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `"dimensions"` | `null` |
+| `dimensions` above the length of the vector (`/v1/embeddings`, rkllm models; message `dimensions <d> exceeds embedding length <n>`; the model is loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `"dimensions"` | `null` |
 | No `prompt` field (`/v1/completions`, rkllm models; `""` and `null` generate from an empty prompt and keep the model loaded) | 400 | `invalid_request_error` | `"prompt"` | `null` |
 | A `prompt` that is not a text or `null`, for example token ids or any list, also `[]` (`/v1/completions`, rkllm models; message `prompt must be a string`; the model is not loaded; see "Token ids as input") | 400 | `invalid_request_error` | `"prompt"` | `null` |
 | No, `null`, non-list or empty `messages` (`/v1/chat/completions`, rkllm models; the model is not loaded. `/api/chat` with no or empty `messages` still loads the model, as in Ollama) | 400 | `invalid_request_error` | `"messages"` | `null` |

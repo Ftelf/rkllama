@@ -1486,7 +1486,6 @@ def embeddings_ollama():
         if is_openai_request:
            if DEBUG_MODE:
               logger.debug(f"API OpenAI embedding request data: {data}")
-              # Parameter from OpenAI "encoding_format" not supported in Ollama
         
         model_name = data.get('model')
         truncate = data.get('truncate', True)
@@ -1498,6 +1497,10 @@ def embeddings_ollama():
 
         if DEBUG_MODE:
             logger.debug(f"API embedding request data: {data}")
+
+        # Before the checks of the text, as in Ollama (issue #113). The legacy route reads neither field
+        dimensions = 0 if is_legacy_request else _embed_dimensions(data)
+        encoding_format = _embed_encoding_format(data) if is_openai_request else None
 
         # On /api a request without text only loads the model, as in Ollama (issue #89)
         input_text = _legacy_embed_text(data) if is_legacy_request else _embed_text(data)
@@ -1521,7 +1524,7 @@ def embeddings_ollama():
             # The handler answers in Ollama's format: on /v1 it converts a 200 to OpenAI's with this before its
             # request log ends
             response, code = answer
-            return (handle_ollama_embedding_response(response) if code == 200 else response), code
+            return (handle_ollama_embedding_response(response, encoding_format) if code == 200 else response), code
 
         def to_legacy(answer):
             # As Ollama's EmbeddingsHandler: the legacy route answers only the one vector
@@ -1535,6 +1538,7 @@ def embeddings_ollama():
             model_name=model_name,
             input_text=input_text,
             truncate=truncate,
+            dimensions=dimensions,
             keep_alive=keep_alive,
             options=options,
             api=OPENAI if is_openai_request else OLLAMA,
@@ -1824,6 +1828,30 @@ def _legacy_embed_text(data):
     if text is not None and not isinstance(text, str):
         raise ApiError(400, "prompt must be a string", type="invalid_request_error", param="prompt")
     return text
+
+
+def _embed_dimensions(data):
+    # As Ollama (api/types.go, EmbedRequest.Dimensions is an int): missing and null are 0, the full vector
+    dimensions = data.get("dimensions")
+    if dimensions is None:
+        return 0
+    if type(dimensions) is not int:     # isinstance would accept a bool
+        raise ApiError(400, "dimensions must be an integer", type="invalid_request_error", param="dimensions")
+    return dimensions
+
+
+def _embed_encoding_format(data):
+    # As Ollama (middleware/openai.go, EmbeddingsMiddleware): any letter case, and "" is the default
+    encoding_format = data.get("encoding_format")
+    if encoding_format is None:
+        return "float"
+    if not isinstance(encoding_format, str):
+        raise ApiError(400, "encoding_format must be a string", type="invalid_request_error", param="encoding_format")
+    if encoding_format.lower() not in ("", "float", "base64"):
+        raise ApiError(400, f"Invalid value for 'encoding_format' = {encoding_format}. "
+                            "Supported values: ['float', 'base64'].",
+                       type="invalid_request_error", param="encoding_format")
+    return encoding_format.lower() or "float"
 
 
 def _embed_to_openai(data):
