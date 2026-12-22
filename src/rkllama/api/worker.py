@@ -700,6 +700,12 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 logger.info(f"Running embedding for model {name}...")
                 _log_request(request_id, "run started task=embedding", name)
                 run_open = True
+                # The runtime reuses the KV cache of a common prefix, and on some models the vector then
+                # differs from the one of an empty cache (issue #266). Clear here and not after the run:
+                # the CLEAR_CACHE of an inference can still wait in the queue behind this task
+                clear_result = model_rkllm.clear_cache()
+                if clear_result:
+                    logger.warning(f"KV cache of model {name} not cleared before an embedding (rkllm_clear_kv_cache returned {clear_result}): the vector can depend on earlier requests")
                 embeddings_before = len(last_embeddings)
                 # Run inference
                 thread_model = threading.Thread(target=model_rkllm.run, args=(inference_mode, model_input_type, model_input, options))

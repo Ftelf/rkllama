@@ -171,6 +171,8 @@ For an rkllm model, each embed route reads one text field, as in Ollama v0.40.21
 
 On `/api/embed`, `[""]` is a list with one empty text, so the answer has one vector.
 
+For an rkllm model, rkllama clears the KV cache (the stored state of earlier tokens) before each text. The vector of a text does not depend on earlier requests. If the clear fails, rkllama still answers and logs a warning. `prompt_eval_count` on `/api/embed` and `usage.prompt_tokens` on `/v1/embeddings` count all tokens that the runtime evaluated for all texts of the request. That includes the prompt template, if the runtime applies one.
+
 Two more fields change the vectors of an rkllm model:
 
 | Route | `dimensions` | `encoding_format` |
