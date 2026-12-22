@@ -35,6 +35,7 @@ def vectors(env, monkeypatch):
     callback = sys.modules["rkllama.api.callback"]
     rkllm_class = sys.modules["rkllama.api.rkllm"].RKLLM
     original_run = rkllm_class.run
+    env.runtime.vector_tags = []     # the worker removes its vectors from the list (issue #88)
 
     def run(self, inference_mode, model_input_type, model_input, options):
         original_run(self, inference_mode, model_input_type, model_input, options)
@@ -43,6 +44,7 @@ def vectors(env, monkeypatch):
             callback.global_metrics.clear()
             n_tokens, tag = model_input
             callback.last_embeddings.append({"embedding": [0.5], "embd_size": 1, "num_tokens": n_tokens, "tag": tag})
+            env.runtime.vector_tags.append(tag)
 
     monkeypatch.setattr(rkllm_class, "run", run)
     callback.last_embeddings.clear()
@@ -78,7 +80,7 @@ def test_an_embedding_whose_reader_left_during_its_run_sends_nothing_and_logs_no
     answer = _read_answer(env, inference)
     env.worker_thread.join(READ_TIMEOUT)
 
-    assert vectors and vectors[0]["tag"] == "e", "the fake embedding produced no vector: nothing could be sent"
+    assert env.runtime.vector_tags[:1] == ["e"], "the fake embedding produced no vector: nothing could be sent"
     assert _worker_lines(caplog, "eeee0045") == [
         "request eeee0045 run started task=embedding model=fake-model",
         f"request eeee0045 run ended outcome={outcome} model=fake-model",
@@ -116,7 +118,7 @@ def test_a_send_that_fails_after_the_check_saw_nothing_ends_as_client_gone(env, 
     assert env.runtime.active == 1, "the embedding was not running when its reader left: the test proves nothing"
     env.worker_thread.join(READ_TIMEOUT)
 
-    assert vectors and vectors[0]["tag"] == "e", "the fake embedding produced no vector: nothing could be sent"
+    assert env.runtime.vector_tags[:1] == ["e"], "the fake embedding produced no vector: nothing could be sent"
     assert _worker_lines(caplog, "eeee0047") == [
         "request eeee0047 run started task=embedding model=fake-model",
         "request eeee0047 run ended outcome=client gone model=fake-model",

@@ -4,7 +4,7 @@ HTTP 200 with the previous request's vector.
 
 Seen on RK3588 (rk-sbox play 20261129T005957Z_rkllama_a1342b6_play): the runtime rejected
 the too-long text (rkllm_run returned -1, log line only, no vector), and the worker sent
-``last_embeddings[-1]``, a list that is never emptied, so the client got the vector of the
+``last_embeddings[-1]``, a list that was never emptied then (issue #88), so the client got the vector of the
 request before.
 
 Fix under test, following Ollama's embed API (docs/specs ollama docs/api.md, "Generate
