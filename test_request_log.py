@@ -21,7 +21,9 @@ FINISHED = "<RKLLM_TASK_FINISHED>"
 ERROR_SENTINEL = "<RKLLM_TASK_ERROR>"
 
 START = re.compile(r"request (?P<id>[0-9a-f]{8}) start endpoint=(?P<endpoint>\w+) api=(?P<api>\w+) model=(?P<model>.*)")
-END = re.compile(r"request (?P<id>[0-9a-f]{8}) end outcome=(?P<outcome>[a-z ]+) duration_ms=(?P<ms>\d+) tokens=(?P<tokens>\S+)")
+END = re.compile(r"request (?P<id>[0-9a-f]{8}) end outcome=(?P<outcome>[a-z ]+) duration_ms=(?P<ms>\d+) tokens=(?P<tokens>\S+)"
+                 r"(?: prompt_tokens=(?P<prompt_tokens>\d+) prompt_ms=(?P<prompt_ms>\d+) answer_ms=(?P<answer_ms>\d+)"
+                 r" tokens_per_second=(?P<per_second>\d+\.\d\d|-))?")
 
 
 # --- the server side: start and end lines -----------------------------------------------
@@ -195,6 +197,32 @@ def test_one_start_and_one_end_line_per_outcome(sm, caplog, name, stream, case, 
     assert start["endpoint"] == name and start["api"] == "ollama" and start["model"] == "qwen-test"
     assert manager.request_ids == [start["id"]], "the worker task did not get the request id"
     assert manager.ended == 1, "the model was not released"
+
+
+@pytest.mark.parametrize("name, stream", LOOPS, ids=LOOP_IDS)
+@pytest.mark.parametrize("final, speed", [
+    ((FINISHED, 214, 57, 310_000_000, 1_420_000_000), ("214", "310", "1420", "40.14")),
+    ((FINISHED, 9, 1, 25_000_000, 0), ("9", "25", "0", "-")),       # no answer time, so no speed
+    ((FINISHED, 0, 0, 0, 0), (None, None, None, None)),             # an aborted run
+])
+@pytest.mark.parametrize("openai", [False, True], ids=["api", "v1"])
+def test_the_end_line_has_the_speed_of_a_finished_run(sm, caplog, name, stream, final, speed, openai):
+    """Issue #102: the values that left the usage of /v1. After tokens=, so older readers still work."""
+    handler = chat if name == "chat" else generate
+    drain(handler(sm, ScriptedManager(["a"], "finished", final), stream, openai=openai), stream)
+
+    _, end = one_start_and_one_end(caplog)
+    assert (end["prompt_tokens"], end["prompt_ms"], end["answer_ms"], end["per_second"]) == speed
+    assert end["tokens"] == str(final[2])
+
+
+@pytest.mark.parametrize("name, stream", LOOPS, ids=LOOP_IDS)
+@pytest.mark.parametrize("ending", ["timeout", "error", "dead"])
+def test_the_end_line_of_a_run_without_stats_has_no_speed(sm, caplog, name, stream, ending):
+    run_loop(sm, name, stream, ScriptedManager(["a"], ending))
+
+    _, end = one_start_and_one_end(caplog)
+    assert end["prompt_tokens"] is None, request_lines(caplog)
 
 
 @pytest.mark.parametrize("name, stream", LOOPS, ids=LOOP_IDS)

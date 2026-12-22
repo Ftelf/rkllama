@@ -4,7 +4,7 @@ Every request to an RKLLM model (`/api/chat`, `/api/generate`, `/api/embed` and 
 
 ```
 rkllama.request - INFO - request 3fa9c21e start endpoint=chat api=ollama model=qwen2.5:3b
-rkllama.request - INFO - request 3fa9c21e end outcome=finished duration_ms=1840 tokens=57
+rkllama.request - INFO - request 3fa9c21e end outcome=finished duration_ms=1840 tokens=57 prompt_tokens=214 prompt_ms=310 answer_ms=1420 tokens_per_second=40.14
 ```
 
 Only categories, numbers and the model name are logged. Prompt text, answer text, options and error texts never are.
@@ -20,6 +20,15 @@ Only categories, numbers and the model name are logged. Prompt text, answer text
 | `timed out` | no worker message within `max_seconds_waiting_worker_response`. `tokens` is what was read before the timeout: the answer tokens of a generate or chat, or the input tokens of the entries an embed request had already embedded; `0` when nothing was read. The timeout itself is never counted |
 | `worker dead` | the worker process exited or closed the pipe without a result |
 | `error` | anything else: the worker reported an error, the model could not be loaded (HTTP 500/503), the prompt was longer than the context (HTTP 400), `dimensions` of an embed request was above the length of the vector (HTTP 400), an exception in the handler |
+
+After `tokens`, the end line of a chat or generate request has four more fields from the worker's own stats:
+
+- `prompt_tokens`: the tokens of the prompt that the runtime counted.
+- `prompt_ms`: the time for the prompt.
+- `answer_ms`: the time for the answer tokens.
+- `tokens_per_second`: `tokens` divided by the answer time, or `-` if the runtime reported no answer time.
+
+The fields are absent if the worker sent no stats (an error, a timeout, a client that left, an aborted run), if the request only loaded the model, and on embed requests. `duration_ms` is the whole request, with the load of the model and the wait in the queue.
 
 `tokens=-` means the count is really unknown (for example a worker error or a dead worker).
 

@@ -4,8 +4,9 @@ One request to an rkllm model (chat, generate, embed) logs exactly one start
 line and one end line, with the same short random id:
 
     request 3fa9c21e start endpoint=chat api=ollama model=qwen2.5:3b
-    request 3fa9c21e end outcome=finished duration_ms=1840 tokens=57
+    request 3fa9c21e end outcome=finished duration_ms=1840 tokens=57 prompt_tokens=214 prompt_ms=310 answer_ms=1420 tokens_per_second=40.14
 
+The fields after ``tokens`` are there only for a chat or generate run whose worker reported its stats.
 The id also goes to the worker (as the optional last element of the task tuple)
 and to the worker manager, whose lines for the request carry it.
 
@@ -80,6 +81,8 @@ class RequestTrace:
         self.api = api
         # Tokens of the answer: the worker's count when it finished, else the tokens seen so far
         self.tokens = None
+        # The end line's fields after tokens, see set_stats
+        self.speed = ""
         self.outcome = None
         # Set by a handler that returns a streamed answer: the stream's generator ends the trace
         self.owned_by_stream = False
@@ -96,6 +99,16 @@ class RequestTrace:
         if self.outcome is None:
             self.outcome = outcome
 
+    def set_stats(self, prompt_tokens, tokens, prompt_ns, answer_ns):
+        """The worker's stats of a finished run: token counts and times in nanoseconds (issue #102).
+        The all-zero stats of an aborted run say nothing about its speed, so they are not logged."""
+        self.tokens = tokens
+        if not any((prompt_tokens, tokens, prompt_ns, answer_ns)):
+            return
+        per_second = f"{(tokens or 0) * 1e9 / answer_ns:.2f}" if answer_ns else "-"
+        self.speed = (f" prompt_tokens={prompt_tokens or 0} prompt_ms={(prompt_ns or 0) // 1_000_000}"
+                      f" answer_ms={(answer_ns or 0) // 1_000_000} tokens_per_second={per_second}")
+
     def end(self, outcome=None):
         if outcome is not None:
             self.set_outcome(outcome)
@@ -103,9 +116,9 @@ class RequestTrace:
             if self._ended:
                 return
             self._ended = True
-        logger.info("request %s end outcome=%s duration_ms=%d tokens=%s",
+        logger.info("request %s end outcome=%s duration_ms=%d tokens=%s%s",
                     self.id, self.outcome or ERROR, (time.monotonic() - self._started) * 1000,
-                    "-" if self.tokens is None else self.tokens)
+                    "-" if self.tokens is None else self.tokens, self.speed)
 
 
 class NullTrace:
@@ -119,6 +132,9 @@ class NullTrace:
         pass
 
     def set_outcome(self, outcome):
+        pass
+
+    def set_stats(self, prompt_tokens, tokens, prompt_ns, answer_ns):
         pass
 
     def end(self, outcome=None):
