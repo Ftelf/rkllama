@@ -194,6 +194,62 @@ def test_embed_error_of_llama_server_keeps_its_status_and_message(proxy, path):
     assert proxy.ask(path, {"input": "a", "prompt": "a"}, LlamaServerAnswer(error, status=501)) == ({"error": message}, 501)
 
 
+def test_legacy_embeddings_ignores_stream(proxy):
+    """As /api/embed: stream is no field of the request, the answer is one JSON object."""
+    assert proxy.ask("/api/embeddings", {"prompt": "a", "stream": True},
+                     LlamaServerAnswer(_embeddings([1.0]))) == ({"embedding": [1.0]}, 200)
+    assert proxy.sent == [(f"{BASE_URL}/v1/embeddings", {"model": GGUF_FILE, "input": "a"})]
+
+
+# --- streams: /v1 pass-through and state per stream ------------------------------------
+
+@pytest.mark.parametrize("path, body", [
+    ("/v1/chat/completions", {"messages": [{"role": "user", "content": "Why?"}], "top_k": 3}),
+    ("/v1/completions", {"prompt": ""}),
+    ("/v1/embeddings", {"input": ""}),
+], ids=["chat", "completions-empty-prompt", "embeddings-empty-input"])
+def test_v1_stream_body_and_lines_pass_through(proxy, monkeypatch, path, body):
+    """Only the model name changes, also for an empty text: the unload and the load-only answer
+    belong to /api. The client gets every line, with the blank ones that end an SSE event, and
+    every line keeps the model from expiring."""
+    kept = []
+    monkeypatch.setattr(proxy.manager, "update_expiration_date_for_model", kept.append)
+    answer = LlamaServerAnswer()
+    answer._lines = [b'data: {"id": 1}', b"", b"data: [DONE]", b""]
+
+    response = proxy.ask(path, {**body, "stream": True}, answer)
+
+    stream = iter(response.response)
+    first = next(stream)
+    assert kept == [MODEL]   # line by line: the proxy does not read ahead
+    assert [first, *stream] == ['data: {"id": 1}\n', "\n", "data: [DONE]\n", "\n"]
+    assert proxy.sent == [(BASE_URL + path, {"model": GGUF_FILE, **body, "stream": True})]
+    assert kept == [MODEL] * 4
+
+
+@pytest.mark.parametrize("path, body, text", [
+    ("/api/chat", {"messages": [{"role": "user", "content": "Why?"}]}, lambda line: line["message"]["content"]),
+    ("/api/generate", {"prompt": "Why?"}, lambda line: line["response"]),
+], ids=["chat", "generate"])
+def test_two_open_streams_do_not_share_state(proxy, monkeypatch, path, body, text):
+    """Two clients read in turns, and each one gets its own done line. The upstream sends no
+    finish_reason: [DONE] then makes the done line, and only once per converter, so a converter
+    shared by both streams would leave the second client without one."""
+    kept = []
+    monkeypatch.setattr(proxy.manager, "update_expiration_date_for_model", kept.append)
+    streams, lines = [], []
+    for content in ("one", "two"):
+        answer = LlamaServerAnswer(chunks=[_chunk(content=content)])
+        streams.append(proxy.ask(path, {**body, "stream": True}, answer).response)
+        lines.append([json.loads(next(streams[-1]))])   # both streams are open after this loop
+    assert kept == [MODEL] * 2   # line by line: the converter does not read ahead
+    for stream, received in zip(streams, lines):
+        received.extend(json.loads(line) for line in stream)
+
+    assert [[(text(line), line["done"]) for line in received] for received in lines] == [
+        [("one", False), ("", True)], [("two", False), ("", True)]]
+
+
 # --- unchanged: /api/chat and /v1 ------------------------------------------------------
 
 def test_chat_request_and_answer_are_unchanged(proxy):
