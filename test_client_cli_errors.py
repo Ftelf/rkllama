@@ -1,5 +1,5 @@
 """
-Off-device tests for rkllama_client error reporting (issue #222).
+Off-device tests for rkllama_client error reporting (issue #222) and its verbose mode (issue #102).
 
 The CLI client reported success, or printed nothing, when a request failed:
 - `pull` with fewer than 4 slash-separated parts crashed (no "/") or sent a
@@ -175,3 +175,46 @@ def test_run_with_one_model_loads_and_chats(client, monkeypatch):
 def test_help_shows_four_part_pull_form(client, capsys):
     client.print_help()
     assert "pull username/repo_id/model_file.rkllm/custom_model_name" in capsys.readouterr().out
+
+
+# --- verbose mode ---------------------------------------------------------------
+
+USAGE = {"prompt_tokens": 8, "completion_tokens": 5, "total_tokens": 13}
+TIMINGS = {"prompt_ms": 500.0, "predicted_ms": 2000.0, "predicted_per_second": 2.5}
+
+
+class StreamedResponse(FakeResponse):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _send(client, monkeypatch, capsys, response, stream, verbose):
+    """(request body, printed text without colors) of one chat message."""
+    calls = _record_calls(monkeypatch, client, "post", response)
+    monkeypatch.setattr(client, "STREAM_MODE", stream)
+    monkeypatch.setattr(client, "VERBOSE", verbose)
+    monkeypatch.setattr(client, "HISTORY", [])
+    client.send_message("m", "q")
+    return calls[0][1]["json"], client.re.sub(r"\033\[[0-9;]*m", "", capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("verbose", [True, False])
+def test_a_verbose_stream_asks_for_the_usage_and_shows_the_speed(client, monkeypatch, capsys, verbose):
+    lines = ['data: {"model": "m", "choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]}']
+    if verbose:
+        lines.append("data: " + client.json.dumps({"model": "m", "choices": [], "usage": USAGE, "timings": TIMINGS}))
+    body, out = _send(client, monkeypatch, capsys, StreamedResponse(lines=lines + ["data: [DONE]"]), True, verbose)
+    assert body.get("stream_options") == ({"include_usage": True} if verbose else None)
+    assert "hi" in out
+    for shown in ("5  (total: 13)", "Finish reason", "2.50", "0.500s", "2.000s"):
+        assert (shown in out) == verbose, shown
+
+
+def test_a_verbose_answer_without_timings_shows_the_tokens_and_no_speed(client, monkeypatch, capsys):
+    answer = {"model": "m", "choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}], "usage": USAGE}
+    body, out = _send(client, monkeypatch, capsys, FakeResponse(body=answer), False, True)
+    assert "stream_options" not in body
+    assert "5  (total: 13)" in out and "Tokens/sec" not in out

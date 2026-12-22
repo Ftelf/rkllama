@@ -442,6 +442,56 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
     return ollama_payload
 
 
+def _openai_usage(ollama_answer):
+    """The usage of a /v1 answer, only the standard keys (Ollama openai/openai.go, Usage). Zeros for an
+    answer without counts, which only loaded the model."""
+    prompt_tokens = ollama_answer.get("prompt_eval_count", 0)
+    completion_tokens = ollama_answer.get("eval_count", 0)
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens
+    }
+
+
+def _openai_timings(ollama_answer):
+    """The speed values of the usage chunk of a /v1 stream, or None if the answer has no counts and no
+    times (Ollama openai/openai.go, ToTimings). Ollama's durations are in nanoseconds."""
+    prompt_n = ollama_answer.get("prompt_eval_count", 0)
+    predicted_n = ollama_answer.get("eval_count", 0)
+    prompt_ns = ollama_answer.get("prompt_eval_duration", 0)
+    predicted_ns = ollama_answer.get("eval_duration", 0)
+    if not any((prompt_n, predicted_n, prompt_ns, predicted_ns)):
+        return None
+
+    def divide(a, b):
+        return a / b if b else 0.0
+
+    # Whole milliseconds, as Go's Duration.Milliseconds
+    prompt_ms = float(prompt_ns // 1_000_000)
+    predicted_ms = float(predicted_ns // 1_000_000)
+    return {
+        "prompt_n": prompt_n,
+        "prompt_ms": prompt_ms,
+        "prompt_per_token_ms": divide(prompt_ms, prompt_n),
+        "prompt_per_second": divide(prompt_n * 1000, prompt_ms),
+        "predicted_n": predicted_n,
+        "predicted_ms": predicted_ms,
+        "predicted_per_token_ms": divide(predicted_ms, predicted_n),
+        "predicted_per_second": divide(predicted_n * 1000, predicted_ms),
+    }
+
+
+def _openai_usage_chunk(chunk, ollama_answer):
+    """The last chunk of a /v1 stream with stream_options.include_usage: ``chunk`` with empty choices,
+    the usage and the timings (Ollama middleware/openai.go, ChatWriter and CompleteWriter)."""
+    usage_chunk = {**chunk, "choices": [], "usage": _openai_usage(ollama_answer)}
+    timings = _openai_timings(ollama_answer)
+    if timings is not None:
+        usage_chunk["timings"] = timings
+    return usage_chunk
+
+
 def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
     """
     Convert Ollama's chat response to a fully OpenAI-compatible /v1/chat/completions response.
@@ -493,28 +543,6 @@ def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
         "finish_reason": finish_reason
     }
 
-    # Handle token usage if present
-    prompt_tokens = ollama_response.get("prompt_eval_count", 0)
-    completion_tokens = ollama_response.get("eval_count", 0)
-    eval_duration_ns = ollama_response.get("eval_duration", 0)
-    prompt_eval_duration_ns = ollama_response.get("prompt_eval_duration", 0)
-    total_duration_ns = ollama_response.get("total_duration", 0)
-    load_duration_ns = ollama_response.get("load_duration", 0)
-    eval_duration = eval_duration_ns / 1_000_000_000 if eval_duration_ns > 0 else 0
-    prompt_eval_duration = prompt_eval_duration_ns / 1_000_000_000 if prompt_eval_duration_ns > 0 else 0
-    total_duration = total_duration_ns / 1_000_000_000 if total_duration_ns > 0 else 0
-    load_duration = load_duration_ns / 1_000_000_000 if load_duration_ns > 0 else 0
-    usage = {
-        "prompt_tokens": prompt_tokens,
-        "completion_tokens": completion_tokens,
-        "total_tokens": prompt_tokens + completion_tokens,
-        "tokens_per_second": round(completion_tokens / eval_duration, 2) if eval_duration > 0 else 0,
-        "prompt_eval_duration": round(prompt_eval_duration, 4),
-        "eval_duration": round(eval_duration, 4),
-        "total_duration": round(total_duration, 4),
-        "load_duration": round(load_duration, 4),
-    }
-
     # Build full response
     openai_response = {
         "id": completion_id,
@@ -522,10 +550,8 @@ def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
         "created": created,
         "model": model,
         "choices": [choice],
+        "usage": _openai_usage(ollama_response),
     }
-
-    if usage:
-        openai_response["usage"] = usage
 
     return openai_response
 
@@ -561,10 +587,6 @@ def ollama_generate_to_openai_v1_completion(ollama_response: dict) -> dict:
         "finish_reason": finish_reason
     }
 
-    # Usage: zeros for an answer without counts, which only loaded the model (Ollama ToUsageGenerate)
-    prompt_tokens = ollama_response.get("prompt_eval_count", 0)
-    completion_tokens = ollama_response.get("eval_count", 0)
-
     # Assemble OpenAI-style response
     return {
         "id": completion_id,
@@ -572,11 +594,7 @@ def ollama_generate_to_openai_v1_completion(ollama_response: dict) -> dict:
         "created": created,
         "model": model,
         "choices": [choice],
-        "usage": {
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": prompt_tokens + completion_tokens
-        }
+        "usage": _openai_usage(ollama_response)
     }
 
 
@@ -642,12 +660,13 @@ def ollama_stream_error_to_openai(ollama_chunk):
 OPENAI_STREAM_DONE = "data: [DONE]\n\n"
 
 
-def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, completion_id=None, created=None):
+def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, completion_id=None, created=None, include_usage=False):
     """
     Converts an iterable of Ollama stream JSON lines to OpenAI SSE streaming chunks.
 
     Args:
         ollama_stream_lines (iterable[str]): Streamed JSON lines from Ollama.
+        include_usage (bool): stream_options.include_usage of the request: send the usage chunk.
 
     Yields:
         str: OpenAI-compatible `data: ...\n\n` formatted SSE chunks.
@@ -725,46 +744,19 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
 
         if ollama_chunk.get("done") is True:
             # Final chunk — stop streaming
-            eval_count = ollama_chunk.get("eval_count", 0)
-            prompt_tokens = ollama_chunk.get("prompt_eval_count", 0)
-            eval_duration_ns = ollama_chunk.get("eval_duration", 0)
-            prompt_eval_duration_ns = ollama_chunk.get("prompt_eval_duration", 0)
-            total_duration_ns = ollama_chunk.get("total_duration", 0)
-            load_duration_ns = ollama_chunk.get("load_duration", 0)
-            eval_duration = eval_duration_ns / 1_000_000_000 if eval_duration_ns > 0 else 0
-            prompt_eval_duration = prompt_eval_duration_ns / 1_000_000_000 if prompt_eval_duration_ns > 0 else 0
-            total_duration = total_duration_ns / 1_000_000_000 if total_duration_ns > 0 else 0
-            load_duration = load_duration_ns / 1_000_000_000 if load_duration_ns > 0 else 0
-            tokens_per_second = round(eval_count / eval_duration, 2) if eval_duration > 0 else 0
-            usage = {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": eval_count,
-                "total_tokens": prompt_tokens + eval_count,
-                "tokens_per_second": tokens_per_second,
-                "prompt_eval_duration": round(prompt_eval_duration, 4),
-                "eval_duration": round(eval_duration, 4),
-                "total_duration": round(total_duration, 4),
-                "load_duration": round(load_duration, 4),
-            }
-            final_chunk = {
-                "id": completion_id,
-                "object": "chat.completion.chunk",
-                "created": created,
-                "model": model,
-                "choices": [],
-                "usage": usage
-            }
-            yield f"data: {json.dumps(final_chunk)}\n\n"
+            if include_usage:
+                yield f"data: {json.dumps(_openai_usage_chunk(chunk, ollama_chunk))}\n\n"
             yield OPENAI_STREAM_DONE
             break
 
 
-def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines, completion_id=None, created=None):
+def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines, completion_id=None, created=None, include_usage=False):
     """
     Converts an iterable of Ollama stream JSON lines to OpenAI SSE streaming chunks.
 
     Args:
         ollama_stream_lines (iterable[str]): Streamed JSON lines from Ollama.
+        include_usage (bool): stream_options.include_usage of the request: send the usage chunk.
 
     Yields:
         str: OpenAI-compatible `data: ...\n\n` formatted SSE chunks.
@@ -806,26 +798,21 @@ def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines, com
                 "finish_reason": finish_reason
             }]
         }
+        if include_usage:
+            # Zeros until the usage chunk, as Ollama's CompleteWriter (OpenAI: null)
+            chunk["usage"] = _openai_usage({})
 
         yield f"data: {json.dumps(chunk)}\n\n"
 
         if ollama_chunk.get("done") is True:
             # Final chunk — stop streaming
-            final_chunk = {
-                "id": completion_id,
-                "object": "text_completion",
-                "created": created,
-                "model": model,
-                "choices": []
-            }
-            # As Ollama's CompleteWriter, the answer to a request without prompt is one chunk (issue #84)
-            if finish_reason != "load":
-                yield f"data: {json.dumps(final_chunk)}\n\n"
+            if include_usage:
+                yield f"data: {json.dumps(_openai_usage_chunk(chunk, ollama_chunk))}\n\n"
             yield OPENAI_STREAM_DONE
             break
 
 
-def handle_ollama_response(response, stream=False, is_chat=True):
+def handle_ollama_response(response, stream=False, is_chat=True, include_usage=False):
     """
     Handles an Ollama response and converts it into either:
     - a single OpenAI-compatible JSON object (non-streaming), or
@@ -834,6 +821,7 @@ def handle_ollama_response(response, stream=False, is_chat=True):
     Args:
         response: `requests.Response` object from Ollama.
         stream (bool): Whether streaming was requested.
+        include_usage (bool): Whether a stream ends with a usage chunk (stream_options.include_usage).
 
     Returns:
         dict | generator[str]: OpenAI-compatible response (full or streaming).
@@ -863,7 +851,7 @@ def handle_ollama_response(response, stream=False, is_chat=True):
                             raw = raw.decode("utf-8")
                         raw = raw.strip()
                         if raw:
-                            for frame in convert([raw], completion_id, created):
+                            for frame in convert([raw], completion_id, created, include_usage):
                                 yield frame
                                 if frame == OPENAI_STREAM_DONE:
                                     ended = True
@@ -909,14 +897,15 @@ def handle_ollama_embedding_response(response, encoding_format="float"):
     return jsonify(ollama_embedding_to_openai_v1_embeddingns(ollama_response, encoding_format))
 
 
-def openai_answer(answer, stream, is_chat):
+def openai_answer(answer, stream, is_chat, include_usage=False):
     """The /v1 answer of a chat (``is_chat``) or generate request, from the Ollama answer of its
     endpoint handler; the route converts it (issue #71).
 
     - stream: the Ollama stream (a Response) as OpenAI SSE chunks. A (response, status) tuple is
       no stream: a 200 is the answer to a request without prompt, which only loaded the model, and
       becomes a stream of that one line (issue #84). Any other status is the answer of a stream
-      whose client left before it started: passed on as it is.
+      whose client left before it started: passed on as it is. ``include_usage``: the
+      stream_options.include_usage of the request (issue #102).
     - non-stream: (response, status); only a 200 body is converted.
     """
     if stream:
@@ -925,7 +914,7 @@ def openai_answer(answer, stream, is_chat):
             if code != 200:
                 return answer
             answer = Response(line for line in [response.get_data()])
-        return Response(stream_with_context(handle_ollama_response(answer, stream=True, is_chat=is_chat)),
+        return Response(stream_with_context(handle_ollama_response(answer, stream=True, is_chat=is_chat, include_usage=include_usage)),
                         mimetype="text/event-stream")
     response, code = answer
     if code == 200:

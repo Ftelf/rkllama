@@ -271,6 +271,23 @@ def test_v1_completions_stream_without_a_prompt_is_one_chunk_and_done(ask, body)
     assert (ask.manager.events, ask.manager.busy) == (LOADED, 0)
 
 
+def test_v1_completions_stream_without_a_prompt_sends_the_usage_on_request(ask):
+    """Issue #102, as CompleteWriter: zeros on both chunks, and no timings (ToTimings gives nil)."""
+    status, text = ask("/v1/completions", {"stream": True, "stream_options": {"include_usage": True}})
+    *chunks, done, end = text.split("\n\n")
+    assert (status, done, end) == (200, "data: [DONE]", "")
+    zeros = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    chunks = [json.loads(chunk.removeprefix("data: ")) for chunk in chunks]
+    assert [(chunk["choices"], chunk["usage"], "timings" in chunk) for chunk in chunks] == [
+        (V1_CHOICES, zeros, False), ([], zeros, False)]
+
+
+def test_v1_completions_without_a_prompt_refuses_bad_stream_options_before_the_load(ask):
+    status, body = ask("/v1/completions", {"stream_options": []})
+    assert (status, json.loads(body)["error"]["message"]) == (400, "stream_options must be an object")
+    assert ask.manager.events == []
+
+
 @pytest.mark.parametrize("keep_alive", [0, "bad"])
 def test_v1_chat_without_messages_stays_400_and_ignores_keep_alive(monkeypatch, tmp_path, keep_alive):
     """Issue #114; Ollama's ChatMiddleware refuses it too."""

@@ -1265,6 +1265,21 @@ def _keep_alive_is_zero(data):
                         'such as "5m", "1h30m" or "0")', type="invalid_request_error", param="keep_alive")
 
 
+def _include_usage(data):
+    """The stream_options.include_usage of a /v1 chat or completion request (issue #102). As Ollama's
+    StreamOptions (openai/openai.go): an object with a boolean, checked also without stream; null is
+    an absent field. Any other type answers 400."""
+    options = data.get('stream_options')
+    if options is None:
+        return False
+    if not isinstance(options, dict):
+        raise ApiError(400, "stream_options must be an object", type="invalid_request_error", param="stream_options")
+    include_usage = options.get('include_usage')
+    if include_usage is not None and not isinstance(include_usage, bool):
+        raise ApiError(400, "include_usage must be a boolean", type="invalid_request_error", param="stream_options")
+    return bool(include_usage)
+
+
 def _has_no_prompt(data):
     return data.get('prompt') in (None, "")
 
@@ -1320,6 +1335,7 @@ def generate_ollama():
               logger.debug(f"API OpenAI completions request data: {data}")
            # As Ollama's CompletionRequest: one text, no list of texts and no token ids (issue #83)
            _prompt_text(data)
+           include_usage = _include_usage(data)
            data = openai_to_ollama_generate_request(data)
 
         model_name = data.get('model')
@@ -1354,7 +1370,7 @@ def generate_ollama():
         # DIRECTLY use the GenerateEndpointHandler instead of the process_ollama_generate_request wrapper
         from rkllama.api.server_utils import GenerateEndpointHandler
         # The handler answers in Ollama's format: on /v1 it converts to OpenAI's with this before its request log ends
-        convert = (lambda answer: openai_answer(answer, stream, is_chat=False)) if is_openai_request else None
+        convert = (lambda answer: openai_answer(answer, stream, is_chat=False, include_usage=include_usage)) if is_openai_request else None
         return GenerateEndpointHandler.handle_request(
             model_name=model_name,
             prompt=prompt,
@@ -1410,6 +1426,7 @@ def chat_ollama():
               if isinstance(message, dict) and not isinstance(message.get('reasoning'), (str, type(None))):
                  raise ApiError(400, "reasoning must be a string", type="invalid_request_error", param="messages")
            think = _think_from_reasoning(data)
+           include_usage = _include_usage(data)
            data = openai_to_ollama_chat_request(data)
            if think is not None:
               data['think'] = think
@@ -1476,7 +1493,7 @@ def chat_ollama():
 
         # Process the request
         # The handler answers in Ollama's format: on /v1 it converts to OpenAI's with this before its request log ends
-        convert = (lambda answer: openai_answer(answer, stream, is_chat=True)) if is_openai_request else None
+        convert = (lambda answer: openai_answer(answer, stream, is_chat=True, include_usage=include_usage)) if is_openai_request else None
         return ChatEndpointHandler.handle_request(
               model_name=model_name,
               messages=messages,
@@ -1940,12 +1957,22 @@ class GgufAdapter:
     # Client body -> whether the request has no text and only loads the model. Runs before the model
     # loads, so it can raise a 400. request does not run for such a body
     is_empty: Callable = lambda data: False
-    # (model name, whether the client asked for a stream) -> client JSON for such a request
+    # (model name, client body) -> client answer for such a request
     empty: Optional[Callable] = None
 
 
-def _completions_load_answer(model_name, stream):
-    answer = openai_answer((jsonify(ollama_empty_answer(model_name, "load")), 200), stream, is_chat=False)
+def _completions_is_empty(data):
+    if not _has_no_prompt(data):
+        return False
+    # Answers 400 before the load. llama-server checks the field of a request that it gets
+    _include_usage(data)
+    return True
+
+
+def _completions_load_answer(model_name, data):
+    stream = data.get("stream", False)
+    answer = openai_answer((jsonify(ollama_empty_answer(model_name, "load")), 200), stream, is_chat=False,
+                           include_usage=_include_usage(data))
     return answer if stream else answer[0]
 
 
@@ -1958,7 +1985,7 @@ GGUF_ADAPTERS = {
         answer=lambda content, model_name: openai_to_ollama_response(content),
         stream=_openai_to_ollama_stream,
         is_empty=_has_no_messages,
-        empty=lambda model_name, stream: ollama_empty_answer(model_name, "load", is_chat=True),
+        empty=lambda model_name, data: ollama_empty_answer(model_name, "load", is_chat=True),
     ),
     "/api/generate": GgufAdapter(
         "/v1/chat/completions",
@@ -1966,7 +1993,7 @@ GGUF_ADAPTERS = {
         answer=lambda content, model_name: ollama_chat_to_generate(openai_to_ollama_response(content)),
         stream=lambda lines: _openai_to_ollama_stream(lines, ollama_chat_to_generate),
         is_empty=_has_no_prompt,
-        empty=lambda model_name, stream: ollama_empty_answer(model_name, "load"),
+        empty=lambda model_name, data: ollama_empty_answer(model_name, "load"),
     ),
     "/api/embed": GgufAdapter(
         "/v1/embeddings",
@@ -1974,7 +2001,7 @@ GGUF_ADAPTERS = {
         answer=lambda content, model_name: openai_embeddings_to_ollama(content, model_name, legacy=False),
         stream=None,  # Ollama does not stream embeddings
         is_empty=lambda data: not _embed_text(data),
-        empty=lambda model_name, stream: {"model": model_name, "embeddings": []},
+        empty=lambda model_name, data: {"model": model_name, "embeddings": []},
     ),
     "/api/embeddings": GgufAdapter(
         "/v1/embeddings",
@@ -1982,12 +2009,12 @@ GGUF_ADAPTERS = {
         answer=lambda content, model_name: openai_embeddings_to_ollama(content, model_name, legacy=True),
         stream=None,
         is_empty=lambda data: not _prompt_text(data),
-        empty=lambda model_name, stream: {"embedding": []},
+        empty=lambda model_name, data: {"embedding": []},
     ),
     "/v1/chat/completions": GgufAdapter("/v1/chat/completions"),
     "/v1/completions": GgufAdapter(
         "/v1/completions",
-        is_empty=_has_no_prompt,
+        is_empty=_completions_is_empty,
         empty=_completions_load_answer,
     ),
     "/v1/embeddings": GgufAdapter("/v1/embeddings"),
@@ -2079,7 +2106,7 @@ def forward_request_to_llama_cpp_worker(request):
 
         # As Ollama: a request without text only loads the model
         if empty:
-            return adapter.empty(model_name, stream), 200
+            return adapter.empty(model_name, data), 200
 
         # Make the request for llama.cpp
         proxy_route_url = f"http://localhost:{worker.worker_model_info.llama_cpp_port}{adapter.upstream_path}"
