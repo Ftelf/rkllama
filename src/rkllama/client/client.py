@@ -165,18 +165,14 @@ def unload_model(model_name):
         print(f"{RED}Query error: {e}{RESET}")
 
 
-def _print_verbose(usage, model_name="?", finish_reason="?"):
-    """Display a formatted verbose statistics block after a response."""
+def _print_verbose(usage, model_name="?", finish_reason="?", timings=None):
+    """Display a formatted verbose statistics block after a response. The server sends the
+    timings of an rkllm model only with a stream."""
     W = 49  # inner visible width
 
     prompt_tokens     = usage.get("prompt_tokens", 0)
     completion_tokens = usage.get("completion_tokens", 0)
     total_tokens      = usage.get("total_tokens", 0)
-    tps               = usage.get("tokens_per_second", 0)
-    prompt_dur        = usage.get("prompt_eval_duration", 0)
-    eval_dur          = usage.get("eval_duration", 0)
-    total_dur         = usage.get("total_duration", 0)
-    load_dur          = usage.get("load_duration", 0)
 
     _ansi_re = re.compile(r'\033\[[0-9;]*m')
 
@@ -198,12 +194,11 @@ def _print_verbose(usage, model_name="?", finish_reason="?"):
     print(sep_mid)
     print(row("Prompt tokens",  f"{GREEN}{prompt_tokens}{RESET}"))
     print(row("Generated tokens", f"{GREEN}{completion_tokens}{RESET}  (total: {GREEN}{total_tokens}{RESET})"))
-    print(row("Tokens/sec",   f"{GREEN}{tps}{RESET}"))
-    print(sep_mid)
-    print(row("Model load",     f"{CYAN}{load_dur:.3f}s{RESET}"))
-    print(row("Prompt tokenization",   f"{CYAN}{prompt_dur:.3f}s{RESET}"))
-    print(row("Response generation",    f"{CYAN}{eval_dur:.3f}s{RESET}"))
-    print(row("Total duration",          f"{CYAN}{total_dur:.3f}s{RESET}"))
+    if timings:
+        print(row("Tokens/sec",   f"{GREEN}{timings.get('predicted_per_second', 0):.2f}{RESET}"))
+        print(sep_mid)
+        print(row("Prompt processing",   f"{CYAN}{timings.get('prompt_ms', 0) / 1000:.3f}s{RESET}"))
+        print(row("Response generation",    f"{CYAN}{timings.get('predicted_ms', 0) / 1000:.3f}s{RESET}"))
     print(sep_bot)
 
 
@@ -221,6 +216,9 @@ def send_message(model, message):
         "messages": HISTORY,
         "stream": STREAM_MODE
     }
+    if STREAM_MODE and VERBOSE:
+        # The usage and the timings come only on request (issue #102)
+        payload["stream_options"] = {"include_usage": True}
 
 
     try:
@@ -260,7 +258,7 @@ def send_message(model, message):
                     if VERBOSE == True:
                         usage = final_json.get("usage", {})
                         model_name = final_json.get("model", "?")
-                        _print_verbose(usage, model_name, finish_reason)
+                        _print_verbose(usage, model_name, finish_reason, final_json.get("timings"))
 
                     HISTORY.append({"role": "assistant", "content": assistant_message})
 
@@ -284,7 +282,7 @@ def send_message(model, message):
                         finish_reason = ""
                         if response_json.get("choices"):
                             finish_reason = response_json["choices"][0].get("finish_reason", "?")
-                        _print_verbose(usage, model_name, finish_reason)
+                        _print_verbose(usage, model_name, finish_reason, response_json.get("timings"))
                         
                 HISTORY.append({"role": "assistant", "content": assistant_message})
             else:

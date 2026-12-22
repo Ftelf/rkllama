@@ -56,9 +56,9 @@ ERROR_LINE = {"error": "the model failed"}
 LINE = {"chat": chat_line, "generate": generate_line}
 
 
-def frames_of(fu, answer, is_chat):
+def frames_of(fu, answer, is_chat, include_usage=False):
     """The SSE frames of the /v1 stream, read until it ends."""
-    return list(fu.handle_ollama_response(answer, stream=True, is_chat=is_chat))
+    return list(fu.handle_ollama_response(answer, stream=True, is_chat=is_chat, include_usage=include_usage))
 
 
 def payloads(frames):
@@ -92,17 +92,18 @@ def test_an_error_as_the_first_line_gives_only_the_error_frame_and_done(fu, rout
     assert answer.closed, "the answer's generator was not read to its end"
 
 
+@pytest.mark.parametrize("include_usage", [False, True])
 @pytest.mark.parametrize("route", ["chat", "generate"])
-def test_a_finished_stream_still_ends_with_its_final_chunk_and_done(fu, route):
-    """Criterion 4: a normal stream is unchanged: tokens, the done chunk, the final chunk, [DONE].
+def test_a_finished_stream_ends_with_its_finish_chunk_and_done(fu, route, include_usage):
+    """Tokens, the finish chunk, the usage chunk if the request asked for it (issue #102), [DONE].
     A stray line after the done line sends nothing, but the answer is still read to its end."""
     line = LINE[route]
     answer = StreamedAnswer([line("Hel"), line("", done=True), line("stray")])
-    frames = frames_of(fu, answer, route == "chat")
+    frames = frames_of(fu, answer, route == "chat", include_usage)
 
     assert frames[-1] == DONE and frames.count(DONE) == 1, frames
-    assert len(frames) == 4, frames
-    final = json.loads(payloads(frames)[-2])
-    assert final["choices"] == [] and "error" not in final
+    chunks = [json.loads(payload) for payload in payloads(frames)[:-1]]
+    assert [[c["finish_reason"] for c in chunk["choices"]] for chunk in chunks] == [[None], ["stop"]] + [[]] * include_usage
+    assert not any("error" in chunk for chunk in chunks)
     assert "stray" not in "".join(frames)
     assert answer.closed, "the answer's generator was not read to its end"

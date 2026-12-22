@@ -141,7 +141,8 @@ def _request(endpoint, stream):
 
 
 # The answers on main 584ea37, before the refactor (issue #71); chat-openai-stream and
-# generate-openai-stream as fixed by issue #76
+# generate-openai-stream as fixed by issue #76. The three chat-openai and generate-openai answers with
+# usage values or an empty chunk changed with issue #102: standard usage keys, no usage chunk by itself
 GOLDEN = {
     'chat-ollama-complete': (200, (
         b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", '
@@ -163,9 +164,7 @@ GOLDEN = {
         b'{"id": "chatcmpl-00000000000000000000000000000000", "object": "chat.completion", '
         b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, '
         b'"message": {"role": "assistant", "content": "ab"}, "finish_reason": "stop"}], '
-        b'"usage": {"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 12, '
-        b'"tokens_per_second": 250000000.0, "prompt_eval_duration": 0.0, "eval_duration": 0.0, '
-        b'"total_duration": 0, "load_duration": 0.1}}'
+        b'"usage": {"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 12}}'
     ), None),
     'chat-openai-stream': (200, (
         b'data: {"id": "chatcmpl-00000000000000000000000000000000", "object": "chat.completion.chunk", '
@@ -179,11 +178,6 @@ GOLDEN = {
         b'data: {"id": "chatcmpl-00000000000000000000000000000000", "object": "chat.completion.chunk", '
         b'"created": 1700000000, "model": "qwen-test", "choices": [{"index": 0, "delta": {"content": "", '
         b'"role": "assistant"}, "finish_reason": "stop"}]}\n'
-        b'\n'
-        b'data: {"id": "chatcmpl-00000000000000000000000000000000", "object": "chat.completion.chunk", '
-        b'"created": 1700000000, "model": "qwen-test", "choices": [], "usage": {"prompt_tokens": 7, '
-        b'"completion_tokens": 5, "total_tokens": 12, "tokens_per_second": 250000000.0, '
-        b'"prompt_eval_duration": 0.0, "eval_duration": 0.0, "total_duration": 0, "load_duration": 0.1}}\n'
         b'\n'
         b'data: [DONE]\n'
         b'\n'
@@ -221,9 +215,6 @@ GOLDEN = {
         b'data: {"id": "cmpl-00000000000000000000000000000000", "object": "text_completion", '
         b'"created": 1700000000, "model": "qwen-test", "choices": [{"text": "", "index": 0, '
         b'"logprobs": null, "finish_reason": "stop"}]}\n'
-        b'\n'
-        b'data: {"id": "cmpl-00000000000000000000000000000000", "object": "text_completion", '
-        b'"created": 1700000000, "model": "qwen-test", "choices": []}\n'
         b'\n'
         b'data: [DONE]\n'
         b'\n'
@@ -295,7 +286,8 @@ def test_one_id_and_created_per_v1_stream(monkeypatch, tmp_path, endpoint, prefi
     # so a timestamp taken per chunk shows up
     monkeypatch.setattr(time, "time", lambda: float(next(clock)))
     route, _, openai_path = ROUTES[endpoint]
-    monkeypatch.setattr(server, "request", FakeRequest(openai_path, _request(endpoint, True)))
+    monkeypatch.setattr(server, "request", FakeRequest(openai_path, {
+        **_request(endpoint, True), "stream_options": {"include_usage": True}}))
 
     _, body, _, _ = _answer(getattr(server, route)())
 
