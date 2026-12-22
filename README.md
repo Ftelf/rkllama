@@ -627,6 +627,17 @@ The structure of a GGUF model is similar to rkllm models. You need a folder with
    temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=1.5, repetition_penalty=1.0
 
 
+   **Embeddings with a .gguf model**
+
+   `/api/embed`, `/api/embeddings` and `/v1/embeddings` need a model that runs with embeddings on. Add this line to the `[ARGS]` section of its config.ini. If the file has no `[ARGS]` section, add one. A second `[ARGS]` section makes the file invalid. The value stays empty:
+
+   ```
+   embeddings =
+   ```
+
+   rkllama then starts llama-server with `--embeddings`. Use this only for a dedicated embedding model. Without the line, these requests answer HTTP 501.
+
+
 NOTE: You can try the options that you prefer to find better performance. Open an issue in that fork to get help with that. RKllama only routes to a llama-server instance for .gguf models.
 
 Tested models (all models downloaded from [unsloth](https://huggingface.co/unsloth)): 
