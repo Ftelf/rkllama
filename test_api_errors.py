@@ -529,6 +529,55 @@ def test_v1_chat_without_messages_is_400_and_loads_nothing(server, manager, monk
     assert (calls["converter"], calls["handler"], calls["stop_worker"]) == ([], [], [])
 
 
+# A message with a reasoning of the wrong type (issue #241). Ollama v0.40.21: Message.Reasoning is a string
+# (openai/openai.go), and a body that does not decode answers 400 (middleware/openai.go, ChatMiddleware)
+def _reasoning_messages(role, reasoning):
+    """The message under test comes second: a check of only the first message is not enough."""
+    return [{"role": "user", "content": "q"}, {"role": role, "content": "a", "reasoning": reasoning}]
+
+
+@pytest.mark.parametrize("reasoning", [5, 0, True, False, ["r"], [], {"effort": "high"}, {}],
+                         ids=["number", "zero", "true", "false", "list", "empty-list", "object", "empty-object"])
+@pytest.mark.parametrize("role", ["system", "developer", "user", "assistant", "tool"])
+def test_v1_chat_with_a_message_reasoning_that_is_no_string_is_400_and_loads_nothing(server, manager, monkeypatch,
+                                                                                     role, reasoning):
+    calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions",
+                        {"model": "m", "messages": _reasoning_messages(role, reasoning)})
+    with pytest.raises(server.ApiError) as info:
+        server.chat_ollama()
+    assert_api_error(info.value, 400, "reasoning must be a string", "invalid_request_error", "messages")
+    assert (calls["converter"], calls["handler"]) == ([], [])      # the handler is what loads the model
+    response, status = server.handle_api_error(info.value)
+    assert (json.loads(response.response), status) == ({"error": {
+        "message": "reasoning must be a string", "type": "invalid_request_error", "param": "messages", "code": None}}, 400)
+
+
+@pytest.mark.parametrize("reasoning, thinking", [("r", {"thinking": "r"}), ("", {}), (None, {})],
+                         ids=["string", "empty", "null"])
+def test_v1_chat_with_a_string_or_null_message_reasoning_reaches_the_handler(server, manager, monkeypatch,
+                                                                             reasoning, thinking):
+    calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions",
+                        {"model": "m", "messages": _reasoning_messages("assistant", reasoning)})
+    server.chat_ollama()
+    assert [c["messages"][1] for c in calls["handler"]] == [{"role": "assistant", "content": "a", **thinking}]
+
+
+def test_api_chat_does_not_check_a_message_reasoning(server, manager, monkeypatch):
+    """Ollama's own Message (api/types.go) has no reasoning field: /api/chat ignores it."""
+    calls = _chat_spied(server, manager, monkeypatch, "/api/chat",
+                        {"model": "m", "messages": _reasoning_messages("assistant", 5)})
+    server.chat_ollama()
+    assert len(calls["handler"]) == 1
+
+
+def test_v1_chat_for_a_gguf_model_leaves_the_message_reasoning_to_llama_server(server, manager, monkeypatch):
+    calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions",
+                        {"model": "m", "messages": _reasoning_messages("assistant", 5)})
+    monkeypatch.setattr(server, "is_gguf_model", lambda name: True)
+    server.chat_ollama()
+    assert (calls["gguf_proxy"], calls["handler"]) == ([(server.request,)], [])
+
+
 def test_v1_chat_without_model_and_messages_reports_the_model(server, manager, monkeypatch):
     """The issue #91 model check runs first; OpenAI's Error has one param."""
     _chat_spied(server, manager, monkeypatch, "/v1/chat/completions", {})
