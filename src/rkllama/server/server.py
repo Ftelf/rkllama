@@ -1404,6 +1404,11 @@ def chat_ollama():
            messages = data.get('messages')
            if not isinstance(messages, list) or not messages:
               raise ApiError(400, "Missing messages", type="invalid_request_error", param="messages")
+           # As Ollama's Message (openai/openai.go): the reasoning of a message is a string or null,
+           # whatever its role (issue #241)
+           for message in messages:
+              if isinstance(message, dict) and not isinstance(message.get('reasoning'), (str, type(None))):
+                 raise ApiError(400, "reasoning must be a string", type="invalid_request_error", param="messages")
            think = _think_from_reasoning(data)
            data = openai_to_ollama_chat_request(data)
            if think is not None:

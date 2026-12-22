@@ -346,7 +346,7 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
             continue
         reasoning = message.pop("reasoning", None)
         message.pop("thinking", None)
-        if isinstance(reasoning, str) and reasoning:
+        if reasoning:          # a string: the chat route answers 400 for another type (issue #241)
             message["thinking"] = reasoning
 
     # Multimodal Support: handle images in messages
