@@ -200,11 +200,11 @@ def test_a_v1_converter_failure_ends_as_error_and_aborts_the_run(sm, caplog, mon
     convert = getattr(fu, attr)
     calls = []
 
-    def fails_on_the_second_line(lines, *args):
+    def fails_on_the_second_line(lines, *args, **kwargs):
         calls.append(lines)
         if len(calls) == 2:
             raise RuntimeError(SECRET)
-        yield from convert(lines, *args)
+        yield from convert(lines, *args, **kwargs)
 
     monkeypatch.setattr(fu, attr, fails_on_the_second_line)
     manager = Manager(["Hel", "lo", "!"], "finished")

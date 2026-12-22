@@ -220,7 +220,7 @@ def test_json_chat_complete_has_empty_content_and_tool_calls(monkeypatch):
 
     assert body["message"]["tool_calls"] == PARIS_CALL
     assert body["message"]["content"] == ""
-    assert body["done_reason"] == "tool_calls"
+    assert body["done_reason"] == "stop"
 
 
 def test_json_chat_complete_keeps_no_text_around_the_call(monkeypatch):
@@ -249,7 +249,7 @@ def test_json_chat_stream_sends_one_tool_chunk(monkeypatch, tokens):
     assert chunks[0]["message"]["tool_calls"] == PARIS_CALL
     assert chunks[0]["message"]["content"] == ""
     assert chunks[0]["done"] is False
-    assert chunks[1]["done"] is True and chunks[1]["done_reason"] == "tool_calls"
+    assert chunks[1]["done"] is True and chunks[1]["done_reason"] == "stop"
 
 
 def test_chat_stream_text_answer_is_streamed_as_text(monkeypatch):
@@ -551,7 +551,7 @@ def test_xml_chat_complete_reproduction(monkeypatch):
 
     assert body["message"]["tool_calls"] == PARIS_CALL
     assert body["message"]["content"] == ""
-    assert body["done_reason"] == "tool_calls"
+    assert body["done_reason"] == "stop"
 
 
 def test_xml_chat_complete_types_arguments_from_the_request_tools(monkeypatch):
@@ -569,7 +569,7 @@ def test_xml_chat_complete_keeps_the_text_around_the_blocks(monkeypatch):
 
     assert body["message"]["tool_calls"] == PARIS_CALL
     assert body["message"]["content"] == "Let me check.\n\nOne moment."
-    assert body["done_reason"] == "tool_calls"
+    assert body["done_reason"] == "stop"
 
 
 @pytest.mark.parametrize("tokens", [
@@ -582,7 +582,7 @@ def test_xml_chat_stream_sends_one_tool_chunk(monkeypatch, tokens):
     assert len(chunks) == 2, chunks
     assert chunks[0]["message"]["tool_calls"] == PARIS_CALL
     assert chunks[0]["message"]["content"] == ""
-    assert chunks[1]["done"] is True and chunks[1]["done_reason"] == "tool_calls"
+    assert chunks[1]["done"] is True and chunks[1]["done_reason"] == "stop"
 
 
 def test_xml_chat_stream_types_arguments_from_the_request_tools(monkeypatch):
@@ -769,8 +769,8 @@ def test_call_after_thinking_gives_the_same_result_stream_and_non_stream(monkeyp
     body = _chat(monkeypatch, tokens, WEATHER_TOOLS, enable_thinking=True)
     chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True, enable_thinking=True)
 
-    assert (body["message"]["tool_calls"], body["done_reason"]) == (PARIS_CALL, "tool_calls")
-    assert _stream_result(chunks) == (PARIS_CALL, "tool_calls")
+    assert (body["message"]["tool_calls"], body["done_reason"]) == (PARIS_CALL, "stop")
+    assert _stream_result(chunks) == (PARIS_CALL, "stop")
     assert "The user wants" not in body["message"]["content"]
 
 
@@ -802,7 +802,7 @@ def test_call_with_thinking_off_is_still_found_after_a_think_block(monkeypatch):
     # Thinking off: the answer is searched as a whole, as before #33
     body = _chat(monkeypatch, [THINKING, JSON_CALL], WEATHER_TOOLS)
 
-    assert (body["message"]["tool_calls"], body["done_reason"]) == (PARIS_CALL, "tool_calls")
+    assert (body["message"]["tool_calls"], body["done_reason"]) == (PARIS_CALL, "stop")
 
 
 # --- the 100-token wait for a tool call, streamed (issue #162) ---------------------------
@@ -1049,7 +1049,7 @@ def test_thinking_is_streamed_live_with_tools(monkeypatch):
 
 
 def test_a_tool_call_after_streamed_thinking_gives_thinking_chunks_then_one_tool_chunk(monkeypatch):
-    """Issue #194, #228: the thinking comes as thinking chunks, then one tool chunk with content "", then done_reason tool_calls."""
+    """Issue #194, #228: the thinking comes as thinking chunks, then one tool chunk with content "", then done_reason stop."""
     tokens = ["<think>\n", "The user wants the weather.\n", "</think>", "\n\n", JSON_CALL]
 
     chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True, enable_thinking=True)
@@ -1057,7 +1057,7 @@ def test_a_tool_call_after_streamed_thinking_gives_thinking_chunks_then_one_tool
     assert _pairs(chunks[:-1]) == [("The user wants the weather.\n", "")]
     assert all("tool_calls" not in c["message"] for c in chunks[:-2])
     assert chunks[-2]["message"]["tool_calls"] == PARIS_CALL and chunks[-2]["message"]["content"] == ""
-    assert chunks[-1]["done"] is True and chunks[-1]["done_reason"] == "tool_calls"
+    assert chunks[-1]["done"] is True and chunks[-1]["done_reason"] == "stop"
 
 
 def test_a_lone_end_think_after_held_answer_tokens_does_not_lose_them(monkeypatch):

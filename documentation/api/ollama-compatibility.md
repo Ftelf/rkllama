@@ -142,7 +142,7 @@ Tool calls return the standard Ollama format:
       }
     ]
   },
-  "done_reason": "tool_calls",
+  "done_reason": "stop",
   "done": true
 }
 ```
@@ -256,6 +256,22 @@ rkllama sends these requests to the llama-server of the model and returns the an
 ## Message roles on /v1/chat/completions
 
 - A `developer` message (OpenAI's replacement for `system` in newer models; string or text-part content) is treated as a `system` message on rkllm models. `/api/chat` has no `developer` role (Ollama defines none) and passes it to the chat template unchanged; `.gguf` models get the `/v1` request as it is.
+
+## End reason of an answer
+
+`done_reason` on `/api` and `finish_reason` on `/v1` follow Ollama (`server/routes.go`; `openai/openai.go`, `ToChatCompletion`, `FinishChunk`):
+
+- `length`: the token limit cut the answer (`num_predict` on `/api`, `max_tokens` on `/v1`). For an `.rkllm` model without a limit in the request, the limit is `MAX_NEW_TOKENS` of the Modelfile, else `default_max_new_tokens` of the configuration. This also holds for an answer with a tool call.
+- `stop`: any other complete answer, also after a tool call on `/api/chat`.
+- `tool_calls`: only on `/v1/chat/completions`, for an answer with a tool call that the limit did not cut.
+- `load` and `unload`: see "Load or unload a model".
+
+The RKLLM runtime does not report why an answer ended, so rkllama compares the token count with the limit. This has two effects for an `.rkllm` model:
+
+- The runtime counts one token less than the limit when it cuts an answer. An answer that ends by itself on exactly that count also says `length`.
+- With a limit of 0 or less, rkllama does not know the limit of the runtime. A cut answer then says `stop`.
+
+For an `.rkllm` model, the end line of the request in the server log says `token limit` exactly when the answer says `length` (see `documentation/request-log.md`).
 
 ## Usage on /v1/chat/completions and /v1/completions
 

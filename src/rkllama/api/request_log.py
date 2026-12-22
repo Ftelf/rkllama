@@ -71,6 +71,12 @@ def outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval
     return FINISHED
 
 
+def done_reason_of(outcome):
+    """Ollama's done_reason for the outcome of a run (issue #109). From the logged outcome, so the
+    answer and the log cannot disagree."""
+    return "length" if outcome == TOKEN_LIMIT else "stop"
+
+
 class RequestTrace:
     """The start and end line of one request. end() writes at most once, from any thread."""
 
