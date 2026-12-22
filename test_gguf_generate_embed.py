@@ -217,12 +217,14 @@ def test_legacy_embeddings_ignores_stream(proxy):
 
 @pytest.mark.parametrize("path, body", [
     ("/v1/chat/completions", {"messages": [{"role": "user", "content": "Why?"}], "top_k": 3}),
-    ("/v1/completions", {"prompt": ""}),
+    ("/v1/completions", {"prompt": "Why?"}),
+    ("/v1/completions", {"prompt": [1212, 318]}),
+    ("/v1/completions", {"prompt": []}),
     ("/v1/embeddings", {"input": ""}),
-], ids=["chat", "completions-empty-prompt", "embeddings-empty-input"])
+], ids=["chat", "completions", "completions-token-ids", "completions-empty-list", "embeddings-empty-input"])
 def test_v1_stream_body_and_lines_pass_through(proxy, monkeypatch, path, body):
-    """Only the model name changes, also for an empty text: the unload and the load-only answer
-    belong to /api. The client gets every line, with the blank ones that end an SSE event, and
+    """Only the model name changes, also for an empty embedding input or a list as the prompt. A
+    /v1/completions request without prompt loads the model (test_empty_prompt.py). The client gets every line, with the blank ones that end an SSE event, and
     every line keeps the model from expiring."""
     kept = []
     monkeypatch.setattr(proxy.manager, "update_expiration_date_for_model", kept.append)

@@ -46,6 +46,33 @@ curl -X POST http://localhost:8080/api/generate -d '{
 }'
 ```
 
+### Load or unload a model (no `prompt` or `messages`)
+
+As in Ollama (`server/routes.go`, `GenerateHandler` and `ChatHandler`), an `/api/generate` request without `prompt` and an `/api/chat` request without `messages` generate nothing. This holds for `.rkllm` and `.gguf` models. A missing field, `null` and an empty value (`""` or `[]`) do the same.
+
+```bash
+# Load the model, or keep it loaded and start its idle time again
+curl -X POST http://localhost:8080/api/generate -d '{"model": "qwen2.5:3b"}'
+
+# Unload the model
+curl -X POST http://localhost:8080/api/generate -d '{"model": "qwen2.5:3b", "keep_alive": 0}'
+```
+
+The answer is one JSON object, also with `"stream": true`. `done_reason` is `load` or `unload`:
+
+```json
+{"model": "qwen2.5:3b", "created_at": "2026-12-22T10:00:00.000000Z", "response": "", "done": true, "done_reason": "load"}
+```
+
+`/api/chat` answers `"message": {"role": "assistant", "content": ""}` in place of `response`.
+
+- `keep_alive` unloads the model only if it is zero (`0`, `"0"`, `"0s"`) and the request has no `prompt` or `messages`. The unload waits for the running requests of the model, for at most `max_seconds_waiting_worker_response` seconds.
+- Unlike Ollama, rkllama does not use any other `keep_alive` value, and it does not use the field in a request with a `prompt` or `messages`. `max_minutes_loaded_in_memory` sets how long an idle model stays loaded.
+- `keep_alive` is a number of seconds or a duration string of Go, such as `"5m"` or `"1h30m"`. `null` is the same as no field. Any other value, also `true` and `false`, answers **HTTP 400** `invalid keep_alive value: <v> (...)` on both routes, before the model loads or unloads.
+- A `prompt` on `/api/generate` that is not a text or `null` answers **HTTP 400** `prompt must be a string`, before the model loads or unloads.
+- `/v1/completions` without `prompt` loads the model too. The answer has an empty `text` and the `finish_reason` `load`. With `"stream": true` it is one chunk and then `[DONE]`. This route has no `keep_alive` field, so it never unloads a model. OpenAI generates a text for `""` and `null`, but rkllama follows Ollama.
+- `/v1/chat/completions` without `messages` answers **HTTP 400** for an `.rkllm` model, as in Ollama. For a `.gguf` model, llama-server decides. See "Errors on /v1". Unlike Ollama, this route ignores `keep_alive`, also an invalid value.
+
 ### List Models
 
 ```bash
@@ -208,9 +235,9 @@ The OpenAI API accepts token ids (a list of integers, or a list of such lists) a
 
 - `/v1/embeddings` and `/api/embed`: `input` is a text or a list of texts. Any other type answers **HTTP 400** `invalid input type` before the model loads. Ollama also accepts objects with `text`, `image` or `audio` in `input`. rkllama does not.
 - `/api/embeddings`: `prompt` is one text. Any other type, also a list of texts, answers **HTTP 400** `prompt must be a string` before the model loads. For a request without text, see "Fields of the embed routes".
-- `/v1/completions`: `prompt` is one text or `null`. Any other type answers **HTTP 400** `prompt must be a string` before the model loads. A list of texts is refused too. Send one request for each prompt.
+- `/v1/completions` and `/api/generate`: `prompt` is one text or `null`. Any other type answers **HTTP 400** `prompt must be a string` before the model loads. A list of texts is refused too. Send one request for each prompt. For a request without text, see "Load or unload a model".
 
-`.gguf` models are different. rkllama sends a `/v1/embeddings` or `/v1/completions` request to llama-server without a check of these types, and llama-server decides what it accepts. For `/api/embed` and `/api/embeddings` with a `.gguf` model, see the next section.
+`.gguf` models are different. rkllama sends a `/v1/embeddings` or `/v1/completions` request to llama-server without a check of these types, and llama-server decides what it accepts. Only a `/v1/completions` request without `prompt` (missing, `null` or `""`) does not go to llama-server: rkllama loads the model and answers it (see "Load or unload a model"). For the `/api` routes with a `.gguf` model, see the next section.
 
 ## Generate and embed with .gguf models
 
@@ -219,6 +246,7 @@ rkllama sends these requests to the llama-server of the model and returns the an
 - `/api/generate`: the prompt becomes one user message, so llama-server applies the chat template of the model to it. `system`, `images`, `stream` and `"format": "json"` work too.
 - The `options` that reach llama-server from `/api/generate` and `/api/chat` are `temperature`, `top_p`, `seed`, `frequency_penalty`, `presence_penalty`, `stop` and `num_predict`. rkllama ignores all other options, such as `top_k` and `num_ctx`. Set them in config.ini.
 - `/api/generate` ignores `think`, `suffix`, `template`, `context`, `raw` and a JSON schema in `format`.
+- An `/api/generate` request without `prompt` and an `/api/chat` request without `messages` load or unload the model, as for an `.rkllm` model. A `prompt` that is not a text and an invalid `keep_alive` answer **HTTP 400** too. See "Load or unload a model".
 - `/api/embed` reads only `input`, a text or a list of texts. `/api/embeddings` reads only `prompt`, one text. Any other type answers **HTTP 400** before the model loads. Ollama also accepts objects with `text`, `image` or `audio` in `input`. rkllama does not.
 - As in Ollama, an embed request without its text (missing, `null` or empty) loads the model and answers **HTTP 200** with an empty `embeddings` or `embedding` list.
 - `/api/embed` and `/api/embeddings`: the model must run with embeddings on. See "Embeddings with a .gguf model" in the README. Without it, the answer is **HTTP 501**, and `error` is the message of llama-server (`This server does not support embeddings. ...`).
@@ -231,7 +259,7 @@ rkllama sends these requests to the llama-server of the model and returns the an
 
 ## Errors on /v1
 
-An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), a speech, transcription or translation request (RKNN models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message. Requests without their main field are an exception. For an rkllm model, `/v1/embeddings` answers 400 if `input` is missing, `null` or `[]`, but `/api/embed` and `/api/embeddings` answer 200 without text (see "Fields of the embed routes"). A field that only some routes read is an exception too. For an rkllm model, a bad `encoding_format` answers 400 only on `/v1/embeddings`. Bad `dimensions` answer 400 on `/v1/embeddings` and `/api/embed`. The other embed routes ignore the field. `/v1/chat/completions` without `messages` and `/v1/completions` without a `prompt` field answer 400 too, but `/api/chat` and `/api/generate` answer 200. For a `.gguf` model, llama-server decides the status of these requests on `/v1`. The `type` of a 5xx error that rkllama makes is `api_error`, as Ollama's `openai.NewError` gives for any status but 400 and 404 (`openai/openai.go`). The `.gguf` row with 404 keeps `server_error` until issue #104 decides its status and type. An error answer of llama-server keeps its status and its message. Its other fields go only to the server log (see "Errors of llama-server (.gguf models)"):
+An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), a speech, transcription or translation request (RKNN models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message. Requests without their main field are an exception. For an rkllm model, `/v1/embeddings` answers 400 if `input` is missing, `null` or `[]`, but `/api/embed` and `/api/embeddings` answer 200 without text (see "Fields of the embed routes"). A field that only some routes read is an exception too. For an rkllm model, a bad `encoding_format` answers 400 only on `/v1/embeddings`. Bad `dimensions` answer 400 on `/v1/embeddings` and `/api/embed`. The other embed routes ignore the field. `/v1/chat/completions` without `messages` answers 400 too, but `/api/chat` answers 200. A bad `keep_alive` answers 400 only on `/api/chat` and `/api/generate`. The `/v1` routes ignore the field. For a `.gguf` model, llama-server decides the status of these requests on `/v1`. The `type` of a 5xx error that rkllama makes is `api_error`, as Ollama's `openai.NewError` gives for any status but 400 and 404 (`openai/openai.go`). The `.gguf` row with 404 keeps `server_error` until issue #104 decides its status and type. An error answer of llama-server keeps its status and its message. Its other fields go only to the server log (see "Errors of llama-server (.gguf models)"):
 
 | Error | Status | `type` | `param` | `code` |
 |---|---|---|---|---|
@@ -252,9 +280,8 @@ An error that ends a chat, completion or embedding request before its answer sta
 | An `encoding_format` that is not `"float"` or `"base64"` (`/v1/embeddings`, rkllm models; message `Invalid value for 'encoding_format' = <v>. Supported values: ['float', 'base64'].`, or `encoding_format must be a string`; the model is not loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `"encoding_format"` | `null` |
 | `dimensions` that is not an integer (`/v1/embeddings`, rkllm models; message `dimensions must be an integer`; the model is not loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `"dimensions"` | `null` |
 | `dimensions` above the length of the vector (`/v1/embeddings`, rkllm models; message `dimensions <d> exceeds embedding length <n>`; the model is loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `"dimensions"` | `null` |
-| No `prompt` field (`/v1/completions`, rkllm models; `""` and `null` generate from an empty prompt and keep the model loaded) | 400 | `invalid_request_error` | `"prompt"` | `null` |
 | A `prompt` that is not a text or `null`, for example token ids or any list, also `[]` (`/v1/completions`, rkllm models; message `prompt must be a string`; the model is not loaded; see "Token ids as input") | 400 | `invalid_request_error` | `"prompt"` | `null` |
-| No, `null`, non-list or empty `messages` (`/v1/chat/completions`, rkllm models; the model is not loaded. `/api/chat` with no or empty `messages` still loads the model, as in Ollama) | 400 | `invalid_request_error` | `"messages"` | `null` |
+| No, `null`, non-list or empty `messages` (`/v1/chat/completions`, rkllm models; the model is not loaded. `/api/chat` without `messages` loads or unloads the model, see "Load or unload a model") | 400 | `invalid_request_error` | `"messages"` | `null` |
 | A `reasoning_effort` or `reasoning.effort` that Ollama does not map (`/v1/chat/completions`, rkllm models; also a `reasoning` that is not an object or an effort that is not a string, where Ollama's message is Go's decoder text; message `invalid reasoning value: <v> (must be "minimal", "low", "medium", "high", "xhigh", "ultra", "max", or "none")`, where `<v>` is the value as JSON, so a string is in double quotes; see "Thinking") | 400 | `invalid_request_error` | `null` | `null` |
 | A `reasoning_effort` or `reasoning.effort` that turns thinking on, for a model that cannot think (`/v1/chat/completions`, rkllm models; message `"<model>" does not support thinking`; see "Thinking") | 400 | `invalid_request_error` | `null` | `null` |
 | Any other error before the answer starts (message: the error's text) | 500 | `api_error` | `null` | `null` |

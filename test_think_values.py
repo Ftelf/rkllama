@@ -92,16 +92,23 @@ def test_any_other_think_is_400_before_the_handler(server, monkeypatch, route, h
     assert_api_error(err, 400, THINK_ERROR.format(shown), "invalid_request_error")
 
 
-def test_an_empty_generate_prompt_still_unloads_before_the_think_check(server, manager, monkeypatch):
-    """The unload stays before the think check. Ollama unloads before ValidateLegacyThinking only
-    for an empty prompt with keep_alive 0 (server/routes.go); until issue #84 is fixed rkllama unloads
-    on any empty prompt, so here it unloads where Ollama answers 400."""
+@pytest.mark.parametrize("route, handler_name, path", [r[:3] for r in ROUTES], ids=ROUTE_IDS)
+def test_the_unload_runs_before_the_think_check_and_the_load_after_it(server, manager, monkeypatch, tmp_path, route,
+                                                                      handler_name, path):
+    """Issue #84, the order of Ollama's GenerateHandler and ChatHandler (server/routes.go): the unload,
+    ValidateLegacyThinking, then the load."""
+    (tmp_path / "m").mkdir()
     stops = []
     manager.unload_when_idle = lambda *args, **kwargs: stops.append(args)
-    calls = _model_route_spied(server, monkeypatch, "generate_ollama", "GenerateEndpointHandler", "/api/generate",
-                               {"model": "m", "think": "bogus"})
-    result, status = server.generate_ollama()
-    assert status == 200 and stops and calls["handler"] == []
+    calls = _model_route_spied(server, monkeypatch, route, handler_name, path,
+                               {"model": "m", "think": "bogus", "keep_alive": 0})
+    monkeypatch.setattr(server, "ollama_empty_answer", lambda *args: {})
+    _, status = getattr(server, route)()
+    assert (status, stops, calls["handler"]) == (200, [("m",)], [])
+
+    err = _rejected(server, monkeypatch, route, handler_name, path, {"think": "bogus"})
+    assert_api_error(err, 400, THINK_ERROR.format('"bogus"'), "invalid_request_error")
+    assert stops == [("m",)]
 
 
 # --- /v1/chat/completions ---------------------------------------------------------------

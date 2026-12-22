@@ -686,9 +686,10 @@ def test_unload_models_route_unloads_for_the_api(route_server, monkeypatch):
     assert route_server.manager.stop_all_reasons == ["api"]
 
 
-def test_gguf_empty_prompt_unload_waits_for_running_requests(route_server):
+def test_gguf_empty_prompt_unload_waits_for_running_requests(route_server, monkeypatch):
+    monkeypatch.setattr(route_server.server, "ollama_empty_answer", lambda *args: {})
     _, status = route_server.server.forward_request_to_llama_cpp_worker(
-        FakeRequest("/api/generate", {"model": "m", "prompt": ""}))
+        FakeRequest("/api/generate", {"model": "m", "prompt": "", "keep_alive": 0}))
 
     assert status == 200
     assert route_server.manager.unloads == [("m", "api")]
