@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 import os
 import base64
+import struct
 import requests
 from PIL import Image
 import io
@@ -583,12 +584,13 @@ def ollama_generate_to_openai_v1_completion(ollama_response: dict) -> dict:
     return openai_completion_response
 
 
-def ollama_embedding_to_openai_v1_embeddingns(ollama_response: dict) -> dict:
+def ollama_embedding_to_openai_v1_embeddingns(ollama_response: dict, encoding_format: str = "float") -> dict:
     """
     Convert Ollama's /api/embed response to a fully OpenAI-compatible /v1/embedding response.
 
     Args:
         ollama_response (dict): Response from Ollama's /api/embed endpoint.
+        encoding_format (str): "float" for lists of numbers, "base64" for little-endian float32 values in base64.
 
     Returns:
         dict: OpenAI-compatible /v1/embedding response.
@@ -599,6 +601,10 @@ def ollama_embedding_to_openai_v1_embeddingns(ollama_response: dict) -> dict:
 
     # Generated text
     embeddings = ollama_response.get("embeddings", "")
+    if encoding_format == "base64":
+        # As floatsToBase64 in Ollama's openai/openai.go
+        embeddings = [base64.b64encode(struct.pack(f"<{len(vector)}f", *vector)).decode("ascii")
+                      for vector in embeddings]
 
     # One item per input vector, in input order (OpenAI CreateEmbeddingResponse.data)
     data = [
@@ -887,12 +893,13 @@ def handle_ollama_response(response, stream=False, is_chat=True):
 
 
 
-def handle_ollama_embedding_response(response):
+def handle_ollama_embedding_response(response, encoding_format="float"):
     """
     Handles an Ollama response and converts it into a single OpenAI-compatible JSON object 
 
     Args:
         response: `requests.Response` object from Ollama.
+        encoding_format: "float" or "base64", see ollama_embedding_to_openai_v1_embeddingns.
 
     Returns:
         dict | generator[str]: OpenAI-compatible embedding esponse.
@@ -901,7 +908,7 @@ def handle_ollama_embedding_response(response):
     ollama_response = json.loads(response.get_data().decode("utf-8"))
 
     # CHeck if cht or generate response
-    return jsonify(ollama_embedding_to_openai_v1_embeddingns(ollama_response))
+    return jsonify(ollama_embedding_to_openai_v1_embeddingns(ollama_response, encoding_format))
 
 
 def openai_answer(answer, stream, is_chat):

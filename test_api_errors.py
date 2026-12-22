@@ -621,11 +621,18 @@ def test_v1_token_ids_for_a_gguf_model_go_to_llama_server(server, monkeypatch, r
     assert (calls["gguf_proxy"], calls["handler"]) == ([(server.request,)], [])
 
 
-@pytest.mark.parametrize("fields", [{}, {"input": None}, {"input": []}, {"prompt": "a"}],
-                         ids=["missing", "null", "empty-list", "only-prompt"])
-def test_v1_embed_without_input_for_a_gguf_model_goes_to_llama_server(server, monkeypatch, fields):
-    """Issue #89: the 400 "invalid input" is for rkllm models only."""
-    calls = _model_route_spied(server, monkeypatch, "embeddings_ollama", "EmbedEndpointHandler", "/v1/embeddings",
+@pytest.mark.parametrize("path, fields", [
+    ("/v1/embeddings", {}),
+    ("/v1/embeddings", {"input": None}),
+    ("/v1/embeddings", {"input": []}),
+    ("/v1/embeddings", {"prompt": "a"}),
+    ("/v1/embeddings", {"input": "a", "encoding_format": "hex"}),
+    ("/v1/embeddings", {"input": "a", "dimensions": "2"}),
+    ("/api/embed", {"input": "a", "dimensions": "2"}),
+], ids=["missing", "null", "empty-list", "only-prompt", "bad-encoding-format", "bad-dimensions", "ollama-bad-dimensions"])
+def test_embed_with_bad_fields_for_a_gguf_model_goes_to_the_proxy(server, monkeypatch, path, fields):
+    """Issues #89 and #113: the 400s of the route for these fields are for rkllm models only."""
+    calls = _model_route_spied(server, monkeypatch, "embeddings_ollama", "EmbedEndpointHandler", path,
                                {"model": "m", **fields})
     monkeypatch.setattr(server, "is_gguf_model", lambda name: True)
     server.embeddings_ollama()

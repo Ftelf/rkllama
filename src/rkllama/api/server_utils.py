@@ -1493,7 +1493,7 @@ class EmbedEndpointHandler(EndpointHandler):
     
     @classmethod
     @_with_loaded_model("embed")
-    def handle_request(cls, model_name, input_text, truncate=True, keep_alive=None, options=None, _trace=None):
+    def handle_request(cls, model_name, input_text, truncate=True, keep_alive=None, options=None, dimensions=0, _trace=None):
         """Process a generate request with proper format handling. Answers in the format of
         /api/embed; the route converts the answer for /v1 (format_utils.handle_ollama_embedding_response)
         and for the legacy /api/embeddings (to_legacy in server.py)."""
@@ -1503,19 +1503,23 @@ class EmbedEndpointHandler(EndpointHandler):
             logger.debug(f"EmbedEndpointHandler: processing request for {model_name}")
 
         # Ollama request handling
-        ollama_response, code =  cls.handle_complete(model_name, input_text, options, trace, truncate)
+        ollama_response, code =  cls.handle_complete(model_name, input_text, options, trace, truncate, dimensions)
 
         # Return Ollama response
         return ollama_response, code
     
     
     @classmethod
-    def handle_complete(cls, model_name, input_text, options, _trace=None, truncate=True):
+    def handle_complete(cls, model_name, input_text, options, _trace=None, truncate=True, dimensions=0):
         """Handle complete embedding response. A timeout on any input fails the whole
         request with the worker timeout error (issue #43): no empty or partial list of
         vectors, and the inputs after it are not sent. The same holds for an input that is
-        too long with truncate off, and for a worker error (issue #48). Each failure is
-        raised as ApiError."""
+        too long with truncate off, for a worker error (issue #48), and for more
+        ``dimensions`` than the vector has (issue #113). Each failure is raised as ApiError.
+
+        ``dimensions`` above 0 and below the length of the vector cuts each vector to its first
+        ``dimensions`` values and scales the result to an L2 norm of 1. Any other accepted value
+        keeps the full vector unscaled."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         # As Ollama's EmbedHandler: a request without text only loads the model (issue #89)
@@ -1594,8 +1598,22 @@ class EmbedEndpointHandler(EndpointHandler):
                 logger.error(f"Embedding failed for model {model_name}: {worker_error}")
                 raise ApiError(500, worker_error)
 
+            embedding = last_embeddings["embedding"].tolist()
+            # As Ollama's EmbedHandler, but without its check of the sizes a model was trained for, and a full
+            # vector stays unscaled (issue #113)
+            if dimensions > len(embedding):
+                too_many = f"dimensions {dimensions} exceeds embedding length {len(embedding)}"
+                trace.set_outcome(ERROR)
+                logger.error(f"Rejected embedding request for model {model_name}: {too_many}")
+                raise ApiError(400, too_many, type="invalid_request_error", param="dimensions")
+            if 0 < dimensions < len(embedding):
+                embedding = embedding[:dimensions]
+                # The floor is that of Ollama's normalize (server/routes.go)
+                norm = max(sum(value * value for value in embedding) ** 0.5, 1e-12)
+                embedding = [value / norm for value in embedding]
+
             # Add the embedding to the list of result
-            all_embeddings.append(last_embeddings["embedding"].tolist())
+            all_embeddings.append(embedding)
         
             # Increase the number of tokens
             total_tokens= total_tokens + last_embeddings["num_tokens"]
