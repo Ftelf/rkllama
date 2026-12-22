@@ -13,7 +13,7 @@ Only categories, numbers and the model name are logged. Prompt text, answer text
 
 | outcome | meaning |
 |---|---|
-| `finished` | the worker finished the answer |
+| `finished` | the worker finished the answer. An embed request without text on `/api` only loads the model and ends with `tokens=0` |
 | `token limit` | the answer was cut by `max_new_tokens`. The worker reports no finish reason, and on RK3588 (rkllm 1.3.x) the runtime counts one token less than the limit at a cut (limits 6, 8, 12, 16 gave 5, 7, 11, 15), so this is `tokens >= max_new_tokens - 1`; a model that ends by itself on exactly that count looks the same |
 | `client gone` | the client closed its connection before the answer was complete. A non-stream chat or completion request of an rkllm model shows it too: the server checks the client socket while it waits for the worker (it needs the built-in werkzeug server). Embed and `.gguf` requests do not: they are never checked. `tokens` is what was read so far |
 | `aborted` | the worker reported empty stats although this request did not time out. A request's timeout aborts only its own run (issue #37), so this is not expected; an unverified possible cause is a run that reports all-zero stats by itself (e.g. a prompt-cache hit) |

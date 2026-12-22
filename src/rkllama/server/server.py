@@ -1471,6 +1471,7 @@ if DEBUG_MODE:
 def embeddings_ollama():
     
     is_openai_request = request.path.startswith('/v1/embeddings')
+    is_legacy_request = request.path == '/api/embeddings'
 
     try:
         data = _json_object_body()
@@ -1488,7 +1489,6 @@ def embeddings_ollama():
               # Parameter from OpenAI "encoding_format" not supported in Ollama
         
         model_name = data.get('model')
-        input_text = data.get('input', data.get('prompt', None)) # Include legacy deprecated api/embedding with prompt
         truncate = data.get('truncate', True)
         keep_alive = data.get('keep_alive', False)
         options = data.get('options', {})
@@ -1499,14 +1499,14 @@ def embeddings_ollama():
         if DEBUG_MODE:
             logger.debug(f"API embedding request data: {data}")
 
-        # As Ollama's EmbedHandler: a text or a list of texts, no token ids (issue #83). Unlike
-        # Ollama, no objects with text, image or audio
-        texts = input_text if isinstance(input_text, list) else [input_text]
-        if input_text is not None and not all(isinstance(text, str) for text in texts):
-            raise ApiError(400, "invalid input type", type="invalid_request_error", param="input")
-
-        if not input_text:
-            raise ApiError(400, "Missing input", type="invalid_request_error", param="input")
+        # On /api a request without text only loads the model, as in Ollama (issue #89)
+        input_text = _legacy_embed_text(data) if is_legacy_request else _embed_text(data)
+        if is_openai_request:
+            # As Ollama's EmbeddingsMiddleware: "" is one empty text, no input at all is an error
+            if input_text == "":
+                input_text = [""]
+            if not input_text:
+                raise ApiError(400, "invalid input", type="invalid_request_error", param="input")
 
         # Get all model options
         options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
@@ -1523,6 +1523,14 @@ def embeddings_ollama():
             response, code = answer
             return (handle_ollama_embedding_response(response) if code == 200 else response), code
 
+        def to_legacy(answer):
+            # As Ollama's EmbeddingsHandler: the legacy route answers only the one vector
+            response, code = answer
+            if code == 200:
+                embeddings = json.loads(response.get_data())["embeddings"]
+                response = jsonify({"embedding": embeddings[0] if embeddings else []})
+            return response, code
+
         return EmbedEndpointHandler.handle_request(
             model_name=model_name,
             input_text=input_text,
@@ -1530,7 +1538,7 @@ def embeddings_ollama():
             keep_alive=keep_alive,
             options=options,
             api=OPENAI if is_openai_request else OLLAMA,
-            convert=to_openai if is_openai_request else None
+            convert=to_openai if is_openai_request else to_legacy if is_legacy_request else None
         )
     except ApiError:
         raise   # answered by handle_api_error
@@ -1799,21 +1807,31 @@ def _generate_to_openai_chat(data):
     return ollama_to_openai_chat(dict(data, messages=[message], tools=None))
 
 
-def _embed_to_openai(data):
-    # As Ollama: /api/embed reads only "input" (a text or a list of texts)
+def _embed_text(data):
+    # As Ollama: /api/embed and /v1/embeddings read only "input", a text or a list of texts, no token
+    # ids (issue #83).
+    # Unlike Ollama, no objects with text, image or audio
     text = data.get("input")
     texts = text if isinstance(text, list) else [text]
     if text is not None and not all(isinstance(item, str) for item in texts):
-        raise ApiError(400, "invalid input type")
-    return {"model": data.get("model"), "input": text}
+        raise ApiError(400, "invalid input type", type="invalid_request_error", param="input")
+    return text
 
 
-def _legacy_embed_to_openai(data):
+def _legacy_embed_text(data):
     # As Ollama: the legacy /api/embeddings reads only "prompt" (one text)
     text = data.get("prompt")
     if text is not None and not isinstance(text, str):
-        raise ApiError(400, "prompt must be a string")
-    return {"model": data.get("model"), "input": text}
+        raise ApiError(400, "prompt must be a string", type="invalid_request_error", param="prompt")
+    return text
+
+
+def _embed_to_openai(data):
+    return {"model": data.get("model"), "input": _embed_text(data)}
+
+
+def _legacy_embed_to_openai(data):
+    return {"model": data.get("model"), "input": _legacy_embed_text(data)}
 
 
 def _openai_to_ollama_stream(lines, reshape=lambda chunk: chunk):
