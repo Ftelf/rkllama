@@ -838,7 +838,7 @@ class ChatEndpointHandler(EndpointHandler):
                     thread_finished = True
                     # Get the stats from the inference
                     _, prompt_token_count, token_count, prompt_eval, eval = token
-                    trace.tokens = token_count
+                    trace.set_stats(prompt_token_count, token_count, prompt_eval, eval)
                     trace.set_outcome(outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval))
 
                     # CLose the parent pipe
@@ -1001,7 +1001,7 @@ class ChatEndpointHandler(EndpointHandler):
                 thread_finished = True
                 # Get the stats from the inference
                 _, prompt_token_count, token_count, prompt_eval, eval = token
-                trace.tokens = token_count
+                trace.set_stats(prompt_token_count, token_count, prompt_eval, eval)
                 trace.set_outcome(outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval))
 
                 # Close the parent pipe
@@ -1264,7 +1264,7 @@ class GenerateEndpointHandler(EndpointHandler):
                     thread_finished = True
                     # Get the stats from the inference
                     _, prompt_token_count, token_count, prompt_eval, eval = token
-                    trace.tokens = token_count
+                    trace.set_stats(prompt_token_count, token_count, prompt_eval, eval)
                     trace.set_outcome(outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval))
 
                     # Close the parent pipe
@@ -1381,7 +1381,7 @@ class GenerateEndpointHandler(EndpointHandler):
                 thread_finished = True
                 # Get the stats from the inference
                 _, prompt_token_count, token_count, prompt_eval, eval = token
-                trace.tokens = token_count
+                trace.set_stats(prompt_token_count, token_count, prompt_eval, eval)
                 trace.set_outcome(outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval))
 
                 # Close the parent pipe
