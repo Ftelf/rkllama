@@ -1818,7 +1818,8 @@ def _openai_to_ollama_stream(lines, reshape=lambda chunk: chunk):
 @dataclass(frozen=True)
 class GgufAdapter:
     """How one route talks to the OpenAI endpoints of llama-server. The defaults pass
-    everything through, as /v1 needs it."""
+    every body and line through, as /v1 needs it. Errors of llama-server never reach an adapter:
+    the proxy answers them."""
     upstream_path: str
     # Client body -> llama-server body. Runs before the model loads, so it can raise a 400
     request: Callable = lambda data: data
@@ -1867,6 +1868,36 @@ GGUF_ADAPTERS = {
 }
 
 
+def _llama_server_error_message(text):
+    """The message of a llama-server error, ``{"error": {"message": ...}}`` or ``{"error": "..."}``.
+    An error without a message: the text itself. None: the text is not such an error."""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    if not error:
+        return None
+    message = error.get("message") if isinstance(error, dict) else error
+    return message if message and isinstance(message, str) else text
+
+
+def _llama_server_api_error(response, model_name):
+    """The ApiError for an HTTP error answer of llama-server, with its status. The type is that of
+    Ollama for the status (docs/specs/ollama-v0.40.21/openai/openai.go, NewError). The client gets
+    only the message, so the log keeps the whole body."""
+    status = response.status_code
+    body = response.content.decode("utf-8", errors="replace")
+    logger.error(f"llama-server answered HTTP {status} for model '{model_name}': {body}")
+    message = _llama_server_error_message(body) or body.strip() or f"llama-server answered HTTP {status} without a message"
+    error_type = {400: "invalid_request_error", 404: "not_found_error"}.get(status, "api_error")
+    return ApiError(status, message, type=error_type)
+
+
+class LlamaServerStreamError(Exception):
+    """llama-server ended a running stream with an error, whose message this is."""
+
+
 # Route GGUF models for llama.cpp worker
 def forward_request_to_llama_cpp_worker(request):
     """
@@ -1908,7 +1939,8 @@ def forward_request_to_llama_cpp_worker(request):
     # step, so a load of another model cannot unload it before or during the answer. A failed
     # load raises ApiError (answered by handle_api_error) and marks nothing busy, so it stays
     # outside the try below
-    from rkllama.api.server_utils import load_and_begin_request_or_error
+    from rkllama.api.server_utils import load_and_begin_request_or_error, UNEXPECTED_STREAM_ERROR_MESSAGE
+    from rkllama.api.format_utils import ollama_stream_error_to_openai, OPENAI_STREAM_DONE
     load_and_begin_request_or_error(model_name)
     released_by_stream = False
 
@@ -1939,74 +1971,22 @@ def forward_request_to_llama_cpp_worker(request):
             "Accept": "text/event-stream",
         }
      
-        # CHeck if strem required
-        if stream:
+        # Make the call to llama-server. Also for a stream it runs before the Response exists, so
+        # an error up to here answers its HTTP status and not an empty 200 stream (issue #73)
+        response = requests.post(
+            proxy_route_url,
+            json=data,
+            headers=headers,
+            timeout=120,
+            stream=stream
+        )
 
-            def generate():
-            
-                try:
-                    # Make the call to the llama-server with stream enable
-                    with requests.post(
-                        proxy_route_url,
-                        json=data,
-                        headers=headers,
-                        timeout=120,
-                        stream=stream
-                    ) as response:
+        # An error answer (issue #105) and a complete answer end here; a started stream ends below
+        if response.status_code >= 400 or not stream:
+            with response:
+                if response.status_code >= 400:
+                    raise _llama_server_api_error(response, model_name)
 
-                        # Check for error codes
-                        try:
-                            response.raise_for_status()
-                        except requests.HTTPError as e:
-                            error = f"OpenAI API error for model'{model_name}': {str(e)}"
-                            logger.error(error)
-                            return jsonify({"error": error}), 500
-                            
-                        
-                        # The lines returned by llama.cpp
-                        def upstream_lines():
-                            for line in response.iter_lines():
-                                # Updating expiration date for the model during token generation to prevent expiration
-                                variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
-                                yield line.decode("utf-8")
-
-                        # Return the lines to the client of the request
-                        for line in adapter.stream(upstream_lines()):
-                            logger.debug(f"Llama.cpp stream line to the client: {line}")
-                            yield f"{line}\n"
-                except Exception as e:
-                    # Log the error
-                    logger.error(f"Streaming error: {e}", exc_info=True)
-                    # Send a JSON error message instead of breaking the stream
-                    yield json.dumps({
-                        "error": {
-                            "code": "INTERNAL_ERROR",
-                            "message": str(e)
-                        }
-                    }) + "\n"    
-
-            def generate_and_release():
-                try:
-                    yield from generate()
-                finally:
-                    variables.worker_manager_rkllm.end_request(model_name)
-
-            logger.debug("Making the streaming call to llama-server...")
-            released_by_stream = True
-            return Response(stream_with_context(generate_and_release()), mimetype="text/event-stream") # OpenAI
-
-        else:
-            # Not stream response
-   
-            # Make the call to llama-server
-            with requests.post(
-                    proxy_route_url,
-                    json=data,
-                    headers=headers,
-                    timeout=120,
-                    stream=stream
-                ) as response:
-                
                 content = response.content
                 content = content.decode("utf-8")
                 content = json.loads(content)
@@ -2017,10 +1997,54 @@ def forward_request_to_llama_cpp_worker(request):
                 # Return the complete response 
                 return content, response.status_code
 
+        openai = protocol_of(request.path) == OPENAI
+
+        # The lines returned by llama.cpp
+        def upstream_lines():
+            for line in response.iter_lines():
+                # Updating expiration date for the model during token generation to prevent expiration
+                variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
+                line = line.decode("utf-8")
+                # llama-server ends a failed stream with the event data: {"error": {...}}. The text
+                # test skips the JSON parsing of nearly all other lines
+                if line.startswith("data:") and '"error"' in line:
+                    message = _llama_server_error_message(line[len("data:"):].strip())
+                    if message is not None:
+                        logger.error(f"llama-server ended the stream of model '{model_name}' with an error: {line}")
+                        raise LlamaServerStreamError(message)
+                yield line
+
+        def error_frame(message):
+            # As Ollama: an error line on /api, an error event and [DONE] on /v1 (writeMidStreamError)
+            error = {"error": message}
+            if openai:
+                return f"data: {json.dumps(ollama_stream_error_to_openai(error))}\n\n{OPENAI_STREAM_DONE}"
+            return f"{json.dumps(error)}\n"
+
+        def generate_and_release():
+            try:
+                with response:
+                    # Return the lines to the client of the request
+                    for line in adapter.stream(upstream_lines()):
+                        logger.debug(f"Llama.cpp stream line to the client: {line}")
+                        yield f"{line}\n"
+            except LlamaServerStreamError as e:
+                yield error_frame(str(e))
+            except Exception:
+                logger.exception(f"The llama-server stream of model '{model_name}' failed")
+                # Fixed text: the exception text can hold server details (issue #160)
+                yield error_frame(UNEXPECTED_STREAM_ERROR_MESSAGE)
+            finally:
+                variables.worker_manager_rkllm.end_request(model_name)
+
+        released_by_stream = True
+        return Response(stream_with_context(generate_and_release()),
+                        mimetype="text/event-stream" if openai else "application/x-ndjson")
+
     except ApiError:
         raise   # answered by handle_api_error
     except Exception as e:
-        logger.error(f"Error routing to llama-server: {e}")
+        logger.exception(f"Error routing to llama-server for model '{model_name}': {e}")
         raise ApiError(500, str(e)) from e
     finally:
         if not released_by_stream:

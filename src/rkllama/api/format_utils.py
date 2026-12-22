@@ -639,7 +639,7 @@ def ollama_stream_error_to_openai(ollama_chunk):
 
 # The last frame of a /v1 stream that rkllama converts from its Ollama stream (rkllm models):
 # after the final chunk, and after an error frame as Ollama's writeMidStreamError sends.
-# .gguf streams are llama-server's own.
+# A .gguf stream uses it only after an error frame: its other frames are llama-server's own.
 OPENAI_STREAM_DONE = "data: [DONE]\n\n"
 
 
@@ -1123,8 +1123,8 @@ def openai_embeddings_to_ollama(answer: dict, model: str, legacy: bool) -> dict:
     """An OpenAI /v1/embeddings answer in the Ollama shape (issue #72): of /api/embed, or of
     /api/embeddings when ``legacy`` (Ollama api/types.go, EmbedResponse and EmbeddingResponse).
 
-    An answer without vectors is an upstream error and becomes Ollama's {"error": "<message>"},
-    never an empty vector list."""
+    The proxy answers an HTTP error of llama-server before this runs. A 200 answer without vectors
+    becomes Ollama's {"error": "<message>"}, never an empty vector list."""
     data = answer.get("data")
     if not data:
         error = answer.get("error")

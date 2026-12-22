@@ -179,6 +179,7 @@ rkllama sends these requests to the llama-server of the model and returns the an
 - `/api/embed` reads only `input`, a text or a list of texts. `/api/embeddings` reads only `prompt`, one text. Any other type answers **HTTP 400** before the model loads. Ollama also accepts objects with `text`, `image` or `audio` in `input`. rkllama does not.
 - As in Ollama, an embed request without its text (missing, `null` or empty) loads the model and answers **HTTP 200** with an empty `embeddings` or `embedding` list.
 - `/api/embed` and `/api/embeddings`: the model must run with embeddings on. See "Embeddings with a .gguf model" in the README. Without it, the answer is **HTTP 501**, and `error` is the message of llama-server (`This server does not support embeddings. ...`).
+- An error of llama-server has the shape of the API that the client used. See "Errors of llama-server (.gguf models)".
 - `truncate`, `dimensions`, `options` and `keep_alive` have no effect on an embed request for a `.gguf` model. The section "Embedding input longer than the context" applies to `.rkllm` models only.
 
 ## Message roles on /v1/chat/completions
@@ -187,7 +188,7 @@ rkllama sends these requests to the llama-server of the model and returns the an
 
 ## Errors on /v1
 
-An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), a speech, transcription or translation request (RKNN models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message. The `type` of a 5xx error that rkllama makes is `api_error`, as Ollama's `openai.NewError` gives for any status but 400 and 404 (`openai/openai.go`). The `.gguf` row with 404 keeps `server_error` until issue #104 decides its status and type. On `/v1`, a non-stream error answer of llama-server itself passes through with its own status and body. A streamed one does not yet (issue #73):
+An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), a speech, transcription or translation request (RKNN models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message. The `type` of a 5xx error that rkllama makes is `api_error`, as Ollama's `openai.NewError` gives for any status but 400 and 404 (`openai/openai.go`). The `.gguf` row with 404 keeps `server_error` until issue #104 decides its status and type. An error answer of llama-server keeps its status and its message. Its other fields go only to the server log (see "Errors of llama-server (.gguf models)"):
 
 | Error | Status | `type` | `param` | `code` |
 |---|---|---|---|---|
@@ -211,12 +212,24 @@ An error that ends a chat, completion or embedding request before its answer sta
 | Any other error before the answer starts (message: the error's text) | 500 | `api_error` | `null` | `null` |
 | `.gguf` model, but the server was started without `--llamacpp` | 404 | `server_error` | `null` | `null` |
 | `.gguf` model unloaded right after it was loaded for this request | 500 | `api_error` | `null` | `null` |
-| `.gguf` model: the request to its llama-server failed (non-stream) | 500 | `api_error` | `null` | `null` |
+| `.gguf` model: the request to its llama-server failed, for example no connection or a timeout (also a stream that has not started) | 500 | `api_error` | `null` | `null` |
+| `.gguf` model: llama-server answered an HTTP error (also for a stream; message: the message of llama-server) | the status of llama-server | 400: `invalid_request_error`, 404: `not_found_error`, any other: `api_error` | `null` | `null` |
 | `/v1/models/<id>`: no such model | 404 | `invalid_request_error` | `null` | `null` |
 
 The body check runs first, then the `model` checks, all before any model lookup or filesystem access: such a request never reaches a `.gguf` model's llama-server and never loads a model. When both `model` and `messages` are missing, the error names `model`.
 
 An error after a stream has started stays an error line of the stream (see "Worker timeouts"). An unexpected error in rkllama itself while a chat or generate stream runs also ends the stream with one error line, `{"error": "Internal server error; details are in the rkllama server log"}` (on `/v1` the error frame of an `api_error`, then `data: [DONE]`). The details are in the server log, not in the answer. Unlike Ollama, this also happens when the error comes after the worker's first message but before the first chunk: the status stays 200. An error before the worker's first message still answers HTTP 500.
+
+### Errors of llama-server (.gguf models)
+
+These rules hold for all chat, completion and embedding routes. The `/v1` shape is that of Ollama (`openai/openai.go`, `NewError`; `middleware/openai.go`, `writeError` and `writeMidStreamError`), not that of llama-server.
+
+- An HTTP error of llama-server, with or without `"stream": true`: the client gets the same status. `/api/*` answers `{"error": "<message>"}`. `/v1/*` answers the OpenAI error object of the table above.
+- The message is `error.message` of the llama-server body, or `error` if that is a text. If the body is not such JSON, the message is the body itself. If the body is empty, the message is `llama-server answered HTTP <status> without a message`.
+- The server log keeps the full body of llama-server, with fields such as `n_prompt_tokens` and `n_ctx`.
+- An error in a running stream: the status stays 200. On `/api/*` the last line is `{"error": "<message>"}`, and no `done` line follows. On `/v1/*` the stream ends with `data: {"error": {"message": "<message>", "type": "api_error", "param": null, "code": null}}` and `data: [DONE]`.
+- If the connection to llama-server breaks, if llama-server sends nothing for 120 s, or if rkllama itself fails in a running stream, the stream ends in the same way. The message is then `Internal server error; details are in the rkllama server log`.
+- The content type of a stream is `application/x-ndjson` on `/api/*` and `text/event-stream` on `/v1/*`.
 
 ## Thinking
 

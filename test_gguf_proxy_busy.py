@@ -35,6 +35,7 @@ class FakeResponse:
     """Stands in for flask.Response: keeps the body (a generator for streams)."""
     def __init__(self, response=None, status=None, mimetype=None, content_type=None, **kwargs):
         self.response = response
+        self.mimetype = mimetype
         self.headers = {}
 
 
@@ -100,24 +101,27 @@ class FakeRequest:
 
 
 class FakeLlamaServerResponse:
-    """Context-manager answer of requests.post, as llama-server would send it."""
+    """Context-manager answer of requests.post, as llama-server would send it. ``closed`` counts
+    the closes; an exception in ``lines`` is raised at its place in the stream."""
     status_code = 200
 
     def __init__(self, lines):
         self._lines = lines
+        self.closed = 0
         self.content = json.dumps({"choices": [{"message": {"role": "assistant", "content": "hi"}}]}).encode()
 
     def __enter__(self):
         return self
 
     def __exit__(self, *exc):
+        self.closed += 1
         return False
 
-    def raise_for_status(self):
-        pass
-
     def iter_lines(self):
-        yield from self._lines
+        for line in self._lines:
+            if isinstance(line, Exception):
+                raise line
+            yield line
 
 
 def _stub_module(monkeypatch, name, **attrs):
@@ -157,7 +161,8 @@ def _load_server(monkeypatch, tmp_path, manager):
                  openai_to_ollama_generate_request=None, ollama_to_openai_chat=lambda data: data,
                  openai_to_ollama_response=lambda content: content, OpenAIToOllamaStreamConverter=object,
                  openai_answer=None, handle_ollama_embedding_response=None,
-                 ollama_chat_to_generate=None, openai_embeddings_to_ollama=None)
+                 ollama_chat_to_generate=None, openai_embeddings_to_ollama=None,
+                 ollama_stream_error_to_openai=None, OPENAI_STREAM_DONE=None)
     _stub_module(monkeypatch, "rkllama.api.model_utils", extract_model_details=None,
                  get_huggingface_model_info=None, get_property_modelfile=None, get_model_full_options=None,
                  modelfile_context_length=None, find_rkllm_model_name=None, is_rkllm_model=None,
@@ -170,7 +175,8 @@ def _load_server(monkeypatch, tmp_path, manager):
             raise errors.ApiError(500, f"Failed to load model '{model_name}': {error}")
 
     _stub_module(monkeypatch, "rkllama.api.server_utils",
-                 load_and_begin_request_or_error=load_and_begin_request_or_error)
+                 load_and_begin_request_or_error=load_and_begin_request_or_error,
+                 UNEXPECTED_STREAM_ERROR_MESSAGE="unexpected stream error, see the log")
     for name in ("classes", "rkllm", "variables", "debug_utils", "format_utils",
                  "model_utils", "worker", "server_utils", "errors"):
         setattr(api_pkg, name, sys.modules[f"rkllama.api.{name}"])
@@ -243,4 +249,43 @@ def test_stream_proxy_releases_once_after_the_stream_ends(server, manager, monke
 
     assert manager.end_calls == 0  # still busy while the client reads the stream
     assert list(response.response) == ["data: one\n", "data: two\n"]
+    assert (manager.begin_calls, manager.end_calls, manager.busy[MODEL]) == (1, 1, 0)
+
+
+@pytest.mark.parametrize("leaves", [False, True], ids=["read-to-the-end", "client-leaves"])
+def test_stream_proxy_closes_the_upstream_before_the_release(server, manager, monkeypatch, leaves):
+    """Issue #73: the call to llama-server runs before the Response, so the stream has to close its
+    answer, also when the client leaves (GeneratorExit). The model stays busy until then."""
+    manager.add_loaded_worker(MODEL, PORT)
+    answer = FakeLlamaServerResponse([b"data: one", b"data: two"])
+    monkeypatch.setattr(server.requests, "post", lambda url, **kwargs: answer)
+    closed_at_release = []
+    monkeypatch.setattr(manager, "end_request", lambda model_name: closed_at_release.append(answer.closed))
+
+    stream = server.forward_request_to_llama_cpp_worker(_chat(stream=True)).response
+    assert next(stream) == "data: one\n"
+    assert (answer.closed, closed_at_release) == (0, [])
+    if leaves:
+        stream.close()
+    else:
+        assert list(stream) == ["data: two\n"]
+
+    assert (answer.closed, closed_at_release) == (1, [1])
+
+
+@pytest.mark.parametrize("path", ["/api/chat", "/v1/chat/completions"])
+@pytest.mark.parametrize("stream", [False, True], ids=["non-stream", "stream"])
+def test_connection_error_before_the_answer_is_500_and_releases_once(server, manager, monkeypatch, path, stream):
+    """Issue #73: a stream without a llama-server is an HTTP 500 too, not a 200 stream."""
+    manager.add_loaded_worker(MODEL, PORT)
+
+    def refuse(url, **kwargs):
+        raise server.requests.ConnectionError("connection refused")
+
+    monkeypatch.setattr(server.requests, "post", refuse)
+
+    with pytest.raises(server.ApiError) as info:
+        server.forward_request_to_llama_cpp_worker(FakeRequest(path, {"model": MODEL, "stream": stream}))
+
+    assert (info.value.status, info.value.message, info.value.type) == (500, "connection refused", "api_error")
     assert (manager.begin_calls, manager.end_calls, manager.busy[MODEL]) == (1, 1, 0)

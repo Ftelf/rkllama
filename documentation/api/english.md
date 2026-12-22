@@ -441,6 +441,7 @@ curl -X GET http://localhost:8080/
 - **500**: Internal server error.
 - **501**: an embedding request for a `.gguf` model that runs without embeddings turned on; details in `ollama-compatibility.md`, "Generate and embed with .gguf models".
 - **504**: the model's worker did not answer within `max_seconds_waiting_worker_response` (Ollama `/api/*` and OpenAI `/v1/*` endpoints; a stream gets it only if no token was sent yet, later it ends with an error line). Sent with the header `x-should-retry: false`; details in `ollama-compatibility.md`, "Worker timeouts".
+- **`.gguf` models**: an HTTP error of llama-server keeps its status, also when the request asks for a stream. The body has the error shape of the API that the client used; details in `ollama-compatibility.md`, "Errors of llama-server (.gguf models)".
 - On `/v1/*`, the error body of a chat, completion or embedding request (rkllm and `.gguf` models), of a speech, transcription or translation request (RKNN models) and of `/v1/models/<id>` is an OpenAI error object (`message`, `type`, `param`, `code`); details in `ollama-compatibility.md`, "Errors on /v1".
 
 ---

@@ -662,8 +662,9 @@ def test_a_gguf_proxy_failure_is_500_logged_and_released_once(server, manager, m
     assert_api_error(info.value, 500, "connection refused")
     assert info.value.__cause__ is refused
     assert (manager.begin_calls, manager.end_calls, manager.busy[MODEL]) == (1, 1, 0)
-    assert [r.getMessage() for r in caplog.records if r.name == "rkllama.server"] == [
-        "Error routing to llama-server: connection refused"]
+    [record] = [r for r in caplog.records if r.name == "rkllama.server"]
+    assert record.getMessage() == f"Error routing to llama-server for model '{MODEL}': connection refused"
+    assert record.exc_info[1] is refused, "the log has the traceback"
 
 
 def test_a_gguf_proxy_answer_is_still_returned(server, manager, monkeypatch):
