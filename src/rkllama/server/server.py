@@ -1271,10 +1271,13 @@ def generate_ollama():
         if is_openai_request:
            if DEBUG_MODE:
               logger.debug(f"API OpenAI completions request data: {data}")
-           # OpenAI requires the prompt key; "", null and [] are valid and generate (issue #75).
+           # OpenAI requires the prompt key; "" and null are valid and generate (issue #75).
            # Checked before the conversion, which turns a missing prompt into ""
            if "prompt" not in data:
               raise ApiError(400, "Missing prompt", type="invalid_request_error", param="prompt")
+           # As Ollama's CompletionRequest: one text, no list of texts and no token ids (issue #83)
+           if data["prompt"] is not None and not isinstance(data["prompt"], str):
+              raise ApiError(400, "prompt must be a string", type="invalid_request_error", param="prompt")
            data = openai_to_ollama_generate_request(data)
 
         model_name = data.get('model')
@@ -1495,6 +1498,12 @@ def embeddings_ollama():
 
         if DEBUG_MODE:
             logger.debug(f"API embedding request data: {data}")
+
+        # As Ollama's EmbedHandler: a text or a list of texts, no token ids (issue #83). Unlike
+        # Ollama, no objects with text, image or audio
+        texts = input_text if isinstance(input_text, list) else [input_text]
+        if input_text is not None and not all(isinstance(text, str) for text in texts):
+            raise ApiError(400, "invalid input type", type="invalid_request_error", param="input")
 
         if not input_text:
             raise ApiError(400, "Missing input", type="invalid_request_error", param="input")

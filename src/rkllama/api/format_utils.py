@@ -383,14 +383,11 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
     Returns:
         dict: Ollama-compatible /api/generate request payload.
     """
-    # Handle "prompt": could be a string or an array
+    # The route accepts only a string or null as "prompt" (issue #83)
     prompt = openai_payload.get("prompt", "")
     if prompt is None:
         # null is a valid OpenAI prompt; a chat template may concatenate the content (issue #75)
         prompt = ""
-    if isinstance(prompt, list):
-        # Join multi-part array into a single string
-        prompt = "\n".join([str(part) for part in prompt])
     
     model = openai_payload.get("model")
     stream = openai_payload.get("stream", False)
