@@ -369,7 +369,7 @@ When a model calls a tool, the response includes `tool_calls`:
       }
     ]
   },
-  "done_reason": "tool_calls",
+  "done_reason": "stop",
   "done": true
 }
 ```

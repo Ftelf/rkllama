@@ -17,7 +17,7 @@ from .format_utils import create_format_instruction, validate_format_response, g
 from .model_utils import get_property_modelfile, context_length_from_options, prompt_too_long_message
 from .worker import ModelSlotsBusy
 from .errors import ApiError, OLLAMA
-from .request_log import (RequestTrace, NULL_TRACE, traced_stream, outcome_of_final_stats,
+from .request_log import (RequestTrace, NULL_TRACE, traced_stream, outcome_of_final_stats, done_reason_of,
                           TIMED_OUT, WORKER_DEAD, ERROR, FINISHED, CLIENT_GONE)
 import rkllama.config
 
@@ -624,7 +624,8 @@ class ChatEndpointHandler(EndpointHandler):
             
         
         if is_final:
-            chunk["done_reason"] = "stop" if not tool_calls else "tool_calls"
+            # Also after a tool call, as in Ollama: only /v1 has the reason tool_calls
+            chunk["done_reason"] = (metrics or {}).get("done_reason", "stop")
             if metrics:
                 chunk.update({
                     "total_duration": metrics.get("total", 0)  if metrics.get("total", 0) is not None else 0,
@@ -649,7 +650,7 @@ class ChatEndpointHandler(EndpointHandler):
                 "content": complete_text if not (format_data and "cleaned_json" in format_data) 
                           else format_data["cleaned_json"]
             },
-            "done_reason": "stop" if not (format_data and "tool_call" in format_data) else "tool_calls",
+            "done_reason": metrics.get("done_reason", "stop"),
             "done": True,
             "total_duration": metrics.get("total", 0)  if metrics.get("total", 0) is not None else 0,
             "load_duration": metrics.get("load", 0)  if metrics.get("load", 0) is not None else 0,
@@ -839,7 +840,8 @@ class ChatEndpointHandler(EndpointHandler):
                     # Get the stats from the inference
                     _, prompt_token_count, token_count, prompt_eval, eval = token
                     trace.set_stats(prompt_token_count, token_count, prompt_eval, eval)
-                    trace.set_outcome(outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval))
+                    outcome = outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval)
+                    trace.set_outcome(outcome)
 
                     # CLose the parent pipe
                     parent_pipe.close()
@@ -918,6 +920,7 @@ class ChatEndpointHandler(EndpointHandler):
                     metrics["token_count"] = token_count
                     metrics["prompt_eval"] = prompt_eval 
                     metrics["eval"] = eval
+                    metrics["done_reason"] = done_reason_of(outcome)
                     
                     format_data = None
                     if format_spec and complete_text:
@@ -1002,7 +1005,8 @@ class ChatEndpointHandler(EndpointHandler):
                 # Get the stats from the inference
                 _, prompt_token_count, token_count, prompt_eval, eval = token
                 trace.set_stats(prompt_token_count, token_count, prompt_eval, eval)
-                trace.set_outcome(outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval))
+                outcome = outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval)
+                trace.set_outcome(outcome)
 
                 # Close the parent pipe
                 parent_pipe.close()
@@ -1027,6 +1031,7 @@ class ChatEndpointHandler(EndpointHandler):
         metrics["token_count"] = token_count
         metrics["prompt_eval"] = prompt_eval 
         metrics["eval"] = eval
+        metrics["done_reason"] = done_reason_of(outcome)
         
         format_data = None
         tool_calls = None
@@ -1080,7 +1085,7 @@ class GenerateEndpointHandler(EndpointHandler):
             chunk["thinking"] = thinking
 
         if is_final:
-            chunk["done_reason"] = "stop"
+            chunk["done_reason"] = (metrics or {}).get("done_reason", "stop")
             if metrics:
                 chunk.update({
                     "total_duration": metrics.get("total", 0)  if metrics.get("total", 0) is not None else 0,
@@ -1103,7 +1108,7 @@ class GenerateEndpointHandler(EndpointHandler):
             "response": complete_text if not (format_data and "cleaned_json" in format_data) 
                        else format_data["cleaned_json"],
             **({"thinking": thinking} if thinking else {}),
-            "done_reason": "stop",
+            "done_reason": metrics.get("done_reason", "stop"),
             "done": True,
             "total_duration": metrics.get("total", 0)  if metrics.get("total", 0) is not None else 0,
             "load_duration": metrics.get("load", 0)  if metrics.get("load", 0) is not None else 0,
@@ -1265,7 +1270,8 @@ class GenerateEndpointHandler(EndpointHandler):
                     # Get the stats from the inference
                     _, prompt_token_count, token_count, prompt_eval, eval = token
                     trace.set_stats(prompt_token_count, token_count, prompt_eval, eval)
-                    trace.set_outcome(outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval))
+                    outcome = outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval)
+                    trace.set_outcome(outcome)
 
                     # Close the parent pipe
                     parent_pipe.close()
@@ -1297,6 +1303,7 @@ class GenerateEndpointHandler(EndpointHandler):
                     metrics["token_count"] = token_count
                     metrics["prompt_eval"] = prompt_eval 
                     metrics["eval"] = eval
+                    metrics["done_reason"] = done_reason_of(outcome)
                     
                     format_data = None
                     if format_spec and complete_text:
@@ -1382,7 +1389,8 @@ class GenerateEndpointHandler(EndpointHandler):
                 # Get the stats from the inference
                 _, prompt_token_count, token_count, prompt_eval, eval = token
                 trace.set_stats(prompt_token_count, token_count, prompt_eval, eval)
-                trace.set_outcome(outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval))
+                outcome = outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval)
+                trace.set_outcome(outcome)
 
                 # Close the parent pipe
                 parent_pipe.close()
@@ -1407,6 +1415,7 @@ class GenerateEndpointHandler(EndpointHandler):
         metrics["token_count"] = token_count
         metrics["prompt_eval"] = prompt_eval 
         metrics["eval"] = eval
+        metrics["done_reason"] = done_reason_of(outcome)
         
         format_data = None
         if format_spec and complete_text:

@@ -74,7 +74,7 @@ When a model decides to call a tool, the response includes `tool_calls`:
       }
     ]
   },
-  "done_reason": "tool_calls",
+  "done_reason": "stop",
   "done": true,
   "total_duration": 885095291,
   "load_duration": 3753500,
@@ -170,7 +170,7 @@ RKLLama returns this as the same `tool_calls` entry as the JSON form:
 - **Types** come from the tool's JSON schema in the request (`parameters.properties.<name>`): `integer`, `number`, `boolean` (`true`/`false`, any case), `null`, `object` and `array` (JSON text) give the typed value when the text converts. A list of types, or `anyOf` / `oneOf` one level deep, is tried with `null` first, then in the listed order. A value that does not convert, a `string` schema (`"42"` stays `"42"`), a parameter or tool missing from the schema, or a request without `tools` gives a string.
 - **Several blocks** give several `tool_calls` in text order (XML and JSON blocks can be mixed). A repeated parameter keeps the last value; a function without parameters gives `"arguments": {}`.
 - **Content**: in a non-streamed answer, the text around the parsed XML blocks stays in `message.content` (blocks removed, trimmed). The JSON form keeps an empty `content`. Streamed answers send the tool chunk with `content: ""` for both forms.
-- **Malformed blocks** (an unclosed `<tool_call>`, an empty function or parameter name, a missing `</function>` or `</parameter>`, text between the elements, two functions in one block) are not calls. When no other block in the answer gives a call, the answer stays text and `done_reason` is `"stop"`. When another block does give a call, the answer is a tool-call answer and the content rule above applies: the malformed block's text stays in `content` next to a parsed XML call, and is dropped when every call comes from the JSON form. The server log says why a block was not parsed, without the answer text.
+- **Malformed blocks** (an unclosed `<tool_call>`, an empty function or parameter name, a missing `</function>` or `</parameter>`, text between the elements, two functions in one block) are not calls. When no other block in the answer gives a call, the answer stays text and `done_reason` is `"stop"`, or `"length"` if the token limit cut it. When another block does give a call, the answer is a tool-call answer and the content rule above applies: the malformed block's text stays in `content` next to a parsed XML call, and is dropped when every call comes from the JSON form. The server log says why a block was not parsed, without the answer text.
 
 ### Llama 3.2+ Models
 
@@ -212,9 +212,9 @@ Models can call multiple tools in a single response:
 
 With streaming, the server looks for a call only in the first 100 tokens of the answer (thinking text not counted) and holds those tokens back while it looks (thinking text is not held, it is sent as it arrives):
 
-- A `<tool_call>` tag within those 100 tokens, or an answer shorter than 100 tokens that holds a call: the call is sent as one chunk with `tool_calls` and `content: ""`, followed by the final chunk with `done_reason: "tool_calls"`.
-- A `<tool_call>` tag but no call that can be parsed from it: the answer is sent as text and ends with `done_reason: "stop"`.
-- A call that starts after the first 100 tokens is **not detected**: it is streamed as plain text, without `tool_calls`, and ends with `done_reason: "stop"`. Use `stream: false` when a model writes text before its calls.
+- A `<tool_call>` tag within those 100 tokens, or an answer shorter than 100 tokens that holds a call: the call is sent as one chunk with `tool_calls` and `content: ""`, followed by the final chunk with `done_reason: "stop"`, as in Ollama. On `/v1/chat/completions` the `finish_reason` is `tool_calls`. If the token limit cut the answer, both are `length`.
+- A `<tool_call>` tag but no call that can be parsed from it: the answer is sent as text and ends with `done_reason: "stop"`, or `length` if the token limit cut it.
+- A call that starts after the first 100 tokens is **not detected**: it is streamed as plain text, without `tool_calls`, and ends with `done_reason: "stop"`, or `length` if the token limit cut it. Use `stream: false` when a model writes text before its calls.
 - A timeout or a worker error while tokens are still held back: the held tokens are sent first, then the error line. A pending tool call is not sent: the token that holds the `<tool_call>` tag and everything after it are dropped (only when one token holds the whole tag: a tag split over several tokens is not detected, so its tokens are sent as text).
 
 On `/v1/chat/completions` with `stream: true`, each tool call has an `id` (`call_...`), `type: "function"`, an `index`, and `function.arguments` as a JSON string (booleans, `null` and apostrophes included).
@@ -243,8 +243,8 @@ RKLLama uses a multi-stage detection system:
 With thinking on (`think` / `enable_thinking` in the request, `true` or a level such as `"high"`, a `/v1` reasoning effort that turns thinking on, `ENABLE_THINKING` in the Modelfile, or, with none of these, a model whose chat template reads `enable_thinking`; see `ollama-compatibility.md`, "Thinking"), the thinking text is split from the answer as Ollama does, and calls are searched only in the answer, streamed or not:
 
 - The thinking starts when the rendered prompt ends with `<think>`, or when the model writes `<think>` before any other text. Its text is in `message.thinking` (`reasoning` on `/v1/chat/completions`), not in `content`, and its `<think>` and `</think>` tags are not sent. A model that writes no `<think>` after a prompt that does not end with it gives no thinking: its whole text is the answer. The field is left out when there is no thinking.
-- A call the model only drafts inside `<think>` is not a call: no `tool_calls`, `done_reason: "stop"`.
-- An answer whose thinking started and that ends without `</think>` (for example cut by the token limit while thinking) is all thinking and has no calls.
+- A call the model only drafts inside `<think>` is not a call: no `tool_calls`, `done_reason: "stop"`, or `length` if the token limit cut the answer.
+- An answer whose thinking started and that ends without `</think>` (for example cut by the token limit while thinking, with the end reason `length`) is all thinking and has no calls.
 - A tool-call answer keeps its thinking in `message.thinking`. Its `content` follows the rules above: empty for the JSON form, and in a non-streamed answer the text around the XML blocks.
 - With streaming, the thinking is sent in `thinking` chunks as it arrives, before the tool chunk.
 - A client that sends an assistant message back with its `thinking` keeps that reasoning in the prompt: rkllama passes it to the chat template as `reasoning_content`, which a template such as Qwen3.5's renders for the turns of a tool loop.

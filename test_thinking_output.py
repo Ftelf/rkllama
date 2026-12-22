@@ -102,7 +102,7 @@ def digest(answer):
 
 
 # Taken from the code before the split, with the same scenarios (tokens name | mode name). For issue #102
-# the /v1 answers lost the usage chunk and the speed keys of the usage: nothing else changed
+# the /v1 answers lost the usage chunk and the speed keys of the usage, and for issue #109 the /api tool-call answers end with done_reason "stop": nothing else changed
 OFF_DIGESTS = {
     "plain|chat-complete":
         "95b9d0df2c7bfc7facf2d2cbe3c10c37814a0670c3dac01828065e76890c2deb",
@@ -203,11 +203,11 @@ OFF_DIGESTS = {
     "json-call|chat-complete":
         "db7e94f1f183c97904a819499d891286f78e57e874739407a5951cac1eae5a42",
     "json-call|chat-complete-tools":
-        "69efefbb3b65a0411358829ec8a2d45792c9cd269da17c2b993acdabcbc76f10",
+        "dbe6634d69271ae72a25ca90c4fc7b76d99dc42ccd4ad19552811410407d0243",
     "json-call|chat-stream":
         "eb4fc51e46ac02e183ff034bdb5a9728b14e5bfb04f6d7f2ea095716af510f16",
     "json-call|chat-stream-tools":
-        "011c7cb202fc41cabeafa732b455028d5f744962d2ff1b54e35fc215f71666bb",
+        "5550bdf2b295d4385074cf6ee9a30e3b4e6ed8ee274321de3097943bea826e27",
     "json-call|v1-chat-complete-tools":
         "c454558ec4d9905a61ad7ad4953fce6440dc124b8d052335d9e126fc3ebc87dd",
     "json-call|v1-chat-stream-tools":
@@ -227,11 +227,11 @@ OFF_DIGESTS = {
     "xml-call|chat-complete":
         "2ef2dd6689661101292a65fc34c6c828982df34f8c5bb27b8a10fd194db6fa95",
     "xml-call|chat-complete-tools":
-        "8937d17599fd2d7d905b568764c3f26e6a476d34aaaa8dd172ccc0f4df769f51",
+        "f32176c209eb7dbc0339d397cc03c6fcf3875ce22f4444522c537b54618496f7",
     "xml-call|chat-stream":
         "787983156a20031b205c3627b3673fcdfbc22ba77ad0248ed94176d85bdb5a24",
     "xml-call|chat-stream-tools":
-        "011c7cb202fc41cabeafa732b455028d5f744962d2ff1b54e35fc215f71666bb",
+        "5550bdf2b295d4385074cf6ee9a30e3b4e6ed8ee274321de3097943bea826e27",
     "xml-call|v1-chat-complete-tools":
         "2a8461c94279221d6399ce639510e6ee441d85115752d0e6f0f56031390be5fe",
     "xml-call|v1-chat-stream-tools":
@@ -299,11 +299,11 @@ OFF_DIGESTS = {
     "end-think-then-call|chat-complete":
         "4eabc23190b2abe07bd90787047e2b67db834fd2140a702a054afcc4bb257f41",
     "end-think-then-call|chat-complete-tools":
-        "6a39ab256d1cccf6101ead07b43c9ff936d5c721945207249ed79d32f6b117ae",
+        "921cf9fa43093eee7be01c228fd67ae9b8ec62a633e17d6df39bde3a787306bf",
     "end-think-then-call|chat-stream":
         "d02700bc707ba7bf347306ce12fc451afd61dbd0c74716bb00dcf9cfdaf3676b",
     "end-think-then-call|chat-stream-tools":
-        "35ac90492ab6cf9b2d9dc3cfb7c6a09eae63a59f9ef23646cc79e6e265e4ab6e",
+        "c8ac9949ba4cf670d4a989024a74a0c971e71f0b986557c07a20ee528757cb6d",
     "end-think-then-call|v1-chat-complete-tools":
         "ee60315ce31f0ad4b5a4939e6cbc5c91d62492db4a00d1dcce11abb210f16e28",
     "end-think-then-call|v1-chat-stream-tools":
@@ -457,12 +457,12 @@ def test_a_tool_call_answer_keeps_its_thinking_in_the_thinking_field(monkeypatch
     assert body["message"]["tool_calls"] == PARIS_CALL
     assert body["message"]["thinking"] == "I should check."
     assert body["message"]["content"] == ""
-    assert body["done_reason"] == "tool_calls"
+    assert body["done_reason"] == "stop"
 
     chunks = run(monkeypatch, tokens, stream=True, tools=WEATHER_TOOLS, thinking=True, prompt_text=THINK_PROMPT)
     assert chat_pairs(chunks) == [("I should check.", ""), ("", "")]       # the thinking, then the call chunk
     assert chunks[1]["message"]["tool_calls"] == PARIS_CALL
-    assert chunks[-1]["done_reason"] == "tool_calls"
+    assert chunks[-1]["done_reason"] == "stop"
 
 
 def test_a_call_drafted_in_the_thinking_is_no_call(monkeypatch):
@@ -769,11 +769,11 @@ def test_a_thinking_with_dotted_capital_i_keeps_the_tool_call(monkeypatch, call,
         calls = [tc for c in out for tc in (c["message"].get("tool_calls") or [])]
         assert calls == PARIS_CALL
         assert "".join(c["message"].get("thinking", "") for c in out) == thinking
-        assert out[-1]["done_reason"] == "tool_calls"
+        assert out[-1]["done_reason"] == "stop"
     else:
         assert message["message"]["tool_calls"] == PARIS_CALL
         assert message["message"]["thinking"] == thinking
-        assert message["done_reason"] == "tool_calls"
+        assert message["done_reason"] == "stop"
 
 
 # A request with images skips the tokenizer, and the rendered prompt
@@ -821,7 +821,7 @@ def test_thinking_on_without_any_tag_gives_the_answer_and_its_call(monkeypatch, 
     chunks = out if stream else [out]
     assert [tc for c in chunks for tc in (c["message"].get("tool_calls") or [])] == PARIS_CALL
     assert all("thinking" not in c["message"] for c in chunks)
-    assert chunks[-1]["done_reason"] == "tool_calls"
+    assert chunks[-1]["done_reason"] == "stop"
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])

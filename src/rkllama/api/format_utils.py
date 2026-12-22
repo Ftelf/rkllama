@@ -442,6 +442,12 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
     return ollama_payload
 
 
+def _finish_reason_after_tool_call(done_reason):
+    """The /v1 finish_reason of an answer with a tool call. Only a normal end becomes tool_calls:
+    an answer that the token limit cut keeps length (Ollama openai/openai.go, FinishChunk)."""
+    return "tool_calls" if done_reason == "stop" else done_reason
+
+
 def _openai_usage(ollama_answer):
     """The usage of a /v1 answer, only the standard keys (Ollama openai/openai.go, Usage). Zeros for an
     answer without counts, which only loaded the model."""
@@ -516,7 +522,7 @@ def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
     tool_calls = message.get("tool_calls", None)
 
     # Handle finish_reason
-    finish_reason = "stop" if ollama_response.get("done", True) else None
+    finish_reason = ollama_response.get("done_reason", "stop" if ollama_response.get("done", True) else None)
 
     # Build the choice message
     choice_message = {
@@ -534,7 +540,7 @@ def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
             tool["id"] = f"call_{uuid.uuid4().hex}"
             tool["type"] = "function"
         choice_message["tool_calls"] = tool_calls
-        finish_reason = ollama_response.get("done_reason")
+        finish_reason = _finish_reason_after_tool_call(finish_reason)
 
 
     choice = {
@@ -660,18 +666,21 @@ def ollama_stream_error_to_openai(ollama_chunk):
 OPENAI_STREAM_DONE = "data: [DONE]\n\n"
 
 
-def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, completion_id=None, created=None, include_usage=False):
+def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, completion_id=None, created=None, include_usage=False,
+                                                         state=None):
     """
     Converts an iterable of Ollama stream JSON lines to OpenAI SSE streaming chunks.
 
     Args:
         ollama_stream_lines (iterable[str]): Streamed JSON lines from Ollama.
         include_usage (bool): stream_options.include_usage of the request: send the usage chunk.
+        state (dict): kept from call to call by a caller that converts line by line.
 
     Yields:
         str: OpenAI-compatible `data: ...\n\n` formatted SSE chunks.
     """
 
+    state = {} if state is None else state
     completion_id = completion_id or f"chatcmpl-{uuid.uuid4().hex}"
     created = created if created is not None else int(time.time())
     for line in ollama_stream_lines:
@@ -717,6 +726,9 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
                     arguments = json.dumps(arguments, ensure_ascii=False)
                 tool["function"]["arguments"] = arguments
             delta["tool_calls"] = tool_calls
+            state["tool_call_sent"] = True
+        if state.get("tool_call_sent"):
+            finish_reason = _finish_reason_after_tool_call(finish_reason)
 
         deltas = [delta]
         if thinking and (content_piece or tool_calls):
@@ -833,8 +845,9 @@ def handle_ollama_response(response, stream=False, is_chat=True, include_usage=F
             # the converters below run once per line
             completion_id = f"{'chatcmpl' if is_chat else 'cmpl'}-{uuid.uuid4().hex}"
             created = int(time.time())
-            convert = (ollama_chat_stream_to_openai_chat_completions_chunks if is_chat
-                       else ollama_generate_stream_to_openai_completions_chunks)
+            chat_state = {}     # the tool call and the finish reason come in different lines
+            convert = ((lambda *args: ollama_chat_stream_to_openai_chat_completions_chunks(*args, state=chat_state))
+                       if is_chat else ollama_generate_stream_to_openai_completions_chunks)
             ended = False
             source = response.response
             try:
@@ -1083,7 +1096,8 @@ def openai_to_ollama_response(
     finish_reason = choice.get("finish_reason")
 
     if finish_reason:
-        ollama_response["done_reason"] = finish_reason
+        # Ollama has no done_reason for a tool call: it is a normal end (issue #109)
+        ollama_response["done_reason"] = "stop" if finish_reason == "tool_calls" else finish_reason
 
     # ============================================================
     # USAGE TOKENS
@@ -1779,6 +1793,9 @@ class OpenAIToOllamaStreamConverter:
         # Tool call accumulation
         self.tool_calls = {}
 
+        # A finished tool call: the done line comes with [DONE]
+        self.tool_call_sent = False
+
         # Avoid duplicate done event
         self.sent_done = False
 
@@ -1836,7 +1853,8 @@ class OpenAIToOllamaStreamConverter:
                     "role": "assistant",
                     "content": ""
                 },
-                "done": True
+                "done": True,
+                **({"done_reason": "stop"} if self.tool_call_sent else {})
             }]
 
         try:
@@ -1970,6 +1988,7 @@ class OpenAIToOllamaStreamConverter:
             })
 
             self.tool_calls.clear()
+            self.tool_call_sent = True
 
             return results
 

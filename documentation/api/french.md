@@ -369,7 +369,7 @@ Quand un modèle appelle un outil, la réponse inclut `tool_calls` :
       }
     ]
   },
-  "done_reason": "tool_calls",
+  "done_reason": "stop",
   "done": true
 }
 ```
