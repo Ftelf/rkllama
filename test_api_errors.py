@@ -337,8 +337,7 @@ MISSING = [("generate_ollama", "/api/generate", {"model": "", "prompt": "q"}, "M
            ("generate_ollama", "/v1/completions", {"model": "", "prompt": "q"}, "Missing model name", "model"),
            ("embeddings_ollama", "/api/embed", {"model": "", "input": "q"}, "Missing model name", "model"),
            ("embeddings_ollama", "/v1/embeddings", {"model": "", "input": "q"}, "Missing model name", "model"),
-           ("embeddings_ollama", "/api/embed", {"model": "m", "input": ""}, "Missing input", "input"),
-           ("embeddings_ollama", "/v1/embeddings", {"model": "m"}, "Missing input", "input")]
+           ("embeddings_ollama", "/v1/embeddings", {"model": "m"}, "invalid input", "input")]
 
 
 @pytest.mark.parametrize("route, path, data, message, param", MISSING, ids=[f"{m[1]}-{m[4]}" for m in MISSING])
@@ -451,7 +450,7 @@ class RawBodyRequest:
 
 BAD_BODIES = [("invalid", b'{"model":'), ("empty", b""), ("null", b"null"), ("list", b"[]"), ("string", b'"x"')]
 
-BODY_ROUTES = MODEL_ROUTES + [("embeddings_ollama", "EmbedEndpointHandler", "/api/embeddings", {"input": "q"})]
+BODY_ROUTES = MODEL_ROUTES + [("embeddings_ollama", "EmbedEndpointHandler", "/api/embeddings", {"prompt": "q"})]
 
 
 @pytest.mark.parametrize("bad_id, raw", BAD_BODIES, ids=[b[0] for b in BAD_BODIES])
@@ -619,6 +618,17 @@ def test_v1_token_ids_for_a_gguf_model_go_to_llama_server(server, monkeypatch, r
     calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {"model": "m", field: [1212, 318]})
     monkeypatch.setattr(server, "is_gguf_model", lambda name: True)
     getattr(server, route)()
+    assert (calls["gguf_proxy"], calls["handler"]) == ([(server.request,)], [])
+
+
+@pytest.mark.parametrize("fields", [{}, {"input": None}, {"input": []}, {"prompt": "a"}],
+                         ids=["missing", "null", "empty-list", "only-prompt"])
+def test_v1_embed_without_input_for_a_gguf_model_goes_to_llama_server(server, monkeypatch, fields):
+    """Issue #89: the 400 "invalid input" is for rkllm models only."""
+    calls = _model_route_spied(server, monkeypatch, "embeddings_ollama", "EmbedEndpointHandler", "/v1/embeddings",
+                               {"model": "m", **fields})
+    monkeypatch.setattr(server, "is_gguf_model", lambda name: True)
+    server.embeddings_ollama()
     assert (calls["gguf_proxy"], calls["handler"]) == ([(server.request,)], [])
 
 

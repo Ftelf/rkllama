@@ -352,7 +352,8 @@ def _with_loaded_model(endpoint):
     streamed answer outlives this call, so its generator ends the trace instead.
     The trace's api label is the keyword ``api`` the route passes (errors.OLLAMA, the
     default, or errors.OPENAI); it is taken out here and never reaches the handler,
-    which answers in Ollama's format only: the route converts a /v1 answer (issue #71).
+    which answers in Ollama's format only: the route converts a /v1 answer (issue #71) and the
+    answer of the legacy /api/embeddings (issue #89).
     The route passes that conversion as the keyword ``convert`` (taken out here too, None for
     none); it runs on the handler's answer before the trace ends, so a conversion that raises
     ends the trace as an error (over the handler's outcome) and its time is in the end line's
@@ -1493,8 +1494,9 @@ class EmbedEndpointHandler(EndpointHandler):
     @classmethod
     @_with_loaded_model("embed")
     def handle_request(cls, model_name, input_text, truncate=True, keep_alive=None, options=None, _trace=None):
-        """Process a generate request with proper format handling. Answers in Ollama's format; the
-        route converts a /v1 answer (format_utils.handle_ollama_embedding_response)."""
+        """Process a generate request with proper format handling. Answers in the format of
+        /api/embed; the route converts the answer for /v1 (format_utils.handle_ollama_embedding_response)
+        and for the legacy /api/embeddings (to_legacy in server.py)."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         if DEBUG_MODE:
@@ -1515,6 +1517,12 @@ class EmbedEndpointHandler(EndpointHandler):
         too long with truncate off, and for a worker error (issue #48). Each failure is
         raised as ApiError."""
         trace = _trace if _trace is not None else NULL_TRACE
+
+        # As Ollama's EmbedHandler: a request without text only loads the model (issue #89)
+        if not input_text:
+            trace.tokens = 0
+            trace.set_outcome(FINISHED)
+            return jsonify({"model": model_name, "embeddings": []}), 200
 
         start_time = time.time()
         prompt_eval_time = None
