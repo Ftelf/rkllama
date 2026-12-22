@@ -110,7 +110,16 @@ def test_the_tags_are_case_sensitive(fu):
     assert parser.state == "Thinking"
 
 
-@pytest.mark.parametrize("space", [" ", "\u0085", "　", " ", "\t", "\v", "\f"])
+# Every character of Go's unicode.IsSpace, written out and not read from format_utils.GO_SPACE: a
+# character missing there must fail here
+GO_IS_SPACE = [
+    "\t", "\n", "\v", "\f", "\r", " ", "\u0085", "\u00a0", "\u1680",
+    "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a",
+    "\u2028", "\u2029", "\u202f", "\u205f", "\u3000",
+]
+
+
+@pytest.mark.parametrize("space", GO_IS_SPACE, ids=[f"U+{ord(space):04X}" for space in GO_IS_SPACE])
 def test_go_whitespace_is_trimmed_around_the_tags(fu, space):
     assert fu.ThinkingParser().add_content(f"{space}<think>{space}a</think>{space}b") == ("a", "b")
 
@@ -156,6 +165,14 @@ def test_a_closing_tag_alone_before_anything_is_content(fu):
 
 def test_a_second_closing_tag_stays_in_the_content(fu):
     assert fu.ThinkingParser().add_content("<think>a</think>b</think>c") == ("a", "b</think>c")
+
+
+def test_an_unknown_state_raises(fu):
+    # parser.go panics: a new state without its branch must not send the text out as an answer
+    parser = fu.ThinkingParser()
+    parser.state = "bogus"
+    with pytest.raises(RuntimeError, match="unknown think-tag parser state: 'bogus'"):
+        parser.add_content("text")
 
 
 # --- new_thinking_parser: the opening tag fed first --------------------------------------

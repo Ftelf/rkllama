@@ -1277,9 +1277,7 @@ class ThinkingParser:
     THINKING_DONE_EATING_WHITESPACE = "ThinkingDoneEatingWhitespace"
     THINKING_DONE = "ThinkingDone"
 
-    def __init__(self, opening_tag=THINK_OPENING_TAG, closing_tag=THINK_CLOSING_TAG):
-        self.opening_tag = opening_tag
-        self.closing_tag = closing_tag
+    def __init__(self):
         self.state = self.LOOKING_FOR_OPENING
         self.acc = ""
 
@@ -1300,13 +1298,13 @@ class ThinkingParser:
         """One step of the state machine: (thinking, content, whether to go on)."""
         if self.state == self.LOOKING_FOR_OPENING:
             trimmed = self.acc.lstrip(GO_SPACE)
-            if trimmed.startswith(self.opening_tag):
-                after = trimmed[len(self.opening_tag):].lstrip(GO_SPACE)
+            if trimmed.startswith(THINK_OPENING_TAG):
+                after = trimmed[len(THINK_OPENING_TAG):].lstrip(GO_SPACE)
                 # after can hold more than thinking: keep parsing it instead of returning it here
                 self.acc = after
                 self.state = self.THINKING_STARTED_EATING_WHITESPACE if after == "" else self.THINKING
                 return "", "", True
-            if self.opening_tag.startswith(trimmed):
+            if THINK_OPENING_TAG.startswith(trimmed):
                 # a partial opening tag, or only whitespace so far: keep accumulating
                 return "", "", False
             # Content before any tag: thinking was skipped. The text is returned untrimmed, so that
@@ -1325,13 +1323,13 @@ class ThinkingParser:
             return "", "", True
         if self.state == self.THINKING:
             acc = self.acc
-            if self.closing_tag in acc:
-                thinking, _, remaining = acc.partition(self.closing_tag)
+            if THINK_CLOSING_TAG in acc:
+                thinking, _, remaining = acc.partition(THINK_CLOSING_TAG)
                 remaining = remaining.lstrip(GO_SPACE)
                 self.acc = ""
                 self.state = self.THINKING_DONE_EATING_WHITESPACE if remaining == "" else self.THINKING_DONE
                 return thinking, remaining, False
-            overlap = _think_overlap(acc, self.closing_tag)
+            overlap = _think_overlap(acc, THINK_CLOSING_TAG)
             if overlap > 0:
                 # a candidate closing tag: held back until the next text settles it
                 self.acc = acc[len(acc) - overlap:]
@@ -1344,10 +1342,12 @@ class ThinkingParser:
             if trimmed != "":
                 self.state = self.THINKING_DONE
             return "", trimmed, False
-        # THINKING_DONE
-        acc = self.acc
-        self.acc = ""
-        return "", acc, False
+        if self.state == self.THINKING_DONE:
+            acc = self.acc
+            self.acc = ""
+            return "", acc, False
+        # A bug in this class, never the model's text: parser.go panics here too
+        raise RuntimeError(f"unknown think-tag parser state: {self.state!r}")
 
 
 def new_thinking_parser(enable_thinking, prompt_text):
@@ -1358,8 +1358,8 @@ def new_thinking_parser(enable_thinking, prompt_text):
     if not enable_thinking:
         return None
     parser = ThinkingParser()
-    if (prompt_text or "").rstrip(GO_SPACE).endswith(parser.opening_tag):
-        parser.add_content(parser.opening_tag)
+    if (prompt_text or "").rstrip(GO_SPACE).endswith(THINK_OPENING_TAG):
+        parser.add_content(THINK_OPENING_TAG)
     return parser
 
 

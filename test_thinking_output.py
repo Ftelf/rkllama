@@ -6,7 +6,6 @@ fixed tokens (harness of test_tool_calls.py). The think-tag parser itself is pin
 test_thinking_parser.py; here is how the handlers use it.
 """
 import hashlib
-import inspect
 import json
 import sys
 
@@ -475,6 +474,22 @@ def test_a_call_drafted_in_the_thinking_is_no_call(monkeypatch):
     assert JSON_CALL in body["message"]["thinking"]
 
 
+@pytest.mark.parametrize("filler_tokens", [0, 150], ids=["short", "over-100-tokens"])
+@pytest.mark.parametrize("before", [["hmm", "</think>", "<tool_call>"], ["hmm", "</think><tool_call>"],
+                                    ["hmm</think><tool_call>"]],
+                         ids=["own-tokens", "tag-after-closing-tag", "one-token"])
+def test_an_unparsable_tool_call_after_the_thinking_is_streamed_as_text(monkeypatch, before, filler_tokens):
+    # Without thinking: test_tool_calls.py, test_stream_with_unparsable_tool_call_block_is_sent_as_text
+    rest = ["\n<function=get_weather>\nPlease wait.\n"] + ["word "] * filler_tokens + ["</function>\n</tool_call>"]
+
+    chunks = run(monkeypatch, before + rest, stream=True, tools=WEATHER_TOOLS, thinking=True, prompt_text=THINK_PROMPT)
+
+    # the thinking first, then the block, one chunk for each token
+    assert chat_pairs(chunks) == [("hmm", ""), ("", "<tool_call>")] + [("", token) for token in rest]
+    assert all("tool_calls" not in c["message"] for c in chunks)
+    assert chunks[-1]["done"] is True and chunks[-1]["done_reason"] == "stop"
+
+
 def test_the_format_is_read_from_the_answer_not_from_the_thinking(monkeypatch):
     tokens = ['maybe {"x": 1} fits', "</think>", '{"a": 1}']
 
@@ -533,19 +548,11 @@ def test_generate_the_format_is_read_from_the_answer(monkeypatch):
     assert body["response"] == '{"a": 1}' and body["thinking"] == 'maybe {"x": 1}'
 
 
-def test_the_dead_tool_calls_branch_of_the_generate_chunk_is_gone(monkeypatch):
-    # Issue #228 (item 11): a generate chunk has no message, so the branch would have raised KeyError
+def test_a_generate_chunk_has_no_message_and_ends_with_stop(monkeypatch):
     handler = _server_utils(monkeypatch, []).GenerateEndpointHandler
 
-    assert "tool_calls" not in inspect.signature(handler.format_streaming_chunk).parameters
     assert "message" not in handler.format_streaming_chunk("m", "x")
     assert handler.format_streaming_chunk("m", "", True, {})["done_reason"] == "stop"
-
-
-def test_text_after_thinking_is_gone(monkeypatch):
-    server_utils = _server_utils(monkeypatch, [])
-
-    assert not hasattr(server_utils.ChatEndpointHandler, "text_after_thinking")
 
 
 # --- /v1/chat/completions: reasoning --------------------------------------------------------
