@@ -57,8 +57,7 @@ def proxy(monkeypatch, tmp_path):
             return answer
 
         monkeypatch.setattr(server.requests, "post", fake_post)
-        return server.forward_request_to_llama_cpp_worker(path.startswith("/v1/"),
-                                                          FakeRequest(path, {"model": MODEL, **body}))
+        return server.forward_request_to_llama_cpp_worker(FakeRequest(path, {"model": MODEL, **body}))
 
     return types.SimpleNamespace(ask=ask, sent=sent, manager=manager, ApiError=server.ApiError)
 

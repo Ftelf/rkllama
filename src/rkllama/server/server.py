@@ -6,6 +6,8 @@ from huggingface_hub import hf_hub_url, HfFileSystem
 from flask import Flask, request, jsonify, Response, stream_with_context, send_file
 from flask_cors import CORS
 from pathlib import Path
+from dataclasses import dataclass
+from typing import Callable, Optional
 import random
 
 # Local file
@@ -1264,7 +1266,7 @@ def generate_ollama():
 
         # Check if the model is GGFU to forward the request to the corresponding llama.cpp worker       
         if is_gguf_model(data.get('model')):
-            return forward_request_to_llama_cpp_worker(is_openai_request,request)
+            return forward_request_to_llama_cpp_worker(request)
 
         if is_openai_request:
            if DEBUG_MODE:
@@ -1347,7 +1349,7 @@ def chat_ollama():
 
         # Check if the model is GGFU to forward the request to the corresponding llama.cpp worker     
         if is_gguf_model(data.get('model')):
-            return forward_request_to_llama_cpp_worker(is_openai_request , request)
+            return forward_request_to_llama_cpp_worker(request)
             
         if is_openai_request:
            if DEBUG_MODE:
@@ -1475,7 +1477,7 @@ def embeddings_ollama():
 
         # Check if the model is GGFU to forward the request to the corresponding llama.cpp worker       
         if is_gguf_model(data.get('model')):
-            return forward_request_to_llama_cpp_worker(is_openai_request,request)
+            return forward_request_to_llama_cpp_worker(request)
         
         if is_openai_request:
            if DEBUG_MODE:
@@ -1780,14 +1782,98 @@ def generate_translations_openai():
 
 
 
+def _generate_to_openai_chat(data):
+    # The converter does not read prompt, so the prompt becomes one user message (issue #72)
+    message = {"role": "user", "content": data.get("prompt")}
+    if data.get("images"):
+        message["images"] = data["images"]
+    return ollama_to_openai_chat(dict(data, messages=[message], tools=None))
+
+
+def _embed_to_openai(data):
+    # As Ollama: /api/embed reads only "input" (a text or a list of texts)
+    text = data.get("input")
+    texts = text if isinstance(text, list) else [text]
+    if text is not None and not all(isinstance(item, str) for item in texts):
+        raise ApiError(400, "invalid input type")
+    return {"model": data.get("model"), "input": text}
+
+
+def _legacy_embed_to_openai(data):
+    # As Ollama: the legacy /api/embeddings reads only "prompt" (one text)
+    text = data.get("prompt")
+    if text is not None and not isinstance(text, str):
+        raise ApiError(400, "prompt must be a string")
+    return {"model": data.get("model"), "input": text}
+
+
+def _openai_to_ollama_stream(lines, reshape=lambda chunk: chunk):
+    # The converter keeps the state of one stream (tool calls, done line): one per call
+    converter = OpenAIToOllamaStreamConverter()
+    for line in lines:
+        for chunk in converter.process_line(line):
+            yield json.dumps(reshape(chunk))
+
+
+@dataclass(frozen=True)
+class GgufAdapter:
+    """How one route talks to the OpenAI endpoints of llama-server. The defaults pass
+    everything through, as /v1 needs it."""
+    upstream_path: str
+    # Client body -> llama-server body. Runs before the model loads, so it can raise a 400
+    request: Callable = lambda data: data
+    # (llama-server JSON, model name) -> client JSON
+    answer: Callable = lambda content, model_name: content
+    # llama-server lines -> client lines, both without the newline. Called once per stream.
+    # None: the route ignores "stream", and request must drop it from the body
+    stream: Optional[Callable] = lambda lines: lines
+    # Model name -> answer to a request without text, which only loads the model. request must
+    # return the text as "input". None: no such answer
+    empty: Optional[Callable] = None
+
+
+# The key is the path of the client request. The converters stand inside a def or a lambda, so their
+# names are looked up per call: the tests replace them in this module after the import
+GGUF_ADAPTERS = {
+    "/api/chat": GgufAdapter(
+        "/v1/chat/completions",
+        request=lambda data: ollama_to_openai_chat(data),
+        answer=lambda content, model_name: openai_to_ollama_response(content),
+        stream=_openai_to_ollama_stream,
+    ),
+    "/api/generate": GgufAdapter(
+        "/v1/chat/completions",
+        request=_generate_to_openai_chat,
+        answer=lambda content, model_name: ollama_chat_to_generate(openai_to_ollama_response(content)),
+        stream=lambda lines: _openai_to_ollama_stream(lines, ollama_chat_to_generate),
+    ),
+    "/api/embed": GgufAdapter(
+        "/v1/embeddings",
+        request=_embed_to_openai,
+        answer=lambda content, model_name: openai_embeddings_to_ollama(content, model_name, legacy=False),
+        stream=None,  # Ollama does not stream embeddings
+        empty=lambda model_name: {"model": model_name, "embeddings": []},
+    ),
+    "/api/embeddings": GgufAdapter(
+        "/v1/embeddings",
+        request=_legacy_embed_to_openai,
+        answer=lambda content, model_name: openai_embeddings_to_ollama(content, model_name, legacy=True),
+        stream=None,
+        empty=lambda model_name: {"embedding": []},
+    ),
+    "/v1/chat/completions": GgufAdapter("/v1/chat/completions"),
+    "/v1/completions": GgufAdapter("/v1/completions"),
+    "/v1/embeddings": GgufAdapter("/v1/embeddings"),
+}
+
+
 # Route GGUF models for llama.cpp worker
-def forward_request_to_llama_cpp_worker(is_openai_request,request):
+def forward_request_to_llama_cpp_worker(request):
     """
     Route to llama.cpp worker for inference for GGUF models
 
     Args:
-        is_openai_request (bol):
-        request (dic): Original request to forward
+        request (flask.Request): Client request; its path selects the adapter in GGUF_ADAPTERS
     """
 
     # Check if llama.cpp directory exists defined
@@ -1799,46 +1885,20 @@ def forward_request_to_llama_cpp_worker(is_openai_request,request):
     # Get the data of the request
     data = request.get_json(force=True)
     model_name = data.get('model')
-    stream = data.get("stream", False)
-    final_request_path = request.path
-    is_ollama_generate = final_request_path == "/api/generate"
-    is_ollama_embed = final_request_path in ("/api/embed", "/api/embeddings")
-    is_legacy_embed = final_request_path == "/api/embeddings"
+    adapter = GGUF_ADAPTERS[request.path]
+    stream = data.get("stream", False) if adapter.stream else False
 
-    # CHeck if unload request
-    if final_request_path == "/api/generate":
-        prompt = data.get("prompt", None)
-        if model_name and not prompt:
-            # Ollama Unload model Standard when no prompt in generate. Waits for the running
-            # requests of the model; this request is not marked busy yet (see below)
-            variables.worker_manager_rkllm.unload_when_idle(model_name, reason="api")
-            return jsonify({"unload": True, "model" : model_name}), 200
+    # CHeck if unload request. The only check of the route here: issue #84 decides on the unload
+    if request.path == "/api/generate" and model_name and not data.get("prompt"):
+        # Ollama Unload model Standard when no prompt in generate. Waits for the running
+        # requests of the model; this request is not marked busy yet (see below)
+        variables.worker_manager_rkllm.unload_when_idle(model_name, reason="api")
+        return jsonify({"unload": True, "model" : model_name}), 200
  
-    # Llama.cpp require OpenAI format. CHeck if original request came from Ollama format to transformt it
-    if not is_openai_request:
-        if DEBUG_MODE:
-            logger.debug(f"API Ollama received with request data: {data}\nChanging to OpenAI format to llama.cpp")
-
-        # Replace the Ollama path request for OpenAI Endpoints
-        if is_ollama_embed:
-            # As Ollama: /api/embed reads only "input" (a text or a list of texts), the legacy
-            # /api/embeddings only "prompt" (one text). A wrong type answers 400 before the load
-            text = data.get("prompt" if is_legacy_embed else "input")
-            texts = text if isinstance(text, list) and not is_legacy_embed else [text]
-            if text is not None and not all(isinstance(item, str) for item in texts):
-                raise ApiError(400, "prompt must be a string" if is_legacy_embed else "invalid input type")
-            data = {"model": model_name, "input": text}
-            stream = False  # Ollama does not stream embeddings
-            final_request_path = "/v1/embeddings"
-        else:
-            if is_ollama_generate:
-                # The converter does not read prompt, so the prompt becomes one user message (issue #72)
-                message = {"role": "user", "content": prompt}
-                if data.get("images"):
-                    message["images"] = data["images"]
-                data = dict(data, messages=[message], tools=None)
-            data = ollama_to_openai_chat(data)
-            final_request_path =  "/v1/chat/completions"
+    # Llama.cpp require OpenAI format. The adapter can answer 400 here, before the load
+    if DEBUG_MODE:
+        logger.debug(f"API {request.path} received with request data: {data}")
+    data = adapter.request(data)
 
     # Set the real gguf model name for llama.cpp
     gguf_full_path = Path(get_gguf_model_path(model_name))
@@ -1862,13 +1922,11 @@ def forward_request_to_llama_cpp_worker(is_openai_request,request):
             raise ApiError(500, f"Model '{model_name}' is not loaded (it may have been unloaded meanwhile). Try again.")
 
         # As Ollama: an embed request without text only loads the model
-        if is_ollama_embed and not data["input"]:
-            if is_legacy_embed:
-                return {"embedding": []}, 200
-            return {"model": model_name, "embeddings": []}, 200
+        if adapter.empty and not data["input"]:
+            return adapter.empty(model_name), 200
 
         # Make the request for llama.cpp
-        proxy_route_url = f"http://localhost:{worker.worker_model_info.llama_cpp_port}{final_request_path}"
+        proxy_route_url = f"http://localhost:{worker.worker_model_info.llama_cpp_port}{adapter.upstream_path}"
         logger.debug(f"Routing request to llama.cpp whith this URL: {proxy_route_url} with this data:\n{data}")
 
         # Updating last call info for the model to prevent expiration
@@ -1905,28 +1963,17 @@ def forward_request_to_llama_cpp_worker(is_openai_request,request):
                             return jsonify({"error": error}), 500
                             
                         
-                        # Create a converter to Ollama (if needed)
-                        converter = OpenAIToOllamaStreamConverter()
+                        # The lines returned by llama.cpp
+                        def upstream_lines():
+                            for line in response.iter_lines():
+                                # Updating expiration date for the model during token generation to prevent expiration
+                                variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
+                                yield line.decode("utf-8")
 
-                        # Loop over the chunks returned by llama.cpp
-                        for line in response.iter_lines():
-                            
-                            # Updating expiration date for the model during token generation to prevent expiration
-                            variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
-
-                            # Decode the bytes line 
-                            line = line.decode("utf-8")
-                        
-                            if not is_openai_request: # Ollama
-                                for chunk in converter.process_line(line):
-                                    if is_ollama_generate:
-                                        chunk = ollama_chat_to_generate(chunk)
-                                    logger.debug(f"Llama.cpp converted to ollama chunk response: {json.dumps(chunk)}")
-                                    yield json.dumps(chunk) + "\n"
-                            else: # OpenAI
-                                # Return the chunk to the client of the request
-                                logger.debug(f"Llama.cpp stream chunk response: {line}")
-                                yield f"{line}\n"
+                        # Return the lines to the client of the request
+                        for line in adapter.stream(upstream_lines()):
+                            logger.debug(f"Llama.cpp stream line to the client: {line}")
+                            yield f"{line}\n"
                 except Exception as e:
                     # Log the error
                     logger.error(f"Streaming error: {e}", exc_info=True)
@@ -1964,15 +2011,9 @@ def forward_request_to_llama_cpp_worker(is_openai_request,request):
                 content = content.decode("utf-8")
                 content = json.loads(content)
                 logger.debug(f"Llama.cpp original response: {content}")
-                if not is_openai_request: #ollama
-                    if is_ollama_embed:
-                        content = openai_embeddings_to_ollama(content, model_name, legacy=is_legacy_embed)
-                    else:
-                        content = openai_to_ollama_response(content)
-                        if is_ollama_generate:
-                            content = ollama_chat_to_generate(content)
-                    logger.debug(f"Llama.cpp converted to Ollama response: {content}")
-                
+                content = adapter.answer(content, model_name)
+                logger.debug("Llama.cpp answer to the client: %s", content)
+
                 # Return the complete response 
                 return content, response.status_code
 
