@@ -593,6 +593,11 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 # Partial UTF-8 bytes left by an aborted or cut run would be glued to this run's first
                 # token: that never decodes, so every token of every later answer would be dropped
                 callback_module.split_byte_data = bytes(b"")
+                # Each embedding and each reset run removes its own vector (issue #88): one that is
+                # still here is a fault, and nobody will read it
+                if last_embeddings:
+                    logger.warning(f"Dropped {len(last_embeddings)} embedding vector(s) that an earlier run of model {name} left behind")
+                    last_embeddings.clear()
                 # Run inference
                 thread_model = threading.Thread(target=model_rkllm.run, args=(inference_mode, model_input_type, model_input, options))
                 thread_model.start()
@@ -707,12 +712,14 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                     thread_model.join(timeout=0.005)
                     thread_finished = not thread_model.is_alive()
 
-                # Only a vector this run appended is this request's: last_embeddings is never emptied, so
-                # an older entry is another request's vector (issue #48: an input the runtime rejected
-                # got the previous request's vector, HTTP 200)
+                # Only a vector this run appended is this request's: an input the runtime rejects
+                # appends none, and must not get the vector of another request (issue #48)
                 produced = len(last_embeddings) > embeddings_before
+                vector = last_embeddings[-1] if produced else None
+                # Keep no vector in the worker, sent or not (issue #88)
+                last_embeddings.clear()
                 # Its length decides whether the next inference needs a reset run first (issue #39)
-                embedding_tokens = last_embeddings[-1]["num_tokens"] if produced else EMBEDDING_TOKENS_UNKNOWN
+                embedding_tokens = vector["num_tokens"] if produced else EMBEDDING_TOKENS_UNKNOWN
                 embedding_run = model_rkllm.runs_started
 
                 # The reader may have aborted (its timeout) or left while the run went on: it reads
@@ -723,7 +730,7 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 if requester_signal is None and produced:
                     try:
                         # Send the embedding shapes of the input
-                        child_conn.send(last_embeddings[-1])
+                        child_conn.send(vector)
                     except (BrokenPipeError, OSError):
                         requester_signal = REQUESTER_GONE
                 if requester_signal is not None:
