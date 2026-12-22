@@ -1,0 +1,229 @@
+"""
+Off-device tests for issue #72: /api/generate, /api/embed and /api/embeddings of a .gguf model.
+
+Before: the proxy ran the chat converter for every /api path. It keeps only `messages`, so the
+prompt and the embedding input were lost, and every answer had the /api/chat shape.
+
+The tests go through forward_request_to_llama_cpp_worker (server.py on the harness of
+test_gguf_proxy_busy.py) with the REAL format_utils.py. requests.post is a fake that records
+the URL and the JSON body and answers as llama-server does. No threads, no network. The answer
+shapes are those of docs/specs/ollama-v0.40.21/api/types.go (GenerateResponse, EmbedResponse,
+EmbeddingResponse).
+"""
+import json
+import sys
+import types
+
+import pytest
+import requests
+
+from test_gguf_proxy_busy import MODEL, PORT, FakeLlamaServerResponse, FakeManager, FakeRequest, _load_server
+from test_tool_calls import _load_format_utils
+
+BASE_URL = f"http://localhost:{PORT}"
+GGUF_FILE = f"{MODEL}.gguf"
+CREATED_AT = "1970-01-01T00:00:01.000000Z"   # of "created": 1
+
+
+class LlamaServerAnswer(FakeLlamaServerResponse):
+    """A llama-server answer with this JSON body and status, or with these SSE chunks."""
+    def __init__(self, body=None, status=200, chunks=()):
+        super().__init__([f"data: {json.dumps(chunk)}".encode() for chunk in chunks] + [b"data: [DONE]"])
+        self.content = json.dumps(body).encode()
+        self.status_code = status
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code} Server Error")
+
+
+@pytest.fixture
+def proxy(monkeypatch, tmp_path):
+    """The proxy in front of a loaded model. ``proxy.ask(path, body, answer)`` returns what the
+    client gets for ``answer``; ``proxy.sent`` holds the (url, json) pairs sent to llama-server."""
+    fu = _load_format_utils(monkeypatch, "_test_gguf_generate_embed_format_utils")
+    manager = FakeManager()
+    manager.add_loaded_worker(MODEL, PORT)
+    server = _load_server(monkeypatch, tmp_path, manager)
+    # server.py imported the format_utils stub of _load_server: put the real functions there
+    for name in vars(sys.modules["rkllama.api.format_utils"]):
+        if not name.startswith("__"):
+            monkeypatch.setattr(server, name, getattr(fu, name))
+    sent = []
+
+    def ask(path, body, answer):
+        def fake_post(url, json=None, **kwargs):
+            sent.append((url, json))
+            return answer
+
+        monkeypatch.setattr(server.requests, "post", fake_post)
+        return server.forward_request_to_llama_cpp_worker(path.startswith("/v1/"),
+                                                          FakeRequest(path, {"model": MODEL, **body}))
+
+    return types.SimpleNamespace(ask=ask, sent=sent, manager=manager, ApiError=server.ApiError)
+
+
+def _completion(**message):
+    return {"model": GGUF_FILE, "created": 1,
+            "choices": [{"index": 0, "message": {"role": "assistant", **message}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 2}}
+
+
+def _chunk(finish_reason=None, **delta):
+    return {"model": GGUF_FILE, "created": 1,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]}
+
+
+STREAM = [_chunk(reasoning_content="hm"), _chunk(content="Hel"), _chunk(content="lo"), _chunk("stop")]
+
+
+def _embeddings(*vectors):
+    """The OpenAI answer for these vectors, listed in reversed index order."""
+    data = [{"object": "embedding", "index": i, "embedding": vector} for i, vector in enumerate(vectors)]
+    return {"object": "list", "model": GGUF_FILE, "data": data[::-1],
+            "usage": {"prompt_tokens": 5, "total_tokens": 5}}
+
+
+# --- /api/generate ---------------------------------------------------------------------
+
+def test_generate_sends_the_prompt_as_a_chat_and_answers_in_the_generate_shape(proxy):
+    """The prompt, system, option and image reach llama-server; the answer has response and
+    thinking, not message. messages and tools are no fields of a generate request."""
+    content, status = proxy.ask("/api/generate", {
+        "prompt": "Why?", "system": "Be brief.", "images": ["QUJD"], "options": {"temperature": 0.5},
+        "messages": [{"role": "user", "content": "ignored"}], "tools": [{"type": "function"}],
+    }, LlamaServerAnswer(_completion(content="Because.", reasoning_content="hm")))
+
+    assert proxy.sent == [(f"{BASE_URL}/v1/chat/completions", {
+        "model": GGUF_FILE,
+        "temperature": 0.5,
+        "messages": [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": [
+                {"type": "text", "text": "Why?"},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,QUJD"}}]},
+        ],
+    })]
+    assert status == 200
+    assert content == {"model": GGUF_FILE, "created_at": CREATED_AT, "response": "Because.", "thinking": "hm",
+                       "done": True, "done_reason": "stop", "prompt_eval_count": 7, "eval_count": 2}
+
+
+def test_generate_answer_without_thinking_has_no_thinking_key(proxy):
+    """Ollama omits an empty thinking (omitempty)."""
+    content, _ = proxy.ask("/api/generate", {"prompt": "Why?"},
+                           LlamaServerAnswer(_completion(content="Because.", reasoning_content="")))
+    assert content["response"] == "Because."
+    assert "thinking" not in content
+
+
+def test_generate_stream_has_the_generate_shape_on_every_line_and_releases_once(proxy):
+    """Every stream line is reshaped, also the thinking and the last one. The model stays busy
+    until the client has read the stream."""
+    response = proxy.ask("/api/generate", {"prompt": "Why?", "stream": True}, LlamaServerAnswer(chunks=STREAM))
+    assert proxy.manager.end_calls == 0
+    lines = [json.loads(line) for line in response.response]
+
+    [(url, body)] = proxy.sent
+    assert url == f"{BASE_URL}/v1/chat/completions"
+    assert (body["stream"], body["messages"]) == (True, [{"role": "user", "content": "Why?"}])
+    assert all("response" in line and "message" not in line for line in lines)
+    assert "".join(line["response"] for line in lines) == "Hello"
+    assert [line["thinking"] for line in lines if "thinking" in line] == ["hm"]
+    assert [line["done"] for line in lines] == [False, False, False, True]
+    assert lines[-1]["done_reason"] == "stop"
+    assert (proxy.manager.begin_calls, proxy.manager.end_calls) == (1, 1)
+
+
+# --- /api/embed and /api/embeddings ----------------------------------------------------
+
+def test_embed_sends_the_input_list_and_answers_the_vectors_in_input_order(proxy):
+    """Vector n belongs to input n, whatever the order of the upstream list. stream is no field
+    of an embed request: the answer is one JSON object. The model is the one the client named."""
+    content, status = proxy.ask("/api/embed", {"input": ["a", "b"], "prompt": "ignored", "stream": True},
+                                LlamaServerAnswer(_embeddings([1.0, 0.0], [0.0, 1.0])))
+
+    assert proxy.sent == [(f"{BASE_URL}/v1/embeddings", {"model": GGUF_FILE, "input": ["a", "b"]})]
+    assert status == 200
+    assert content == {"model": MODEL, "embeddings": [[1.0, 0.0], [0.0, 1.0]], "prompt_eval_count": 5}
+    assert (proxy.manager.begin_calls, proxy.manager.end_calls) == (1, 1)
+
+
+def test_legacy_embeddings_sends_the_prompt_and_answers_one_vector(proxy):
+    """/api/embeddings reads prompt, not input, and answers only {"embedding": [...]}."""
+    content, status = proxy.ask("/api/embeddings", {"prompt": "a", "input": "ignored"},
+                                LlamaServerAnswer(_embeddings([1.0, 0.0])))
+
+    assert proxy.sent == [(f"{BASE_URL}/v1/embeddings", {"model": GGUF_FILE, "input": "a"})]
+    assert (content, status) == ({"embedding": [1.0, 0.0]}, 200)
+
+
+@pytest.mark.parametrize("path, body, empty", [
+    ("/api/embed", {"prompt": "a"}, {"model": MODEL, "embeddings": []}),
+    ("/api/embed", {"input": ""}, {"model": MODEL, "embeddings": []}),
+    ("/api/embed", {"input": []}, {"model": MODEL, "embeddings": []}),
+    ("/api/embeddings", {"input": "a"}, {"embedding": []}),
+    ("/api/embeddings", {"prompt": None}, {"embedding": []}),
+], ids=["embed-only-prompt", "embed-empty", "embed-empty-list", "legacy-only-input", "legacy-null"])
+def test_embed_without_its_own_text_loads_the_model_and_answers_no_vector(proxy, path, body, empty):
+    """As Ollama (server/routes.go, EmbedHandler and EmbeddingsHandler): each route reads only its
+    own field, and a request without text loads the model and answers 200 with an empty list."""
+    assert proxy.ask(path, body, LlamaServerAnswer(_embeddings([1.0]))) == (empty, 200)
+    assert proxy.sent == []
+    assert (proxy.manager.begin_calls, proxy.manager.end_calls) == (1, 1)
+
+
+@pytest.mark.parametrize("path, body, message", [
+    ("/api/embeddings", {"prompt": ["a", "b"]}, "prompt must be a string"),
+    ("/api/embed", {"input": 5}, "invalid input type"),
+    ("/api/embed", {"input": ["a", 5]}, "invalid input type"),
+], ids=["legacy-list", "embed-number", "embed-mixed-list"])
+def test_embed_text_of_a_wrong_type_answers_400_before_the_load(proxy, path, body, message):
+    """A list on /api/embeddings must not lose all vectors but the first one."""
+    with pytest.raises(proxy.ApiError) as info:
+        proxy.ask(path, body, LlamaServerAnswer(_embeddings([1.0], [2.0])))
+    assert (info.value.status, info.value.message) == (400, message)
+    assert (proxy.sent, proxy.manager.begin_calls) == ([], 0)
+
+
+@pytest.mark.parametrize("path", ["/api/embed", "/api/embeddings"])
+def test_embed_error_of_llama_server_keeps_its_status_and_message(proxy, path):
+    """A model started without --embeddings: the client sees why, not an empty vector list."""
+    message = "This server does not support embeddings. Start it with `--embeddings`"
+    error = {"error": {"code": 501, "message": message, "type": "not_supported_error"}}
+    assert proxy.ask(path, {"input": "a", "prompt": "a"}, LlamaServerAnswer(error, status=501)) == ({"error": message}, 501)
+
+
+# --- unchanged: /api/chat and /v1 ------------------------------------------------------
+
+def test_chat_request_and_answer_are_unchanged(proxy):
+    """Control: the generate and embed paths do not leak into /api/chat, stream or not."""
+    messages = [{"role": "user", "content": "Why?"}]
+    tools = [{"type": "function", "function": {"name": "f"}}]
+    body = {"messages": messages, "tools": tools, "prompt": "ignored", "options": {"num_predict": 9}}
+    sent = {"model": GGUF_FILE, "tools": tools, "max_tokens": 9, "messages": messages}
+    base = {"model": GGUF_FILE, "created_at": CREATED_AT}
+
+    answer = proxy.ask("/api/chat", body, LlamaServerAnswer(_completion(content="Because.", reasoning_content="hm")))
+    stream = proxy.ask("/api/chat", {**body, "stream": True}, LlamaServerAnswer(chunks=STREAM))
+
+    assert json.dumps(answer) == json.dumps([
+        {**base, "done": True, "message": {"role": "assistant", "content": "Because.", "thinking": "hm"},
+         "done_reason": "stop", "prompt_eval_count": 7, "eval_count": 2}, 200])
+    assert list(stream.response) == [json.dumps({**base, **line}) + "\n" for line in (
+        {"message": {"role": "assistant", "thinking": "hm"}, "done": False},
+        {"message": {"role": "assistant", "content": "Hel"}, "done": False},
+        {"message": {"role": "assistant", "content": "lo"}, "done": False},
+        {"message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop"})]
+    assert proxy.sent == [(f"{BASE_URL}/v1/chat/completions", sent),
+                          (f"{BASE_URL}/v1/chat/completions", {**sent, "stream": True})]
+
+
+@pytest.mark.parametrize("path, body, answer", [
+    ("/v1/completions", {"prompt": "Why?", "suffix": "."}, {"choices": [{"text": "Because."}]}),
+    ("/v1/embeddings", {"input": "a", "encoding_format": "float"}, _embeddings([1.0], [2.0])),
+], ids=["completions", "embeddings"])
+def test_v1_request_and_answer_pass_through_unchanged(proxy, path, body, answer):
+    """Control: only the model name changes on /v1, to the file name llama-server runs."""
+    assert proxy.ask(path, body, LlamaServerAnswer(answer)) == (answer, 200)
+    assert proxy.sent == [(BASE_URL + path, {"model": GGUF_FILE, **body})]

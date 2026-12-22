@@ -1107,6 +1107,41 @@ def openai_to_ollama_response(
 
 
 
+def ollama_chat_to_generate(chat: dict) -> dict:
+    """An Ollama /api/chat answer or stream chunk in the /api/generate shape (issue #72):
+    ``response`` and a non-empty ``thinking`` instead of ``message`` (Ollama api/types.go,
+    GenerateResponse). All other fields stay."""
+    generate = {key: value for key, value in chat.items() if key != "message"}
+    message = chat.get("message") or {}
+    generate["response"] = message.get("content") or ""
+    if message.get("thinking"):
+        generate["thinking"] = message["thinking"]
+    return generate
+
+
+def openai_embeddings_to_ollama(answer: dict, model: str, legacy: bool) -> dict:
+    """An OpenAI /v1/embeddings answer in the Ollama shape (issue #72): of /api/embed, or of
+    /api/embeddings when ``legacy`` (Ollama api/types.go, EmbedResponse and EmbeddingResponse).
+
+    An answer without vectors is an upstream error and becomes Ollama's {"error": "<message>"},
+    never an empty vector list."""
+    data = answer.get("data")
+    if not data:
+        error = answer.get("error")
+        if isinstance(error, dict):
+            error = error.get("message")
+        return {"error": str(error or "llama-server returned no embeddings")}
+
+    vectors = [item["embedding"] for item in sorted(data, key=lambda item: item["index"])]
+    if legacy:
+        return {"embedding": vectors[0]}
+    return {
+        "model": model,
+        "embeddings": vectors,
+        "prompt_eval_count": answer.get("usage", {}).get("prompt_tokens", 0),
+    }
+
+
 def openai_stream_chunk_to_ollama(chunk: dict) -> dict:
     """
     Convert a single OpenAI streaming chunk

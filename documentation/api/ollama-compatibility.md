@@ -18,7 +18,7 @@ RKLLAMA now implements an Ollama-compatible API, providing an interface that mat
 | `/api/generate` | POST | Generate a completion | ✅ |
 | `/api/chat` | POST | Generate a chat completion | ✅ **With Tool Calling** |
 | `/api/embeddings` | POST | Generate embeddings (legacy, `prompt`) | ✅ |
-| `/api/embed` | POST | Generate embeddings | ✅ (`truncate` applied, see "Embedding input longer than the context") |
+| `/api/embed` | POST | Generate embeddings | ✅ (`truncate` applied for `.rkllm` models, see "Embedding input longer than the context") |
 
 ## Usage Examples
 
@@ -161,13 +161,25 @@ Enter selection (1-2):
 
 ## Embedding input longer than the context
 
-`/api/embed`, `/api/embeddings` and `/v1/embeddings` follow Ollama's `truncate` rule (default `true`): an input longer than the model's context is cut at its end to fit, and `"truncate": false` answers an error instead.
+For an `.rkllm` model, `/api/embed`, `/api/embeddings` and `/v1/embeddings` follow Ollama's `truncate` rule (default `true`): an input longer than the model's context is cut at its end to fit, and `"truncate": false` answers an error instead.
 
 - An input is counted with the model's HuggingFace tokenizer. It fits when it has at most the context length minus 64 tokens: the RKLLM runtime adds its prompt template around the text, and those tokens count against the context too. An input that fits is sent unchanged.
 - A longer input with `truncate` on is cut to its first (context length - 64) tokens. Each entry of a list `input` is cut on its own.
 - With `"truncate": false`: **HTTP 400** `{"error": "The input has <n> tokens, more than the <fit> tokens that fit the model's context length of <c> tokens ..."}`, or on `/v1/embeddings` an OpenAI error object with `"type": "invalid_request_error"`, `"param": "input"`, `"code": null`. With a list `input`, one such entry fails the whole request and nothing is embedded.
 - `/v1/embeddings` has no `truncate` field in the OpenAI API; rkllama applies Ollama's default there too, as for any request without the field.
 - An input the runtime still rejects, or any other run without a vector: **HTTP 500** with the reason (`{"error": ...}`, or an OpenAI error object with `"type": "api_error"`). Never a vector of another input, and never a partial list.
+
+## Generate and embed with .gguf models
+
+rkllama sends these requests to the llama-server of the model and returns the answer in the Ollama format.
+
+- `/api/generate`: the prompt becomes one user message, so llama-server applies the chat template of the model to it. `system`, `images`, `stream` and `"format": "json"` work too.
+- The `options` that reach llama-server from `/api/generate` and `/api/chat` are `temperature`, `top_p`, `seed`, `frequency_penalty`, `presence_penalty`, `stop` and `num_predict`. rkllama ignores all other options, such as `top_k` and `num_ctx`. Set them in config.ini.
+- `/api/generate` ignores `think`, `suffix`, `template`, `context`, `raw` and a JSON schema in `format`.
+- `/api/embed` reads only `input`, a text or a list of texts. `/api/embeddings` reads only `prompt`, one text. Any other type answers **HTTP 400** before the model loads. Ollama also accepts objects with `text`, `image` or `audio` in `input`. rkllama does not.
+- As in Ollama, an embed request without its text (missing, `null` or empty) loads the model and answers **HTTP 200** with an empty `embeddings` or `embedding` list.
+- `/api/embed` and `/api/embeddings`: the model must run with embeddings on. See "Embeddings with a .gguf model" in the README. Without it, the answer is **HTTP 501**, and `error` is the message of llama-server (`This server does not support embeddings. ...`).
+- `truncate`, `dimensions`, `options` and `keep_alive` have no effect on an embed request for a `.gguf` model. The section "Embedding input longer than the context" applies to `.rkllm` models only.
 
 ## Message roles on /v1/chat/completions
 
