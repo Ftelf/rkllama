@@ -47,7 +47,7 @@ class ScriptedEmbeddingManager:
         pass
 
     def loaded_context_length(self, model_name):
-        return None     # unknown: no length check (issue #48 has its own tests)
+        return None     # not known, so the handler does not check the length of the input
 
     def embedding(self, model_name, text, prompt_cache_file, options, request_id=None):
         self.sent.append(text)

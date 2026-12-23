@@ -11,8 +11,7 @@ SECRET = "/srv/private/path/boom"
 
 
 class RecordingPipe(ScriptedPipe):
-    """The scripted pipe, counting its closes; abort and close are also put in ``events``,
-    where a test puts the stream's lines too, to check their order."""
+    """A test can put the lines of the stream into ``events`` too, to check the order."""
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.closes = 0
@@ -51,8 +50,8 @@ class Manager(ScriptedManager):
 
 
 class FailsDuringStreamManager(Manager):
-    """rkllama's own code fails in the middle of the stream: the expiration update after the
-    second worker message raises (the first one comes from the wait before the stream)."""
+    """The wait for the first message makes the first update, so the second one fails in the middle of
+    the stream."""
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.updates = 0
@@ -81,7 +80,8 @@ def stream_of(sm, name, manager, openai, images=None):
 @pytest.mark.parametrize("images", [None, ["aW1n"]], ids=["text", "image"])
 @pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)
 def test_a_stream_closed_before_its_end_aborts_and_closes_its_pipe(sm, caplog, name, openai, images):
-    """Criterion 1: the server closes the stream because its client left."""
+    """The server closes the stream when the client left. Ollama also ends the run then
+    (server/routes.go, GenerateHandler and ChatHandler: the run has the context of the request)."""
     manager = Manager(["Hel", "lo", "!"], "finished")
     stream = stream_of(sm, name, manager, openai, images)
     next(stream)
@@ -91,7 +91,7 @@ def test_a_stream_closed_before_its_end_aborts_and_closes_its_pipe(sm, caplog, n
     stream.close()
 
     assert (pipe.aborts, pipe.closes) == (1, 1)
-    assert pipe.events == ["abort", "close"]   # the abort goes out on the pipe before its end closes
+    assert pipe.events == ["abort", "close"]   # the abort needs the open pipe
     assert manager.multimodal_calls == (1 if images else 0)
     assert end_line(caplog)["outcome"] == "client gone"
 
@@ -101,7 +101,7 @@ def test_a_stream_closed_before_its_end_aborts_and_closes_its_pipe(sm, caplog, n
                          ids=["finished", "worker-error", "timeout"])
 @pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)
 def test_a_stream_that_ends_by_itself_sends_no_extra_abort(sm, caplog, name, openai, ending, aborts, outcome):
-    """Criterion 2: the pipe is already closed (the timeout sent its own abort)."""
+    """The one abort of the timeout case comes from the timeout itself."""
     manager = Manager(["Hel", "lo"], ending)
     stream = stream_of(sm, name, manager, openai)
     list(stream)
@@ -135,7 +135,7 @@ def test_a_cleanup_that_raises_does_not_break_the_close(sm, caplog, name, openai
     stream = stream_of(sm, name, manager, openai)
     next(stream)
 
-    stream.close()
+    stream.close()   # must not raise
 
     pipe = manager.pipes[0]
     assert (pipe.aborts, pipe.closes) == (1, 1)
@@ -147,8 +147,8 @@ def test_a_cleanup_that_raises_does_not_break_the_close(sm, caplog, name, openai
 
 @pytest.mark.parametrize("name", ["chat", "generate"])
 def test_closing_a_v1_stream_closes_the_ollama_stream_at_once(sm, caplog, name):
-    """Criterion 5: the abort does not wait until the Ollama stream is garbage collected; here
-    a reference to it is held, so only an explicit close ends it."""
+    """``answer`` keeps the Ollama stream alive, so the garbage collection cannot close it. Only an
+    explicit close ends it."""
     manager = Manager(["Hel", "lo", "!"], "finished")
     answer = handler_answer(sm, name, manager, True)
     stream = route_answer(answer, True, True, is_chat=name == "chat").response

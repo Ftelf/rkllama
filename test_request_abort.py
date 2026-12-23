@@ -9,7 +9,7 @@ from test_client_drop import (  # noqa: F401  (env: fixture of the in-process wo
     LONG_RUN, READ_TIMEOUT, SHORT_RUN, _assert_complete_answer, _inference, _read_answer, _recv,
     _start_worker, env)
 
-EMBED_RUN = 100  # tokens of the fake embedding run: about 1 s
+EMBED_RUN = 100  # tokens, about 1 s: the reader must time out during this run
 
 
 def _reader(env, conn, request_id=None):
@@ -18,7 +18,7 @@ def _reader(env, conn, request_id=None):
 
 
 def _time_out(reader):
-    """What every reader-timeout branch in server_utils.py does: abort, then close."""
+    """As the timeout paths of server_utils.py: abort, then close."""
     reader.request_abort()
     reader.close()
 
@@ -31,7 +31,7 @@ def _queue(env, task, n_tokens, tag, request_id):
 
 
 def _wait_for_runs(env, n):
-    """Until the fake runtime has started n runs (it notifies only when a run ends)."""
+    """Polls, because the fake runtime notifies only at the end of a run."""
     deadline = time.monotonic() + READ_TIMEOUT
     while len(env.runtime.runs) < n:
         assert time.monotonic() < deadline, env.runtime.runs
@@ -76,7 +76,7 @@ def test_an_embedding_that_times_out_does_not_abort_the_next_inference(env):
 
 def test_an_abort_after_the_own_run_ended_does_not_abort_the_next_inference(env):
     first = _reader(env, _inference(env, SHORT_RUN, "a"))
-    # The worker waits for tasks: the next request comes only after the abort
+    # Not _start_worker, because its unload task would end the worker before the second request
     env.worker_thread = threading.Thread(
         target=env.worker_mod.run_rkllm_worker, args=("fake-model", env.tasks, queue.Queue()),
         kwargs={"model_path": "unused", "model_dir": "unused"}, daemon=True)
@@ -103,7 +103,7 @@ def test_a_request_that_times_out_while_queued_is_skipped_and_the_next_one_runs(
     assert _recv(running) == "a0,"
     _time_out(queued_inference)
     _time_out(queued_embedding)
-    running.request_abort()  # A is not under test here: end it early
+    running.request_abort()  # only to end the long run early
     _read_answer(env, running)
     answer = _read_answer(env, live)
     env.worker_thread.join(READ_TIMEOUT)
@@ -121,7 +121,7 @@ def test_a_request_whose_client_left_while_queued_is_skipped(env, caplog):
     _start_worker(env)
     assert _recv(running) == "a0,"
     left.close()
-    running.request_abort()  # A is not under test here: end it early
+    running.request_abort()  # only to end the long run early
     _read_answer(env, running)
     env.worker_thread.join(READ_TIMEOUT)
 
@@ -134,7 +134,7 @@ def test_a_request_that_times_out_during_its_own_run_is_still_aborted(env):
     live = _reader(env, _inference(env, SHORT_RUN, "b"))
     _start_worker(env)
     assert _recv(first) == "a0,"
-    first.request_abort()  # a reader that still reads the outcome
+    first.request_abort()  # and no close, to read what the worker reports
     first_answer = _read_answer(env, first)
     second_answer = _read_answer(env, live)
     env.worker_thread.join(READ_TIMEOUT)

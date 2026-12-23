@@ -24,6 +24,7 @@ BAD_MODELFILES = {
     "hf-single-quoted-empty": {"modelfile": "FROM=\"a.rkllm\"\nHUGGINGFACE_PATH=''"},
     "from-whitespace": {"modelfile": 'FROM=   \nHUGGINGFACE_PATH="o/r"'},
     "hf-quoted-whitespace": {"modelfile": 'FROM="a.rkllm"\nHUGGINGFACE_PATH=" "'},
+    # The last line of a key counts, because load_model reads the Modelfile with python-dotenv
     "last-from-empty": {"modelfile": 'FROM="a.rkllm"\nHUGGINGFACE_PATH="o/r"\nFROM='},
     "last-hf-empty": {"modelfile": 'FROM="a.rkllm"\nHUGGINGFACE_PATH="o/r"\nHUGGINGFACE_PATH=""'},
 }
@@ -71,10 +72,8 @@ def test_a_filled_last_line_wins_over_an_earlier_empty_one(server, monkeypatch, 
     assert (tree / "models" / "alpaca" / "Modelfile").read_text() == modelfile
 
 
-# Ollama CreateRequest fields rkllama does not implement (issue #146): every property of
-# CreateRequest in docs/specs ollama docs/openapi.yaml except model and stream, in the fixed
-# order of the check. Ollama's `from` names an existing model to create from, not rkllama's
-# FROM= (a .rkllm file), so it is not mapped.
+# The properties of CreateRequest in Ollama docs/openapi.yaml, except model and stream. The order is
+# that of _UNSUPPORTED_CREATE_FIELDS (server.py), because the 400 names the first field in that order
 UNSUPPORTED_FIELDS = {
     "from": "llama3.2",
     "files": {"test.gguf": "sha256:432f"},
@@ -127,7 +126,7 @@ def test_an_unsupported_field_keeps_the_modelfile_of_an_existing_model(server, m
 @pytest.mark.parametrize("first,later", [("from", "quantize"), ("files", "system"), ("license", "quantize")])
 def test_two_unsupported_fields_name_the_first_in_the_fixed_order(server, monkeypatch, tmp_path, first, later):
     before = _snapshot(tmp_path)
-    # The later field comes first in the body: the fixed order decides, not the body order
+    # The body has the later field first, so its order would give the wrong name
     body = {"model": "alpaca", later: UNSUPPORTED_FIELDS[later], first: UNSUPPORTED_FIELDS[first]}
     _assert_unsupported_field(_create(server, monkeypatch, body), first)
     assert _snapshot(tmp_path) == before

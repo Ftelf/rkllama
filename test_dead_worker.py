@@ -1,24 +1,5 @@
-"""
-Off-device regression tests for issue #23: a request to a model whose worker
-process died (SIGKILL, OOM kill, segfault) waited the whole
-max_seconds_waiting_worker_response and then failed with HTTP 500 KeyError.
-
-Why it waited: the request pipe's worker end travels through the worker's task
-queue. Pickling it there makes multiprocessing keep a duplicate of that end in
-the parent until a process unpickles it, and a dead worker never does. So the
-reader's end never sees EOF and poll(timeout) runs out. Then the reader looked
-the worker up by model name to set its abort flag, but the monitor had removed
-the dead entry meanwhile: KeyError.
-
-Fix under test: the request pipe (TrackedConnection) also watches the worker
-process, a request to a model with a dead worker loads it again, the reaper
-never removes a replacement worker, and aborts go to the worker the request
-was sent to.
-
-Uses the fake-module harness from test_worker_pipe_guard.py (no NPU, no ctypes
-runtime). Real processes use the spawn context, so no fork happens in this
-multi-threaded test process.
-"""
+"""The real processes of these tests use the spawn context, because a fork of this multi-threaded
+test process can deadlock the child."""
 import multiprocessing
 import signal
 import threading
@@ -35,10 +16,8 @@ SPAWN = multiprocessing.get_context("spawn")
 
 @pytest.fixture
 def env(monkeypatch):
-    """Fresh fakes + worker module + a WorkerManager built by the REAL __init__,
-    minus its host side effects (no orphan killing, no monitor thread), as in
-    test_model_loading.py. Restores signal handlers and empties the manager
-    afterwards so its atexit stop_all() has nothing to stop."""
+    """A WorkerManager from the real __init__, without the kill of orphans and the monitor thread. It
+    is emptied at the end, because its atexit handler stops the workers that are left."""
     _install_fakes()
     worker_mod = _load_worker_module()
     saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
@@ -124,17 +103,14 @@ def _live_fake_worker(name):
 
 
 def test_pipe_queued_to_a_dead_worker_never_reaches_eof():
-    """POSITIVE CONTROL for the root cause: once the worker end of a pipe went
-    through a multiprocessing Queue, closing it here does not give the reader
-    EOF, because the queue keeps a duplicate until a process unpickles it. If
-    this ever fails, the stdlib changed and the reasoning behind the
-    TrackedConnection sentinel watch must be revisited."""
+    """The reason why TrackedConnection also watches the process: the queue keeps a duplicate of the
+    worker end until a process unpickles the task."""
     task_queue = SPAWN.Queue()
     reader, worker_end = SPAWN.Pipe()
     try:
         task_queue.put((worker_end, "TASK"))
         task_queue.close()
-        task_queue.join_thread()  # the feeder thread has pickled (and duplicated) the worker end
+        task_queue.join_thread()  # the feeder thread has then pickled the worker end
         worker_end.close()
 
         assert reader.poll(1.0) is False, "the reader got EOF: the queued worker end is not kept open any more"
@@ -176,10 +152,8 @@ def _dead_worker_errors(caplog):
 
 
 def test_answer_sent_before_the_worker_died_wins_over_its_death(env, caplog):
-    """The worker sends its last message and then dies, so poll() finds the
-    data and the dead process ready together. The data must win: the request
-    is not reported as failed while its answer is still unread (poll checks
-    the pipe before the sentinel)."""
+    """poll() finds the data and the dead process ready at the same time. The data comes first, so the
+    log does not report a failed request while its answer is still unread."""
     caplog.set_level("ERROR", logger="rkllama.worker")
     process = _started_process()
     worker = _real_worker("m", process)
@@ -188,7 +162,7 @@ def test_answer_sent_before_the_worker_died_wins_over_its_death(env, caplog):
         env.manager.workers["m"] = worker
         conn = env.manager._send_tracked_task("m", ("TASK",))
 
-        # Play the worker: take the task (unpickles the worker end), answer, die
+        # The process only sleeps, so the test answers in its place
         worker_end, task = worker.task_queue.get(timeout=5)
         assert task == "TASK"
         worker_end.send("last token")
@@ -198,7 +172,7 @@ def test_answer_sent_before_the_worker_died_wins_over_its_death(env, caplog):
         assert _dead_worker_errors(caplog) == [], "the worker was reported dead while its answer was still unread"
         assert conn.recv() == "last token"
 
-        # Positive control of the log check: once the answer is read, the death is reported
+        # Shows that the log check above can fail
         started = time.monotonic()
         assert conn.poll(5) is True, "poll() did not report the dead worker after its last message"
         assert time.monotonic() - started < 1
@@ -216,11 +190,8 @@ def test_answer_sent_before_the_worker_died_wins_over_its_death(env, caplog):
 
 
 def test_data_still_in_the_pipe_is_read_after_the_death_was_seen(env):
-    """Once poll() has seen the dead worker, recv() still returns what is in
-    the pipe before it raises EOFError (recv checks the pipe before raising).
-    The test writes into the pipe after the death was seen, so the guard is
-    hit on its own; with a real worker, all its writes happen before it exits,
-    so this ordering is apparently rare."""
+    """poll() reports data in the pipe before a dead process, so the test writes only after poll() saw
+    the death. Then only the check in recv() can find the message."""
     process = _started_process()
     worker = _real_worker("m", process)
     worker_end = None
@@ -301,9 +272,8 @@ def test_request_on_a_live_worker_does_not_reload(env):
 
 @pytest.mark.parametrize("entry", ["request", "reaper"])
 def test_gguf_worker_whose_load_started_no_process_is_dropped(env, entry):
-    """A GGUF load whose every domain attempt returned -1 registers the worker
-    with process == -1. It has no process to ask is_alive()/exitcode/join, so
-    it counts as dead: a request loads it again once, the reaper removes it."""
+    """-1 is the result of run_llama_cpp_model_server if the weights do not fit the NPU domains. Such a
+    load fails and registers no worker, so this test covers only the guard for an int process."""
     calls = []
     env.manager.set_model_loader(_registering_loader(env, calls))
     broken = _fake_worker("m", -1)
@@ -322,9 +292,8 @@ def test_gguf_worker_whose_load_started_no_process_is_dropped(env, entry):
 
 
 class _NotYetReaped:
-    """Wraps a real worker process and reports it running until join() is
-    called, like a killed worker that already closed its pipes but is still
-    tearing down (releasing NPU memory)."""
+    """Reports a real process as alive until join() is called. On RK3588, a killed RKLLM worker closes
+    its request pipe about 1 s before its process exits, and a new request can come in that time."""
 
     def __init__(self, process):
         self._process = process
@@ -362,13 +331,13 @@ def test_request_right_after_the_pipe_closed_reloads_the_not_yet_reaped_worker(e
         conn = env.manager._send_tracked_task("m", ("TASK",))
         worker_end, task = worker.task_queue.get(timeout=5)
 
-        # The worker is killed: the kernel closes its pipe first, the process is still running
+        # The order of a killed worker: the pipe closes first, the process ends later
         worker_end.close()
         assert conn.poll(5) is True
         with pytest.raises(EOFError):
             conn.recv()
         conn.close()
-        _kill(process)  # it exits now, but only a join() reaps it (_NotYetReaped)
+        _kill(process)  # `dying` still reports it as alive
 
         assert env.manager.load_and_begin_request("m") is None
 
@@ -388,10 +357,8 @@ def test_request_right_after_the_pipe_closed_reloads_the_not_yet_reaped_worker(e
 
 
 def test_dead_signal_seen_by_poll_flags_the_not_yet_reaped_worker(env):
-    """The worker dies with the task still queued, so its pipe never reaches
-    EOF and poll() reports the death through the process sentinel, before any
-    recv(). That alone must flag the Worker object: the next request reloads
-    the model although the process is not reaped yet (_NotYetReaped)."""
+    """The task is still in the queue, so the pipe gives no EOF and only poll() sees the death. That
+    alone must flag the worker."""
     process = _started_process()
     dying = _NotYetReaped(process)
     worker = _real_worker("m", dying)
@@ -418,9 +385,8 @@ def test_dead_signal_seen_by_poll_flags_the_not_yet_reaped_worker(env):
 
 
 def test_a_finished_request_does_not_flag_a_live_worker(env):
-    """CONTROL: the worker answers and closes its end; the reader takes the
-    answer and closes (as every reader does after the final message). The live
-    worker is not flagged and the next request uses it as it is."""
+    """The worker closes its end also after a complete answer, and that must not count as a pipe that
+    closed without a result."""
     process = _started_process()
     worker = _real_worker("m", process)
     worker_end = None
@@ -449,9 +415,8 @@ def test_a_finished_request_does_not_flag_a_live_worker(env):
 
 
 def test_flagged_worker_still_running_after_the_bounded_join_is_kept(env, caplog):
-    """A live worker can close a request pipe without a result (e.g. an
-    embedding run that produced nothing): after the bounded join it is still
-    running, so it is neither dropped nor killed, and the error names it."""
+    """A killed worker closes its pipes before its process ends, so the flag does not prove that the
+    process has ended."""
     caplog.set_level("ERROR", logger="rkllama.worker")
     calls = []
     env.manager.set_model_loader(_registering_loader(env, calls))
@@ -500,9 +465,8 @@ def test_flag_on_the_old_worker_does_not_touch_its_replacement(env, caplog):
 
 
 def test_closing_the_pipe_on_the_server_side_does_not_flag_the_worker(env):
-    """Client gone / reader timeout: the server closes its own end. Reading
-    from it afterwards raises OSError, which is not the worker's pipe closing:
-    the worker must not be flagged."""
+    """A read from the closed own end raises OSError and not EOFError, and says nothing about the
+    worker."""
     process = _started_process()
     worker = _real_worker("m", process)
     calls = []
@@ -526,8 +490,9 @@ def test_closing_the_pipe_on_the_server_side_does_not_flag_the_worker(env):
 
 
 def test_reaper_keeps_a_replacement_worker(env):
-    """A load that replaced the dead worker between the reaper's check and its
-    cleanup must keep its fresh worker (and its task queue)."""
+    """The reaper holds _load_lock, so a real load cannot come between its check and its cleanup. The
+    test covers the check of the Worker object in _drop_dead_worker_locked. load_and_begin_request
+    needs it, because it finds the dead worker before it takes that lock."""
     replacement = _live_fake_worker("m")
 
     def replace():
@@ -545,7 +510,8 @@ def test_reaper_keeps_a_replacement_worker(env):
 
 
 def _held_by_another_thread(cond):
-    """True if some thread other than a fresh probe thread holds cond's lock."""
+    """The probe needs its own thread, because the thread that holds a re-entrant lock can take it
+    again."""
     outcome = {}
 
     def probe():
@@ -562,9 +528,8 @@ def _held_by_another_thread(cond):
 
 
 def test_reaper_drops_a_dead_worker_only_while_holding_the_load_lock(env, monkeypatch):
-    """Without the lock, a load could register a replacement between the
-    reaper's check and its cleanup. Loads register under the load lock; the
-    workers lock is held only for bookkeeping (issue #56)."""
+    """Loads register their worker under the same lock, so no load comes between the check and the
+    cleanup."""
     dead = _dead_fake_worker("m")
     env.manager.workers["m"] = dead
     real_drop = env.manager._drop_dead_worker_locked
@@ -582,9 +547,8 @@ def test_reaper_drops_a_dead_worker_only_while_holding_the_load_lock(env, monkey
 
 
 def test_reaping_a_dead_worker_wakes_a_load_waiting_for_its_domain(env, monkeypatch):
-    """Limit 1: a dead worker with a request still open holds the only NPU
-    domain, so a load of another model waits. Reaping the dead worker frees the
-    domain and must wake that load at once, not when its wait times out."""
+    """The open request marks the dead model busy, so the load cannot unload it and waits for its
+    domain."""
     _limit_models(env, monkeypatch, 1)
     created = []
     _use_fake_workers(env, monkeypatch, created)
@@ -597,6 +561,7 @@ def test_reaping_a_dead_worker_wakes_a_load_waiting_for_its_domain(env, monkeypa
     load_waits = threading.Event()
 
     def wait(timeout=None):
+        # The lock is still held here, so the reaper cannot notify before real_wait sleeps
         load_waits.set()
         return real_wait(timeout)
 

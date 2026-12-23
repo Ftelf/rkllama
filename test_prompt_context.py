@@ -26,13 +26,14 @@ def _run_one_inference(worker_mod, task_queue_items):
 
 def test_rejected_prompt_reports_reason_not_stale_metrics(monkeypatch):
     FakeRKLLM, worker_mod = _fresh_worker_module()
-    # Metrics left over from a previous successful run (e.g. the title task)
+    # Left over from an earlier run. The worker must not report them as the result of this one
     sys.modules["rkllama.api.callback"].global_metrics[:] = [10, 5, 100, 50]
 
     reason = "The prompt has 7230 tokens, more than the model's context length of 4096 tokens."
 
     def rejected_run(self, *args):
-        # Like rkllm_run on an over-long prompt: no RKLLM_RUN_FINISH callback
+        # As RKLLM.run for a prompt that is too long: it returns before rkllm_run, so no callback
+        # fills the metrics
         self.last_run_error = reason
 
     monkeypatch.setattr(FakeRKLLM, "run", rejected_run)
@@ -58,15 +59,14 @@ def test_rejected_prompt_without_reason_still_reports_error(monkeypatch):
 
 
 def test_aborted_inference_still_reports_finished_not_error(monkeypatch):
-    """An abort also ends without RKLLM_RUN_FINISH metrics. It must keep
-    reporting a normal finish with zero stats, not the new 'no result' error."""
+    """An aborted run also leaves no metrics, but it is no error."""
     FakeRKLLM, worker_mod = _fresh_worker_module()
     sys.modules["rkllama.api.callback"].global_metrics.clear()
     parent, child = multiprocessing.Pipe()
 
     def aborted_run(self, *args):
         parent.send(worker_mod.WORKER_TASK_ABORT_REQUEST)
-        time.sleep(0.2)
+        time.sleep(0.2)  # keeps the run active, so that the worker sees the abort during it
 
     monkeypatch.setattr(FakeRKLLM, "run", aborted_run)
 
@@ -85,12 +85,12 @@ def test_worker_error_message_keeps_plain_sentinel_and_ignores_finish_tuple():
 
 
 def _real_rkllm(monkeypatch, tmp_path, max_context, rkllm_run_returns=0):
-    """Load the REAL rkllm.py next to the fakes and build an RKLLM without its
-    constructor (which would call the native rkllm_init). Only the attributes
-    run() touches on the token-input path are set; rkllm_run is a recorder."""
+    """An RKLLM of the real rkllm.py without its constructor, which calls the native rkllm_init. It has
+    only the attributes that run() needs for token input. For a prompt cache file that exists, run()
+    also needs rkllm_load_prompt_cache."""
     _install_fakes()
     try:
-        import numpy  # noqa: F401  (rkllm.py imports it; the token path never uses it)
+        import numpy  # noqa: F401  (rkllm.py imports it, but token input does not use it)
     except ImportError:
         monkeypatch.setitem(sys.modules, "numpy", types.ModuleType("numpy"))
     spec = importlib.util.spec_from_file_location("rkllama.api.rkllm_real", str(SRC / "rkllama" / "api" / "rkllm.py"))

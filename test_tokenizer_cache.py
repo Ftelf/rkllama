@@ -12,9 +12,9 @@ from test_worker_pipe_guard import _install_fakes, _load_worker_module
 
 @pytest.fixture
 def env(monkeypatch):
-    """Fresh fakes + the real worker module + a real WorkerManager, minus its host
-    side effects (no orphan killing, no monitor thread). Empties the manager and
-    restores signal handlers afterwards."""
+    """A real WorkerManager without its effects on the host. Its constructor replaces two signal
+    handlers and registers stop_all for the exit, so the teardown restores the handlers and removes
+    the workers."""
     _install_fakes()
     worker_mod = _load_worker_module()
     saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
@@ -99,9 +99,7 @@ def test_failed_load_is_not_cached(env):
 
 
 def test_two_first_requests_load_once(env):
-    """Thread 2 asks while thread 1 is inside the load. With the worker's lock it
-    waits and gets thread 1's tokenizer; without it, it would start a second load.
-    One-sided: it can only go red when the code loads twice."""
+    """If thread 2 starts late, a second load can stay unseen, but the test never fails without one."""
     _register(env)
     entered = threading.Event()
     second_entered = threading.Event()
@@ -124,7 +122,7 @@ def test_two_first_requests_load_once(env):
     assert entered.wait(5), "first load never started"
     t2 = threading.Thread(target=ask, args=(1,))
     t2.start()
-    second_entered.wait(0.2)          # a second load, if the code allows one, starts here
+    second_entered.wait(0.2)          # time for a second load, which must not come
     gate.set()
     t1.join(5)
     t2.join(5)
@@ -134,14 +132,13 @@ def test_two_first_requests_load_once(env):
 
 
 def test_load_runs_without_the_manager_lock(env):
-    """The ~0.8 s load must not block loads, unloads or other models: the manager's
-    _workers_cond is free while load() runs."""
+    """A load can take long, and each request to a loaded model needs _workers_cond."""
     _register(env)
     lock_was_free = []
 
     def probe():
-        # From another thread: _workers_cond wraps a reentrant lock, so the
-        # loading thread itself could always re-acquire it
+        # In another thread, because the lock of _workers_cond is re-entrant: the thread that loads
+        # could take it again
         got = env.manager._workers_cond.acquire(blocking=False)
         lock_was_free.append(got)
         if got:

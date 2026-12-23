@@ -94,7 +94,7 @@ def test_a_stream_that_times_out_after_two_tokens_keeps_them_and_ends_with_an_er
 
     assert [text_of(c, name, openai) for c in chunks[:2]] == ["Hel", "lo"]
     if openai:
-        # the two tokens, the error and [DONE], nothing after it (issue #227)
+        # [DONE] follows the error (Ollama middleware/openai.go, writeMidStreamError)
         assert len(chunks) == 4 and chunks[-1] == "[DONE]", chunks
         last = chunks[-2]
         assert last["error"]["type"] == "api_error" and last["error"]["param"] is None
@@ -127,9 +127,7 @@ def test_a_stream_that_finishes_in_time_is_unchanged(sm, name, openai):
 
 
 class SlowFirstAnswerPipe(ScriptedPipe):
-    """The first poll takes FIRST_WAIT seconds on the test's clock, as a prefill does: the
-    reported durations must include it. (The wait is a step of a fake clock, not a real
-    sleep.)"""
+    """The first poll moves the fake clock of the test by FIRST_WAIT seconds, like a long prefill."""
     FIRST_WAIT = 30.0
     clock = None
 

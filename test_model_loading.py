@@ -19,10 +19,8 @@ def _fresh_worker_module():
 
 @pytest.fixture
 def env(monkeypatch):
-    """Fresh fakes + worker module + a WorkerManager built by the REAL __init__
-    (load lock, server SIGTERM handler), minus its host side effects: no orphan
-    killing, no monitor thread. Restores signal handlers and empties the
-    manager afterwards so its atexit stop_all() has nothing to stop."""
+    """A WorkerManager from the real __init__, without the kill of orphans and the monitor thread. It
+    is emptied at the end, because its atexit handler stops the workers that are left."""
     FakeRKLLM, worker_mod = _fresh_worker_module()
     saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
     monkeypatch.setattr(worker_mod, "_kill_orphaned_workers", lambda: None)
@@ -65,7 +63,7 @@ def _run_concurrently(*calls, timeout=5):
         start.wait()
         results[i] = call()
 
-    # daemon: a call stuck on a leaked lock fails the test instead of hanging the test run
+    # daemon: a call that hangs on a lock does not block the end of pytest
     threads = [threading.Thread(target=runner, args=(i, c), daemon=True) for i, c in enumerate(calls)]
     for t in threads:
         t.start()
@@ -76,8 +74,10 @@ def _run_concurrently(*calls, timeout=5):
 
 
 def test_concurrent_loads_create_one_worker(env, monkeypatch):
+    """A second worker of the same model replaces the first in `workers`. The first then keeps its NPU
+    memory, and the server can no longer unload it."""
     created = []
-    _use_fake_workers(env, monkeypatch, created, load_seconds=0.3)  # both requests overlap the load
+    _use_fake_workers(env, monkeypatch, created, load_seconds=0.3)  # both calls overlap the load
 
     results = _run_concurrently(
         lambda: env.manager.add_worker("qwen", "model.rkllm", "dir"),
@@ -116,20 +116,19 @@ def test_failed_load_registers_nothing_and_next_load_proceeds(env, monkeypatch):
         env.manager.add_worker("qwen", "model.rkllm", "dir")
     assert "qwen" not in env.manager.workers, "a crashed load was registered"
 
-    # Runs in a thread: if the exception above left the lock held, this hangs
+    # In another thread: the re-entrant _load_lock lets this thread in even if the error left it held
     (result,) = _run_concurrently(lambda: env.manager.add_worker("qwen", "model.rkllm", "dir"))
     assert result is True
     assert env.manager.workers["qwen"] is created[2]
 
 
 def test_memory_check_does_not_count_free_ram_twice(monkeypatch):
-    """psutil's `available` (MemAvailable) already includes `free` (MemFree).
-    Adding them made a 5.4 GB load look like it fits into 4.0 GB available,
-    so no model was evicted and the load could run the box out of RAM."""
+    """`available` of psutil already contains the free memory. The sum of both is 6.5 GB here, and a
+    load of 5.4 GB seems to fit."""
     _, worker_mod = _fresh_worker_module()
     fake_vm = types.SimpleNamespace(available=4 * GB, free=int(2.5 * GB))
     monkeypatch.setattr(worker_mod.psutil, "virtual_memory", lambda: fake_vm)
-    manager = worker_mod.WorkerManager.__new__(worker_mod.WorkerManager)  # the check uses no instance state
+    manager = worker_mod.WorkerManager.__new__(worker_mod.WorkerManager)  # the check does not use self
 
     model_size = int(4.5 * GB)  # needs 4.5 * 1.2 = 5.4 GB
     assert not manager.is_memory_available_for_model(model_size), "5.4 GB needed, only 4.0 GB available"
@@ -137,12 +136,11 @@ def test_memory_check_does_not_count_free_ram_twice(monkeypatch):
 
 
 def test_add_worker_evicts_least_recently_used_model_until_ram_fits(env, monkeypatch):
-    # 3 GB really available (2 GB of it free); the new model needs 3.5 * 1.2 = 4.2 GB.
-    # Evicting the oldest model (2 GB) is enough; the double-counting formula
-    # (3 + 2 = 5 GB) would have evicted nothing.
+    # The new model needs 3.5 * 1.2 = 4.2 GB. 3 GB are available, and the oldest model gives back 2 GB,
+    # so one eviction is enough
     fake_vm = types.SimpleNamespace(available=3 * GB, free=2 * GB)
     monkeypatch.setattr(env.worker_mod.psutil, "virtual_memory", lambda: fake_vm)
-    monkeypatch.setattr(env.worker_mod.time, "sleep", lambda seconds: None)  # eviction waits 1 s per model
+    monkeypatch.setattr(env.worker_mod.time, "sleep", lambda seconds: None)  # 1 s per unloaded model
 
     now = datetime.now()
     for name, minutes_ago, size, domain in [("newest", 1, 1 * GB, 7), ("oldest", 30, 2 * GB, 9), ("middle", 10, 1 * GB, 8)]:
@@ -152,7 +150,7 @@ def test_add_worker_evicts_least_recently_used_model_until_ram_fits(env, monkeyp
     evicted = []
 
     def fake_stop_worker_locked(model_name, timeout=30, reason=None, worker=None):
-        # _stop_if_idle already removed the idle victim from the workers and hands it over
+        # _stop_if_idle has already removed the victim from the workers
         evicted.append(model_name)
         fake_vm.available += worker.worker_model_info.size
 
@@ -166,7 +164,7 @@ def test_add_worker_evicts_least_recently_used_model_until_ram_fits(env, monkeyp
 
 
 def _limit_models(env, monkeypatch, n):
-    """Set max_number_models_loaded_in_memory (= number of NPU domains for LLMs) to n."""
+    """The limit is also the number of NPU domains for .rkllm and .gguf models."""
     real_get = env.worker_mod.rkllama.config.get
 
     def get(section, key, *args, **kwargs):
@@ -223,7 +221,7 @@ def test_full_domains_unload_least_recently_used_idle_llm(env, monkeypatch):
     _limit_models(env, monkeypatch, 2)
     created = []
     _use_fake_workers(env, monkeypatch, created)
-    _loaded(env, "tts", 0, 120)       # RKNN model on domain 0: oldest, but holds no LLM domain
+    _loaded(env, "tts", 0, 120)       # the oldest, but an RKNN model (domain 0)
     _loaded(env, "old", 2, 30)
     _loaded(env, "new", 1, 1)
 
@@ -295,13 +293,8 @@ def test_unloading_a_model_wakes_a_waiting_load(env, monkeypatch):
 
 
 def test_load_does_not_sleep_when_the_busy_model_ends_before_the_wait(env, monkeypatch):
-    """Missed wakeup (issue #86): _make_room_for sees every model busy and returns the
-    state generation; the request then ends before _wait_for_free_domain takes the
-    condition lock. Its notify_all has no sleeper to wake, so a wait that did not compare
-    the generation first would sleep until the deadline although the busy model is now idle
-    and can be unloaded.
-    The end of the request is injected at exactly that point (right after the real
-    _make_room_for returned (None, generation)); the load must not call wait at all."""
+    """A missed wakeup: the request ends after _make_room_for found each model busy and before the load
+    sleeps, so its notify_all wakes nobody. The load must see the new state generation instead."""
     _limit_models(env, monkeypatch, 1)
     created = []
     _use_fake_workers(env, monkeypatch, created)
@@ -320,8 +313,7 @@ def test_load_does_not_sleep_when_the_busy_model_ends_before_the_wait(env, monke
 
     waits = []
     monkeypatch.setattr(env.manager, "_make_room_for", make_room_then_end_the_request)
-    # The only _workers_cond.wait inside add_worker is the one of _wait_for_free_domain; a recorder that returns
-    # at once keeps a regression bounded (the load still finishes) instead of sleeping to the deadline
+    # Returns at once, so a load that sleeps by mistake still ends and the asserts below can report it
     monkeypatch.setattr(env.manager._workers_cond, "wait", lambda timeout=None: waits.append(timeout) or True)
 
     thread, outcome = _start_load(env, "b")
@@ -351,9 +343,8 @@ def test_load_gives_up_with_clear_error_when_all_models_stay_busy(env, monkeypat
 
 
 def test_two_waiting_loads_of_one_model_load_it_once(env, monkeypatch):
-    """Open WebUI sends the chat and its title task together. With all slots
-    busy both loads wait; when a slot frees up, the first loads the model and
-    the second must use it, not unload it to load it again (log 2026-11-13)."""
+    """Open WebUI sends the chat and its title task at the same time. The second load must use the
+    model of the first, and not unload it to load it again."""
     _limit_models(env, monkeypatch, 1)
     created = []
     _use_fake_workers(env, monkeypatch, created)
@@ -386,9 +377,8 @@ def test_inference_pipe_keeps_model_busy_until_closed(env, monkeypatch):
 
 
 def test_closing_a_pipe_twice_does_not_release_another_running_request(env, monkeypatch):
-    """Readers may close twice (error path, then timeout path). A second release
-    would mark the model idle while another request on it still runs, so a swap
-    could unload it mid-answer."""
+    """If the second close also releases, the model counts as idle, and another load can unload it
+    during the answer of the other request."""
     _loaded(env, "m", 1, 5)
     first = env.manager.inference("m", [1], None, {})
     second = env.manager.inference("m", [2], None, {})
@@ -469,10 +459,8 @@ def test_acquire_reports_a_failed_load_and_leaves_nothing_busy(env, monkeypatch)
 
 
 def test_acquired_model_cannot_be_unloaded_before_its_request_starts(env, monkeypatch):
-    """The request marks the model busy before it loads it (issue #56; before, in one
-    hold of the lock): another model's load that comes in right after the load
-    (limit 1) must not unload the fresh model before the request uses it
-    (log 2026-11-13: HTTP 503)."""
+    """The busy mark comes before the load. So a load of another model, which needs the same single
+    domain, cannot unload the new model before its request uses it."""
     _limit_models(env, monkeypatch, 1)
     created = []
     _use_fake_workers(env, monkeypatch, created)
@@ -482,7 +470,7 @@ def test_acquired_model_cannot_be_unloaded_before_its_request_starts(env, monkey
     def loader(model_name, options):
         env.manager.add_worker(model_name, f"{model_name}.rkllm", "dir")
         loaded.set()
-        time.sleep(0.2)  # the window in which a competing load would run
+        time.sleep(0.2)  # the other load comes in this time
         return None
 
     env.manager.set_model_loader(loader)

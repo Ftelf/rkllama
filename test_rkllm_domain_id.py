@@ -8,7 +8,7 @@ from test_worker_pipe_guard import SRC, _install_fakes
 def _real_rkllm_module(monkeypatch):
     _install_fakes()
     try:
-        import numpy  # rkllm.py imports it; the constructor never uses it
+        import numpy  # the constructor does not use it
     except ImportError:
         monkeypatch.setitem(sys.modules, "numpy", types.ModuleType("numpy"))
     spec = importlib.util.spec_from_file_location("rkllama.api.rkllm_real", str(SRC / "rkllama" / "api" / "rkllm.py"))
@@ -24,7 +24,7 @@ def test_rkllm_init_passes_base_domain_id_to_the_runtime(monkeypatch, tmp_path):
     init_domains = []
 
     def fake_rkllm_init(handle, param, callback):
-        # param is ctypes.byref(self.rkllm_param): read the field the runtime would read
+        # _obj is the structure behind ctypes.byref()
         init_domains.append(param._obj.extend_param.base_domain_id)
         return 0
 
@@ -35,6 +35,7 @@ def test_rkllm_init_passes_base_domain_id_to_the_runtime(monkeypatch, tmp_path):
             "rkllm_clear_kv_cache", "rkllm_abort", "rkllm_load_prompt_cache")},
     ))
 
+    # Domain 3, because 1 is the default of the constructor and can hide a value that got lost
     model = rkllm_mod.RKLLM(classes.LLMResultCallback_type(lambda *args: 0), "m.rkllm", str(tmp_path), {},
                             base_domain_id=3)
 

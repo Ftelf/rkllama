@@ -96,9 +96,10 @@ def test_run_with_saved_successor_removes_old_cache_file(monkeypatch, tmp_path, 
 
 
 def _foreign_successor(tmp_path):
-    """Another chat's file at the successor path, dated in the past so that a coarse file-system
-    clock cannot give this run's write the same modification time. Same length as the run's
-    write ("successor"), so only the modification time (or inode) shows the overwrite."""
+    """The file of another chat at the successor path. The name of a cache file depends only on the
+    start of the chat and its message count, so two chats can share it. The old date keeps a coarse
+    clock from giving the write of the run the same modification time. The length is that of the
+    write, so the size does not show the overwrite."""
     foreign = tmp_path / "chatA_003"
     foreign.write_text("foreign!!")
     assert len("foreign!!") == len("successor")
@@ -131,8 +132,8 @@ def test_run_that_overwrites_a_foreign_successor_removes_old_cache(monkeypatch, 
 
 
 def test_run_during_which_the_foreign_successor_vanishes_keeps_old_cache(monkeypatch, tmp_path):
-    # The expiry sweep (or the other chat) removes the file at the successor path during the
-    # run, and this run saves nothing: no file after the run is no successor (issue #156)
+    # The monitor thread of the server can delete an old cache file during this run
+    # (clear_old_cache_prompts). The stamp then changes to None, which must not count as a saved successor
     run = _cache_run(monkeypatch, tmp_path, ret=-1, save_successor=False)
     (tmp_path / "chatA_001").write_text("old")
     foreign = _foreign_successor(tmp_path)
@@ -156,8 +157,7 @@ def test_run_during_which_the_foreign_successor_vanishes_keeps_old_cache(monkeyp
 
 
 def test_overwrite_seen_by_size_when_the_clock_gives_the_same_mtime(monkeypatch, tmp_path):
-    # A coarse file-system clock can give the run's write the same modification time as the
-    # foreign file it overwrote (same inode, written in place): the size still shows the write
+    # The write keeps the inode, and a coarse clock can keep the modification time
     model, _, _ = _real_rkllm(monkeypatch, tmp_path, max_context=4096)
     classes = sys.modules["rkllama.api.classes"]
     model.has_vision_encoder = False
@@ -225,15 +225,14 @@ def test_every_prompt_cache_load_logs_its_return(monkeypatch, tmp_path, caplog, 
     assert len(records) == 1, records
     assert records[0][0] == level
     assert f"returned {load_ret}" in records[0][1]
-    # The runtime prints "Loaded prompt cache" itself, and rk-sbox api-e2e-pcache counts that
-    # line as evidence, so rkllama's own line must not contain it
+    # The runtime prints this text itself, and the board tests count its lines
     assert "Loaded prompt cache" not in records[0][1]
-    # The run goes on as before: one rkllm_run that asks to save the successor, and the old
-    # file stays because this fake run saves nothing
+    # The run follows also after a failed load. The fake run saves no file, so the old one stays
     assert runs == [f"{tmp_path}/chatA_005"]
     assert cache.exists()
 
 
+# The name ends in the message count. No earlier run can have saved a file for 1 or 2 messages
 @pytest.mark.parametrize("prompt_cache_file, level", [
     ("chatA_001", "INFO"),
     ("chatA_002", "INFO"),

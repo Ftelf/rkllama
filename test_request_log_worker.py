@@ -23,7 +23,7 @@ def run_lines(caplog, request_id):
 
 
 def _task(env, n_tokens, tag, request_id, child_conn=None):
-    """An INFERENCE task as WorkerManager._send_task_to queues it: the request id is the 7th element."""
+    """As _inference of test_client_drop.py, with the request id as the last element of the task."""
     parent_conn = None
     if child_conn is None:
         parent_conn, child_conn = multiprocessing.Pipe()

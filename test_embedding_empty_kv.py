@@ -1,16 +1,5 @@
-"""
-Off-device tests for issue #266: the vector of a text depended on the requests before it.
-
-Seen on RK3588 (TinyLlama, Llama 3.2 3B, Granite 4.2 3B): an embedding run started on the KV
-cache of the run before it. The runtime reused the common prefix and returned another vector
-for the same text. With an empty cache, the vector was identical each time.
-
-Under test: the worker clears the cache right before each embedding run. The fake runtime here
-keeps a "cache" (the tag of the last run, None after a clear) and records what each run found.
-That an empty cache gives equal vectors is a fact of the real runtime: only the board shows it.
-
-Uses the in-process worker harness of test_client_drop.py (fake runtime, no NPU, no fork).
-"""
+"""The fake runtime records only which cache a run starts on. That an empty cache gives the same
+vector for the same text is a property of the real runtime, and only the board shows it."""
 import logging
 import multiprocessing
 import sys
@@ -18,7 +7,7 @@ import types
 
 import pytest
 
-from test_client_drop import (  # noqa: F401  (env: fixture of the in-process worker harness)
+from test_client_drop import (  # noqa: F401  (env: fixture)
     READ_TIMEOUT, SHORT_RUN, _assert_complete_answer, _read_answer, _recv, _start_worker, env)
 from test_embedding_abort import _embedding, _problems, vectors  # noqa: F401  (vectors: fixture)
 from test_request_abort import _reader
@@ -26,7 +15,8 @@ from test_request_abort import _reader
 
 @pytest.fixture
 def kv(env, vectors, monkeypatch):
-    """``found``: per run its tag and the tag of the run whose cache it started on (None: empty)."""
+    """``found`` has one entry for each run: its tag, and the tag of the run whose cache it started on
+    (None: empty)."""
     rkllm_class = sys.modules["rkllama.api.rkllm"].RKLLM
     state = types.SimpleNamespace(cache=None, found=[], clear_result=0)
     original_run, original_clear = rkllm_class.run, rkllm_class.clear_cache
@@ -57,7 +47,7 @@ def test_an_embedding_after_an_embedding_starts_on_an_empty_cache(env, kv):
 
 
 def test_an_embedding_queued_before_the_clear_of_an_inference_starts_on_an_empty_cache(env, kv):
-    """WorkerManager.inference queues its task and then CLEAR_CACHE; another request thread can
+    """WorkerManager.inference queues its task and then CLEAR_CACHE. The thread of another request can
     queue an embedding between the two."""
     parent_conn, child_conn = multiprocessing.Pipe()
     env.tasks.put((child_conn, env.worker_mod.WORKER_TASK_INFERENCE, "mode", "type", (SHORT_RUN, "n"), {}))

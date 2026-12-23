@@ -1,17 +1,5 @@
-"""
-Off-device regression test: a worker child forked from the server must die on
-SIGTERM instead of running the server's shutdown handler.
-
-Workers are forked from the server process and inherit the SIGTERM/SIGINT
-handler WorkerManager installs there. When the parent terminate()s a child
-(failed model load, finished image generation), the child ran stop_all() on its
-copy of the workers dict and sent ABORT/UNLOAD to the task queues of every
-other loaded model, which unloaded them.
-
-Uses the fake-module harness from test_worker_pipe_guard.py (no NPU, no ctypes
-runtime). Needs the "fork" start method, which is what Linux (the board) uses
-by default.
-"""
+"""Only a forked child inherits the SIGTERM handler of the server, so the test asks for the fork start
+method, which macOS does not use by default."""
 import multiprocessing
 import queue
 import signal
@@ -31,10 +19,9 @@ def _fresh_worker_module():
 
 @pytest.fixture
 def env(monkeypatch):
-    """Fresh fakes + worker module + a WorkerManager built by the REAL __init__
-    (server SIGTERM handler), minus its host side effects: no orphan
-    killing, no monitor thread. Restores signal handlers and empties the
-    manager afterwards so its atexit stop_all() has nothing to stop."""
+    """A WorkerManager from the real __init__, which sets the SIGTERM handler, without the kill of
+    orphans and the monitor thread. It is emptied at the end, because its atexit handler stops the
+    workers that are left."""
     FakeRKLLM, worker_mod = _fresh_worker_module()
     saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
     monkeypatch.setattr(worker_mod, "_kill_orphaned_workers", lambda: None)
@@ -72,7 +59,7 @@ def _slow_rknn_child(env, monkeypatch, ctx, loading):
     rknn_lite = types.ModuleType("rknnlite.api.rknn_lite")
     rknn_lite.RKNNLite = SlowRKNNLite
     for name, module in {
-        # The worker imports the audio models first (issue #215); the real ones need torch
+        # The real audio models need torch
         "rkllama.api.models": types.ModuleType("rkllama.api.models"),
         "rkllama.api.models.audio": types.ModuleType("rkllama.api.models.audio"),
         "rknnlite": types.ModuleType("rknnlite"),
@@ -102,7 +89,7 @@ def _slow_image_child(env, monkeypatch, ctx, loading):
 def test_terminated_child_does_not_unload_other_models(env, monkeypatch, make_child):
     ctx = multiprocessing.get_context("fork")
 
-    # Another model already loaded: its task queue is shared with every forked child
+    # The child gets a copy of the workers dict, but it shares this queue with the parent
     other_queue = ctx.Queue()
     env.manager.workers["other-model"] = types.SimpleNamespace(process=None, task_queue=other_queue)
 

@@ -1,15 +1,5 @@
-"""
-Off-device tests for the usage of the /v1 chat and completion answers (issue #102).
-
-As Ollama v0.40.21 (docs/specs/ollama-v0.40.21): a stream sends its usage only with
-stream_options.include_usage, in one last chunk with empty choices and the timings
-(middleware/openai.go, ChatWriter and CompleteWriter; openai/openai.go, ToUsage and ToTimings).
-/v1/completions then has a zero usage in every other chunk. The usage has only the standard keys.
-Before: the chat stream always sent the chunk, with five more keys, and /v1/completions sent an
-empty chunk without usage.
-
-The REAL routes, handlers and converters run (harness of test_empty_prompt.py).
-"""
+"""The usage of the /v1 chat and completion answers, as in Ollama (middleware/openai.go, ChatWriter and
+CompleteWriter; openai/openai.go, ToUsage, ToUsageGenerate and ToTimings)."""
 import json
 
 import pytest
@@ -61,7 +51,7 @@ def test_a_stream_with_include_usage_has_one_usage_chunk_at_its_end(ask, path, o
 
 @pytest.mark.parametrize("path", PATHS)
 def test_timings_of_a_run_without_times_are_0_and_not_an_error(ask, path):
-    ask.manager.final = (FINISHED, 8, 1, 999_999, 0)        # less than a millisecond counts as none
+    ask.manager.final = (FINISHED, 8, 1, 999_999, 0)        # only whole milliseconds count
     timings = stream(ask, path, stream_options={"include_usage": True})[-1]["timings"]
     assert timings == {**dict.fromkeys(TIMINGS, 0.0), "prompt_n": 8, "predicted_n": 1}
 

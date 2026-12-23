@@ -25,7 +25,7 @@ def _worker(env, name, domain, size, minutes_ago):
 
 
 def test_a_loaded_gguf_model_does_not_use_the_rknn_budget(env):
-    _worker(env, "gguf", LLM_DOMAIN, int(4.5 * GB), 1)  # alone it is above the whole 4 GB
+    _worker(env, "gguf", LLM_DOMAIN, int(4.5 * GB), 1)  # more than the whole budget of 4 GB
 
     assert env.manager.is_memory_available_for_rknn_model(300_000_000)
 
@@ -55,6 +55,7 @@ def test_the_oldest_rknn_eviction_never_picks_a_gguf_model(env, stops, monkeypat
     _worker(env, "gguf", LLM_DOMAIN, int(4.5 * GB), 30)
     _worker(env, "tts", RKNN_DOMAIN, GB, 10)
     _worker(env, "stt", RKNN_DOMAIN, GB, 5)
+    # Never enough memory, so the method tries each candidate
     monkeypatch.setattr(env.manager, "is_memory_available_for_rknn_model", lambda size: False)
 
     env.manager.unload_oldest_rknn_models_from_memory(GB)

@@ -1,25 +1,7 @@
-"""
-Route-level characterization of the rkllm answers (issue #71).
+"""The answers of the chat, generate and embed routes, most of them byte for byte.
 
-What a client gets from the chat, generate and embed routes of server.py, on /api and /v1,
-stream and non-stream, pinned byte for byte before the OpenAI conversion moves out of the
-endpoint handlers (server_utils.py) into the routes. The refactor must not change this file.
-Issue #76 changed the two /v1 stream answers on purpose: one id per stream, and
-/v1/completions streams completion chunks (cmpl-, text_completion, logprobs).
-
-The REAL route runs (server.py on the stubbed-import harness of test_gguf_proxy_busy.py)
-and calls the REAL endpoint handlers (server_utils.py, harness of test_tool_calls.py) with
-the REAL format_utils.py behind both; only the model worker is a scripted pipe
-(test_request_log.py). A server name that is the format_utils stub's object is replaced by
-the real function of that name, so a converter the routes import later is real here too.
-Clock and ids are frozen (server_utils.datetime, time.time, uuid.uuid4), so the bytes are
-the same on every run.
-
-Per case: the status, the exact body bytes, how the outer Response was built (mimetype /
-content_type), whether stream_with_context wrapped the body (only on /v1 streams) and the
-request log start line (endpoint, api=ollama on /api, api=openai on /v1). The bytes are
-those of the harness jsonify (json.dumps), not of Flask's: the same serializer runs before
-and after the refactor, so equal bytes mean equal answers.
+The real route, endpoint handler and converters run. Only the model worker is a scripted pipe, and the
+clock and the ids are fixed. jsonify is json.dumps here, so the bytes are not those of Flask.
 """
 import base64
 import datetime
@@ -68,15 +50,14 @@ class WithContext:
 
 
 def _route(monkeypatch, tmp_path, worker, client_gone=False):
-    """server.py with the REAL handlers and converters; ``worker`` is the handlers' manager.
-    Returns (server, the list stream_with_context records its wrappers in).
+    """server.py with the real handlers and converters. Returns (server, the list of the WithContext
+    objects).
 
-    The handlers and the server each get their own ``rkllama.api.variables`` stub (the handlers'
-    from ``_server_utils``, the server's from ``_load_server``). Since issue #162 that module
-    holds only ``worker_manager_rkllm`` and the two stubs share no state; their values differ on
-    purpose: ``worker`` for the handlers, ``FakeManager()`` for the server (issue #161 (c))."""
+    ``worker`` is the worker manager of the handlers only. server.py has its own stub of
+    rkllama.api.variables, with a FakeManager. A test in which the route itself uses the manager, for
+    example for an unload, must also set server.variables.worker_manager_rkllm."""
     sm = _server_utils(monkeypatch, [])
-    fu = sys.modules["rkllama.api.format_utils"]     # the REAL format_utils behind server_utils
+    fu = sys.modules["rkllama.api.format_utils"]     # the real one, until _load_server stubs it
     sys.modules["rkllama.api.variables"].worker_manager_rkllm = worker
     monkeypatch.setattr(sm, "datetime", types.SimpleNamespace(datetime=FixedNow))
     monkeypatch.setattr(sm.time, "time", lambda: 1700000000.0)
@@ -90,11 +71,12 @@ def _route(monkeypatch, tmp_path, worker, client_gone=False):
     stub_server_utils = sys.modules["rkllama.api.server_utils"]
     for name in ("ChatEndpointHandler", "GenerateEndpointHandler", "EmbedEndpointHandler"):
         monkeypatch.setattr(stub_server_utils, name, getattr(sm, name), raising=False)
+    # server.py imported the names of the stub, so give it the real function for each of them
     stub_format_utils = sys.modules["rkllama.api.format_utils"]
     for name, value in vars(stub_format_utils).items():
         if not name.startswith("__") and name in vars(server) and getattr(server, name) is value:
             monkeypatch.setattr(server, name, getattr(fu, name))
-    # As in production, the route and the handlers share one ApiError and one jsonify
+    # The `except ApiError` of the route must catch the ApiError of the handlers
     monkeypatch.setattr(server, "ApiError", sm.ApiError)
     monkeypatch.setattr(server, "jsonify", sm.jsonify)
     monkeypatch.setattr(server, "is_gguf_model", lambda name: False)
@@ -114,7 +96,7 @@ def _route(monkeypatch, tmp_path, worker, client_gone=False):
 
 
 def _answer(result):
-    """(status, body bytes, outer Response kwargs or None, outer body) of a route's answer."""
+    """(status, body bytes, arguments of the Response of a stream or None, body object)."""
     if isinstance(result, tuple):
         response, status = result
         return status, response.get_data(), None, response.response
@@ -274,8 +256,7 @@ def test_v1_stream_whose_client_left_before_the_first_token_answers_499_unconver
 def test_one_id_and_created_per_v1_stream(monkeypatch, tmp_path, endpoint, prefix, obj):
     server, _ = _route(monkeypatch, tmp_path, ScriptedManager(["a", "b"], "finished"))
     clock = itertools.count(1700000000)
-    # _route froze time.time for the process; here every call is one second later,
-    # so a timestamp taken per chunk shows up
+    # One second later on each call, so that a timestamp per chunk shows
     monkeypatch.setattr(time, "time", lambda: float(next(clock)))
     route, _, openai_path = ROUTES[endpoint]
     monkeypatch.setattr(server, "request", FakeRequest(openai_path, {
@@ -336,13 +317,16 @@ def _assert_400_before_the_load(monkeypatch, server, worker, body, param):
                                            "param": "input", "code": None}}),
 ], ids=["ollama", "legacy", "openai"])
 def test_embed_input_that_is_no_text_is_400_before_the_load(monkeypatch, tmp_path, path, field, body, text):
+    """OpenAI accepts token ids (openapi.yaml, CreateEmbeddingRequest). rkllama follows Ollama, which
+    does not (server/routes.go, EmbedHandler). Ollama accepts an object with a text as the
+    `input`, rkllama does not."""
     server, worker = _embed(monkeypatch, tmp_path, path, {field: text})
     _assert_400_before_the_load(monkeypatch, server, worker, body, field)
 
 
 @pytest.mark.parametrize("prompt", [["a", "b"], []], ids=["texts", "empty-list"])
 def test_legacy_embed_prompt_that_is_a_list_is_400_before_the_load(monkeypatch, tmp_path, prompt):
-    """The one vector of the answer has no place for a list, not even for an empty one."""
+    """The prompt is one text (Ollama api/types.go, EmbeddingRequest). /api/embed takes both lists."""
     server, worker = _embed(monkeypatch, tmp_path, "/api/embeddings", {"prompt": prompt})
     _assert_400_before_the_load(monkeypatch, server, worker, {"error": "prompt must be a string"}, "prompt")
 
@@ -396,7 +380,7 @@ def test_embed_without_its_own_text_only_loads_the_model(monkeypatch, tmp_path, 
 ], ids=["embed-empty-in-list", "v1-empty", "embed-text-and-empty", "v1-text-and-empty", "embed-space", "v1-space",
         "legacy-space"])
 def test_an_empty_or_blank_text_is_embedded_unchanged(monkeypatch, tmp_path, path, fields, texts):
-    """A dropped entry would shift every later vector to the wrong input."""
+    """The client matches the vectors to its texts by their position, so no text can be left out."""
     server, worker = _embed(monkeypatch, tmp_path, path, fields)
     status, body, _, _ = _answer(server.embeddings_ollama())
     body = json.loads(body)
@@ -415,6 +399,8 @@ def test_legacy_embed_reads_the_prompt_and_answers_only_its_vector(monkeypatch, 
 @pytest.mark.parametrize("truncate", [{}, {"truncate": False}], ids=["default", "off"])
 def test_every_embed_route_applies_truncate(monkeypatch, tmp_path, path, field, truncate):
     server, worker = _embed(monkeypatch, tmp_path, path, {field: "a b", **truncate}, context_length=3)
+    # sys.modules has a stub of server_utils with the real handler classes (_route). The constant is in
+    # the real module, which the test can reach only through the globals of a handler method
     handler = sys.modules["rkllama.api.server_utils"].EmbedEndpointHandler
     monkeypatch.setitem(handler.handle_complete.__func__.__globals__, "EMBED_TEMPLATE_MARGIN", 2)
     monkeypatch.setattr(handler, "get_tokenizer", staticmethod(lambda model_name: WordTokenizer()))
@@ -427,11 +413,6 @@ def test_every_embed_route_applies_truncate(monkeypatch, tmp_path, path, field, 
     assert (info.value.status, worker.texts) == (400, [])
     assert "2 tokens" in info.value.message
 
-
-# --- embed: encoding_format and dimensions (issue #113) ------------------------------------
-# Ollama v0.40.21: only /v1/embeddings reads encoding_format (middleware/openai.go,
-# EmbeddingsMiddleware). /api/embed and /v1/embeddings read dimensions (server/routes.go,
-# EmbedHandler). The legacy /api/embeddings reads neither.
 
 VECTOR = (4.0, -3.0, 12.0)
 V1_AND_EMBED = pytest.mark.parametrize("path", ["/api/embed", "/v1/embeddings"], ids=["ollama", "openai"])
@@ -454,7 +435,7 @@ def _error_body(path, message, param):
 
 @pytest.mark.parametrize("encoding_format", ["base64", "BASE64"])
 def test_v1_embed_base64_is_little_endian_float32(monkeypatch, tmp_path, encoding_format):
-    vector = (0.10000000149011612, -2.5, 3.0)     # each one is exactly a float32
+    vector = (0.10000000149011612, -2.5, 3.0)     # each value is exactly a float32
     server, _ = _embed(monkeypatch, tmp_path, "/v1/embeddings", {"input": "a", "encoding_format": encoding_format},
                        vector=vector)
     [encoded] = _vectors(server, "/v1/embeddings")
@@ -475,7 +456,8 @@ def test_v1_embed_float_is_a_list_of_numbers(monkeypatch, tmp_path, encoding_for
     (["base64"], "encoding_format must be a string"),
 ], ids=["unknown", "number", "list"])
 def test_v1_embed_bad_encoding_format_is_400_before_the_load(monkeypatch, tmp_path, encoding_format, message, text):
-    """Without text too: the check comes before the one of the input."""
+    """Also without text, because Ollama checks this field before the input (middleware/openai.go,
+    EmbeddingsMiddleware)."""
     server, worker = _embed(monkeypatch, tmp_path, "/v1/embeddings", {"encoding_format": encoding_format, **text})
     _assert_400_before_the_load(monkeypatch, server, worker,
                                 _error_body("/v1/embeddings", message, "encoding_format"), "encoding_format")
@@ -535,5 +517,6 @@ def test_v1_embed_dimensions_and_base64_apply_to_every_vector(monkeypatch, tmp_p
     ("/api/embeddings", {"prompt": "a", "encoding_format": 5, "dimensions": "2"}),
 ], ids=["embed-base64", "embed-bad", "legacy-both", "legacy-bad"])
 def test_a_route_ignores_the_embed_fields_it_does_not_read(monkeypatch, tmp_path, path, fields):
+    """Ollama api/types.go: EmbedRequest has no encoding_format, EmbeddingRequest has neither."""
     server, _ = _embed(monkeypatch, tmp_path, path, fields, vector=VECTOR)
     assert _vectors(server, path) == [list(VECTOR)]

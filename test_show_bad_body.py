@@ -1,13 +1,5 @@
-"""POST /api/show answers 400 / 404 in Ollama's error shape, never Flask's HTML 500 (issue #120).
-
-Ollama docs/api/errors.mdx:10: 400 for invalid JSON; ShowRequest is an object that requires
-`model` (docs/openapi.yaml:607-608). Decisions of issue #120: the body goes through
-_json_object_body (the old quote replacement is gone); `model` wins and the legacy `name` is the
-fallback (same as /api/create and /api/delete, _model_or_name); the existence check is isdir and
-runs before the dir is listed, so a missing model, or a plain file of that name, is a 404.
-
-The REAL server.py is loaded with the stubbed-import harness of test_gguf_proxy_busy.
-"""
+"""The statuses are those of Ollama docs/api/errors.mdx, "Status codes". `name` is the deprecated field
+for the model name (Ollama api/types.go, ShowRequest)."""
 import json
 
 import pytest
@@ -17,7 +9,7 @@ from test_model_path_containment import ManagerSpy, manager, server, tree  # noq
 
 
 class RawRequest(FakeRequest):
-    """get_json as Flask's request.get_json(force=True, silent=True): a body that does not parse is None."""
+    """As get_json(force=True, silent=True) of Flask: None for a body that does not parse."""
 
     def __init__(self, parsed):
         super().__init__("/api/show", parsed)

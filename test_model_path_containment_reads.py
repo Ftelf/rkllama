@@ -1,19 +1,6 @@
-"""Model names on read and load paths must name a directory inside the models dir (issue #123).
-
-Chat, generate and embed (+ their /v1 twins), /api/show, GET /files/<model>/images/<file> and
-the RKNN routes (/v1/audio/speech, /v1/audio/transcriptions, /v1/audio/translations,
-/v1/images/generations) take the request's model name to the filesystem: the .gguf check and
-proxy use the name as sent, the others after the namespace strip. A name whose namespace or
-model part is not a single directory name must answer 400 before any of the helpers that read
-the models dir (or the load) is called.
-
-The helpers are spies on the server module, so nothing here touches the filesystem outside the
-test's own tmp_path tree (the "tree" fixture is tmp_path); a broken check shows up as a spy call
-or a missing 400. Valid names must still reach the same helpers. The send_file spy proves that the
-check exists, not which exception the real send_file raises for a bad file name.
-
-Off-device: the server module is loaded with the fake-module pattern of test_gguf_proxy_busy.
-"""
+"""The spies replace functions of server.py that take a model name to the filesystem or load the
+model. So a missing name check shows as a call of a spy or as a missing 400, and no test leaves its
+tmp_path tree."""
 import json
 import sys
 
@@ -23,11 +10,11 @@ from test_gguf_proxy_busy import FakeRequest
 from test_model_path_containment import LONG_BAD
 from test_model_path_containment import ManagerSpy, assert_invalid_name, manager, server, tree  # noqa: F401 (fixtures)
 
-# Raw names as sent. The namespace (up to the first "/") and the model part must each be a
-# single directory name; "/abs" and "x//abs" would make os.path.join drop the models dir.
+# The .gguf check gets the name with its namespace. For "/{victim}", os.path.join drops the models
+# directory, and for "x/{victim}" it does so after the namespace is removed
 READ_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "../victim", "/", "ns/", "/{victim}", "x/{victim}", 5,
             "a\0b", "ns/a\0b"] + LONG_BAD
-# chat/generate/embed answer a non-string model with "Missing model name" first (issue #91)
+# The chat, generate, embed and show routes answer "Missing model name" for a model that is no string
 READ_BAD_STR = [n for n in READ_BAD if isinstance(n, str)]
 
 
@@ -49,7 +36,7 @@ class Spy:
 
 
 class StopHere(Exception):
-    """Raised by a spy to end a route once it got past the check."""
+    pass
 
 
 FS_HELPERS = ("is_gguf_model", "get_property_modelfile", "get_model_full_options", "find_rkllm_model_name",
@@ -157,8 +144,7 @@ def test_files_still_sends_an_image_of_a_valid_model(server, spies, tree):
     assert spies["send_file"].calls == [(str(tree / "models" / "good" / "images" / "a.png"),)]
 
 
-# A file name that is not a regular file in <model>/images/ made send_file raise: an HTML 500
-# (issue #135). "bare" is a model dir without an images folder.
+# The real send_file raises an exception for each of them, which the send_file spy does not show
 @pytest.mark.parametrize("model, file_name", [("good", "nope.png"), ("good", "a\0b.png"), ("good", "."),
                                               ("good", ".."), ("good", "subdir"), ("good", "a" * 300 + ".png"),
                                               ("absent", "a.png"), ("bare", "a.png")],

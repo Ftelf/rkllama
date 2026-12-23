@@ -9,8 +9,8 @@ MODEL = "tiny-gguf"
 
 @pytest.fixture
 def launched(monkeypatch, tmp_path):
-    """(worker module, list of the environments llama-server was started with).
-    wait_for_service answers from `results` (default: started fine)."""
+    """`results` holds the next answers of wait_for_service: (started, weights did not fit the
+    domains). If it is empty, llama-server starts."""
     _, worker_mod = _fresh_worker_module()
     envs = []
 
@@ -27,7 +27,8 @@ def launched(monkeypatch, tmp_path):
             pass
 
     results = []
-    # a private "subprocess" for the worker module: the global subprocess.Popen stays real
+    # Replaced only inside the worker module, because threads of other test files can still run and
+    # need the real subprocess and time
     monkeypatch.setattr(worker_mod, "subprocess", types.SimpleNamespace(
         Popen=FakePopen, PIPE=worker_mod.subprocess.PIPE, STDOUT=worker_mod.subprocess.STDOUT))
     monkeypatch.setattr(worker_mod, "wait_for_service", lambda *args, **kwargs: results.pop(0) if results else (True, None))
@@ -58,6 +59,8 @@ def _run(launched, domains):
     ([9, 8, 10], "9,8,10"),
 ])
 def test_domains_reach_llama_server_as_one_id_per_token(launched, domains, expected):
+    """rk-llama.cpp reports no error for a wrong list: it reads a token that is no number, such as "[",
+    as domain 0 (ggml/src/ggml-rknpu2/ggml-rknpu2.cpp, parse_domain_list)."""
     _run(launched, domains)
 
     assert launched.envs[0]["RKNPU_DOMAINS"] == expected
@@ -104,7 +107,7 @@ def test_a_load_whose_every_try_runs_out_of_memory_fails(launched, monkeypatch, 
 
 
 def test_a_single_offered_domain_that_is_too_small_fails_the_load(launched, monkeypatch):
-    """max_number_models_loaded_in_memory = 1 (or one free domain left) and a model above about 2 GiB."""
+    """The case of max_number_models_loaded_in_memory = 1, or of only one free domain."""
     launched.results.append((False, True))
     worker = _worker_and_offer(launched, monkeypatch)
 

@@ -1,21 +1,6 @@
-"""
-Off-device tests for issue #234: a model's thinking capability, from its local chat template.
-
-Ollama v0.40.21 for a model without thinking metadata (server/routes.go GenerateHandler :503-533,
-ChatHandler :3249-3290; rkllama models have no metadata): after ValidateLegacyThinking, a model
-with the "thinking" capability thinks when `think` is unset (`req.Think = true`), and a truthy
-`think` on a model without it answers 400 `"<model>" does not support thinking`. /api/show lists
-the capability and has no "thinking" object (docs/capabilities/thinking.mdx: omitted = no
-metadata).
-
-rkllama: a model is capable when its local template (tokenizer/chat_template.jinja, else
-tokenizer_config.json "chat_template") reads `enable_thinking`, the switch rkllama passes. No local
-template = unknown: no 400 and no default change. rkllama's Modelfile ENABLE_THINKING keeps
-setting the default when present.
-
-Routes run on the stubbed-import harness of test_api_errors.py (REAL /v1 converters, a spy
-handler); /api/show on the harness of test_show_context_length.py. Model folders live in tmp_path.
-"""
+"""The expected values follow Ollama for a model without thinking metadata (server/routes.go,
+GenerateHandler and ChatHandler). Two cases do not come from Ollama: ENABLE_THINKING of the Modelfile,
+and an unknown capability, which gives no 400 and leaves thinking off by default."""
 import json
 
 import pytest
@@ -56,6 +41,7 @@ def _spied(server, monkeypatch, tmp_path, route, handler_name, path, body, model
     calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {"model": "m", **body})
     monkeypatch.setattr(server, "get_property_modelfile",
                         lambda name, key, models: modelfile if key == "ENABLE_THINKING" else "")
+    # The harness of test_api_errors.py has only a stub of strtobool
     monkeypatch.setattr(server, "strtobool", lambda value: value.lower() == "true")
     return calls
 
@@ -123,7 +109,8 @@ def test_an_unreadable_tokenizer_config_is_unknown_and_logged(server, monkeypatc
     ("dir", json.dumps({"chat_template": THINKING_TEMPLATE}).encode()),
     (None, b"\xff\xfe\x00")], ids=["jinja-not-utf8", "jinja-is-a-directory", "config-not-utf8"])
 def test_an_unreadable_template_file_is_unknown_and_logged(server, monkeypatch, tmp_path, caplog, jinja, config):
-    """The jinja error does not fall through to tokenizer_config.json, which here says it can think."""
+    """An error of chat_template.jinja does not fall through to tokenizer_config.json. In the two jinja
+    cases, the template there can think."""
     _models_dir(monkeypatch, tmp_path)
     tokenizer_dir = tmp_path / "m" / "tokenizer"
     tokenizer_dir.mkdir(parents=True)
@@ -220,14 +207,16 @@ def test_thinking_on_a_model_with_unknown_capability_passes(server, monkeypatch,
 @pytest.mark.parametrize("route, handler_name, path, body", API_ROUTES, ids=API_IDS)
 def test_an_invalid_think_value_is_checked_before_the_capability(server, monkeypatch, tmp_path, route, handler_name,
                                                                  path, body):
-    """Ollama runs ValidateLegacyThinking before the capability check (routes.go :508 before :529)."""
+    # As Ollama (server/routes.go, GenerateHandler and ChatHandler), which calls ValidateLegacyThinking
+    # first
     _tokenizer(tmp_path, jinja=PLAIN_TEMPLATE)
     err = _rejected(server, monkeypatch, tmp_path, route, handler_name, path, {**body, "think": "bogus"})
     assert err.message == THINK_ERROR.format('"bogus"')
 
 
 def test_an_invalid_reasoning_value_is_checked_before_the_capability(server, monkeypatch, tmp_path):
-    """/v1: Ollama's ThinkingFromReasoningEffort error comes before the capability check."""
+    # In Ollama, this error comes from the conversion of the /v1 request, before the handler runs
+    # (openai/openai.go, ThinkingFromReasoningEffort)
     _tokenizer(tmp_path, jinja=PLAIN_TEMPLATE)
     route, handler_name, path, body = ROUTES[2]
     err = _rejected(server, monkeypatch, tmp_path, route, handler_name, path, {**body, "reasoning_effort": "bogus"})

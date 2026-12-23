@@ -5,8 +5,8 @@ import sys
 
 import pytest
 
-from test_client_drop import READ_TIMEOUT, _recv, _start_worker, env  # noqa: F401  (env: worker harness fixture)
-from test_embed_timeout import FakeVector, ScriptedEmbeddingManager, sm  # noqa: F401  (sm: handler fixture)
+from test_client_drop import READ_TIMEOUT, _recv, _start_worker, env  # noqa: F401  (env: fixture)
+from test_embed_timeout import FakeVector, ScriptedEmbeddingManager, sm  # noqa: F401  (sm: fixture)
 from test_request_abort import _reader, _worker_lines
 from test_tool_calls import answer_of, embed_route_answer
 
@@ -28,8 +28,7 @@ def words(n, tag="w"):
 
 
 class ContextManager(ScriptedEmbeddingManager):
-    """A loaded model with a known context; ``errors`` lists the inputs (by index) whose worker
-    reports an error instead of a vector."""
+    """``errors`` has the indexes of the inputs that get a worker error and no vector."""
 
     def __init__(self, n_inputs, errors=()):
         super().__init__(["answer"] * n_inputs)
@@ -60,7 +59,7 @@ def embed(sm, manager, input_text, openai=False, **kwargs):
 
 
 def test_an_input_that_fits_is_sent_unchanged(handler):
-    text = words(FIT) + "  \n"          # exactly FIT tokens; spacing kept byte for byte
+    text = words(FIT) + "  \n"          # decode() of the tokens would drop the spaces at the end
     manager = ContextManager(1)
     _, code, body = embed(handler, manager, text)
     assert code == 200, body
@@ -115,7 +114,7 @@ def test_a_worker_error_fails_the_whole_request_without_vectors(handler, openai,
     manager = ContextManager(2, errors={failing})
     _, code, body = embed(handler, manager, [words(3, "a"), words(3, "b")], openai=openai)
     assert code == 500
-    assert list(body) == ["error"], body    # no "embeddings" / "data": never a partial list
+    assert list(body) == ["error"], body    # no vectors of the entries before the failure
     message = body["error"]["message"] if openai else body["error"]
     assert "the runtime returned no embedding" in message
     assert manager.sent == [words(3, "a"), words(3, "b")][:failing + 1], "the entries after the failure must not be sent"
@@ -133,8 +132,8 @@ def test_without_a_tokenizer_the_input_is_sent_unchanged(handler, monkeypatch):
 
 @pytest.fixture
 def rejecting_runtime(env, monkeypatch):  # noqa: F811
-    """The fake runtime's hidden-layer run stores a vector, except for input tagged "toolong":
-    then it stores none, as rkllm_run does for a prompt longer than the context (-1, log line only)."""
+    """An embedding with the tag "toolong" stores no vector. On RK3588, rkllm_run does the same for a
+    text that is longer than the context: it returns -1 and gives the reason only in its log."""
     classes = sys.modules["rkllama.api.classes"]
     hidden = classes.RKLLMInferMode.RKLLM_INFER_GET_LAST_HIDDEN_LAYER
     callback = sys.modules["rkllama.api.callback"]

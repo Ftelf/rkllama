@@ -16,8 +16,8 @@ END = re.compile(r"request (?P<id>[0-9a-f]{8}) end outcome=(?P<outcome>[a-z ]+) 
 
 
 class ScriptedPipe:
-    """A worker pipe that replays ``tokens`` and then ``ending``; ``ending`` is one of
-    finished / aborted / error / timeout / dead, or a ready-made final message."""
+    """Replays ``tokens`` and then ``ending``: finished (the message ``final``), aborted, error,
+    timeout or dead."""
 
     def __init__(self, tokens, ending, final=(FINISHED, 7, 5, 10, 20)):
         self.messages = list(tokens)
@@ -136,7 +136,7 @@ def generate(sm, manager, stream, options=None, openai=False, **kwargs):
 
 
 def drain(result, stream):
-    """Read a response to its end (a stream is a generator that only runs when read)."""
+    # A tuple is the error answer of a stream that did not start
     if stream and not isinstance(result, tuple):
         return list(result.get_data())
     return result
@@ -228,7 +228,7 @@ def test_client_that_leaves_a_stream_is_logged_once_with_the_tokens_seen(sm, cap
     stream = response.get_data()
     next(stream)
     next(stream)
-    stream.close()          # what the server does when the client closes its connection
+    stream.close()          # as the server does when the client left
 
     start, end = one_start_and_one_end(caplog)
     assert end["outcome"] == "client gone", request_lines(caplog)
@@ -416,7 +416,7 @@ def test_no_prompt_or_answer_text_reaches_the_log(sm, caplog, monkeypatch, name,
     leaked = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO and MARKER in r.getMessage()]
     assert leaked == [], leaked
     if ending in ("finished", "aborted") or (ending == "timeout" and stream):
-        # Positive control: the marker went through the handler, the answer to the client carries it
-        # (a timed-out non-stream answer is the worker timeout error alone, issue #46)
+        # Positive control for the empty ``leaked``. A timed-out non-stream answer has only the timeout
+        # error and no answer text
         sent = "".join(body) if stream else body[0].get_data().decode()
         assert MARKER in sent, "the marker never reached the response, so the check above proves nothing"

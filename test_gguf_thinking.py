@@ -42,6 +42,7 @@ def test_reasoning_key_precedence_matches_stream_converter(fu):
 
 @pytest.mark.parametrize("fields", [{}, {"reasoning_content": None}, {"reasoning_content": ""}, {"thinking": ""}])
 def test_no_thinking_key_when_reasoning_absent_or_empty(fu, fields):
+    """Ollama omits an empty thinking (api/types.go, Message)."""
     out = fu.openai_to_ollama_response(_answer(**fields))
     assert "thinking" not in out["message"]
     assert out["message"]["content"] == "4"

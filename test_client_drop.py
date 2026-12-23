@@ -1,33 +1,6 @@
-"""
-Off-device regression tests for issue #24: a client that disconnects in the
-middle of a streamed answer broke the next request and killed the model worker.
-
-run_rkllm_worker sent every token with a plain child_conn.send. Once the client
-had closed its end, that send raised BrokenPipeError, the generic error handler
-closed the pipe and the worker took the next task while the model thread (the
-native rkllm_run) was still running: the CLEAR_CACHE queued after every
-inference ran during that run, and the next INFERENCE started a second run on
-the same runtime handle (on RK3588 hardware: HTTP 500 for the next request,
-then the worker died with SIGSEGV).
-
-Fix under test: a failed token send stops the run (abort, wait for the model
-thread, clear the cache) before the next task; the abort-flag path and the
-generic error handler wait for the model thread in the same way.
-
-The fake runtime counts its active runs on one shared handle, so "two runs at
-once" and "cache cleared during a run" are observable. Its run() adds one token
-every TOKEN_INTERVAL s and, once abort() was called, returns ABORT_LATENCY s
-later (a real runtime ends its current step first). What rkllm_abort does to an
-idle handle is unknown, so the fake assumes the worst: an abort with no run
-active makes the next run stop at once. Whether the real rkllm_abort is safe
-during decoding, and which native call crashed, cannot be checked off-device.
-
-The partial-UTF-8 test drives the REAL callback.py (loaded by file path) with
-real ctypes RKLLMResult structures from the real classes.py.
-
-Uses the fake-module harness from test_worker_pipe_guard.py (no NPU, no ctypes
-runtime). The worker runs in-process on a thread; no fork.
-"""
+"""The worker loop when the reader of a request leaves or aborts during the answer. The fake runtime
+counts the active runs on its one handle, because two runs at once, or a cache clear during a run,
+must not happen on the handle of the real runtime."""
 import ctypes
 import importlib.util
 import logging
@@ -46,7 +19,7 @@ from test_worker_pipe_guard import SRC, _install_fakes, _load_worker_module
 
 TOKEN_INTERVAL = 0.01
 ABORT_LATENCY = 0.1
-LONG_RUN = 200   # tokens: about 2 s, far longer than any test needs
+LONG_RUN = 200   # tokens, about 2 s
 SHORT_RUN = 5
 READ_TIMEOUT = 5
 
@@ -57,6 +30,7 @@ class _Runtime:
         self.active = 0
         self.max_active = 0
         self.runs = []
+        # The number of active runs at each call
         self.abort_calls = []
         self.clear_cache_calls = []
         self.clear_cache_failures = 0
@@ -72,6 +46,8 @@ def _fake_rkllm_class(runtime, callback):
         runs_started = 0
         def __init__(self, *args, **kwargs):
             self._abort = threading.Event()
+            # rkllm.h, rkllm_abort, does not define an abort without a run. The fake takes the worst
+            # case: the next run stops at once
             self._idle_abort = False
             runtime.instances.append(self)
 
@@ -79,7 +55,7 @@ def _fake_rkllm_class(runtime, callback):
             self.runs_started += 1
             n_tokens, tag = model_input
             if isinstance(n_tokens, list):
-                # The worker's reset run after an embedding (issue #39): token ids, no tag
+                # The reset run of the worker after an embedding: token ids and no tag
                 n_tokens, tag = len(n_tokens), "reset"
             record = {"tag": tag, "produced": 0, "aborted": False}
             self._abort.clear()
@@ -95,8 +71,8 @@ def _fake_rkllm_class(runtime, callback):
                 for k in range(n_tokens):
                     if self._abort.wait(TOKEN_INTERVAL):
                         record["aborted"] = True
-                        # The runtime ends its current step before rkllm_run returns
-                        # (models latency, not test synchronisation)
+                        # A worker that does not wait for the end of the run starts the next task in
+                        # this time
                         time.sleep(ABORT_LATENCY)
                         return
                     callback.global_text.append(f"{tag}{k},")
@@ -138,7 +114,7 @@ def env(monkeypatch):
     env = types.SimpleNamespace(worker_mod=worker_mod, runtime=runtime, tasks=queue.Queue(),
                                 worker_thread=None)
     yield env
-    # A run the worker left behind must not outlive the test
+    # A run that the worker left behind must not outlive the test
     for instance in runtime.instances:
         instance._abort.set()
     assert runtime.wait_idle(READ_TIMEOUT), "a fake model run did not end"
@@ -148,8 +124,7 @@ def env(monkeypatch):
 
 
 def _inference(env, n_tokens, tag, child_conn=None):
-    """Queue an INFERENCE task the way WorkerManager.inference does (followed by
-    its CLEAR_CACHE); return the client's end of the request pipe."""
+    """Queue an inference and the cache clear behind it, as WorkerManager.inference does."""
     parent_conn = None
     if child_conn is None:
         parent_conn, child_conn = multiprocessing.Pipe()
@@ -226,7 +201,7 @@ def test_dropped_client_stops_the_run_before_the_next_task(env, caplog):
     assert dropped_run["produced"] < LONG_RUN, "the dropped run went on to its end"
     assert runtime.abort_calls == [1], runtime.abort_calls
     _assert_one_stop_line(caplog, aborted=True)
-    # Nothing is reported to the closed pipe, and the drop is not handled as a task failure
+    # A report to the closed pipe logs a warning, and a drop handled as a failed task logs an error
     problems = [r.getMessage() for r in caplog.records if r.name == "rkllama.worker" and r.levelno >= logging.WARNING]
     assert problems == [], problems
 
@@ -236,7 +211,7 @@ def test_clear_cache_never_runs_during_a_run(env):
     env.worker_thread.join(READ_TIMEOUT)
 
     calls = env.runtime.clear_cache_calls
-    # the stop sequence of the dropped run + the CLEAR_CACHE after each inference
+    # The stop of the dropped run, and the cache clear behind each of the two inferences
     assert len(calls) == 3, calls
     assert calls == [0, 0, 0], f"clear_cache ran during a run: active runs per call {calls}"
 
@@ -245,7 +220,7 @@ def test_abort_path_waits_for_the_run_to_end(env):
     first = _inference(env, LONG_RUN, "a")
     live = _inference(env, SHORT_RUN, "b")
     _start_worker(env)
-    # A reader that gives up on the answer but still reads the outcome
+    # The readers in server_utils.py close the pipe after an abort. This one stays, to see the report
     assert _recv(first) == "a0,"
     first.send(env.worker_mod.WORKER_TASK_ABORT_REQUEST)
     first_answer = _read_answer(env, first)
@@ -261,8 +236,8 @@ def test_abort_path_waits_for_the_run_to_end(env):
 
 
 class _ConnFailingOnSecondSend:
-    """A request pipe whose second send fails with an error that is not a
-    closed pipe (anything unexpected inside the run loop); later sends work."""
+    """The worker takes a BrokenPipeError or an OSError as a client that left. This error is neither,
+    so it goes to the general error handler of the worker loop."""
 
     def __init__(self, conn):
         self._conn = conn
@@ -323,8 +298,8 @@ def test_client_gone_at_the_final_drain_stops_without_aborting_an_ended_run(env,
     live = _inference(env, SHORT_RUN, "b")
 
     class _ClientLeavesDuringTheRun(_RunInsideJoinThread):
-        """The client closes its end while the run is going on (a task whose client is
-        gone before it starts is skipped, issue #37): every token goes out in the final drain."""
+        """The client leaves after the worker took the task, because a task whose client left earlier
+        is skipped. The final drain after the run is then the first to see the closed pipe."""
 
         def join(self, timeout=None):
             if not dropped.closed:
@@ -344,14 +319,14 @@ def test_client_gone_at_the_final_drain_stops_without_aborting_an_ended_run(env,
     assert runtime.abort_calls == [], f"abort() on an ended run: {runtime.abort_calls}"
     _assert_one_stop_line(caplog, aborted=False)
     assert runtime.max_active == 1, runtime.max_active
-    # the stop sequence's clear_cache + the CLEAR_CACHE after each inference
+    # The stop of the dropped run, and the cache clear behind each of the two inferences
     assert runtime.clear_cache_calls == [0, 0, 0], runtime.clear_cache_calls
     problems = [r.getMessage() for r in caplog.records if r.name == "rkllama.worker" and r.levelno >= logging.WARNING]
     assert problems == [], problems
 
 
 def test_a_failing_stop_sequence_does_not_break_the_next_request(env, caplog):
-    env.runtime.clear_cache_failures = 1  # the stop sequence's clear_cache raises
+    env.runtime.clear_cache_failures = 1  # the first call is the one of the stop
     first = _inference(env, LONG_RUN, "a")
     live = _inference(env, SHORT_RUN, "b")
     _start_worker(env)
@@ -368,10 +343,8 @@ def test_a_failing_stop_sequence_does_not_break_the_next_request(env, caplog):
 
 
 def _load_real_callback(monkeypatch):
-    """callback.py as the worker imports it. Its package-relative import: the
-    real classes.py (registered by _install_fakes). The empty variables module
-    is left from before issue #177, when callback.py imported it; numpy is only
-    used for embeddings, so an empty stand-in is enough when it is not installed."""
+    """callback.py uses numpy only for embeddings, so an empty module is enough if numpy is not
+    installed."""
     monkeypatch.setitem(sys.modules, "rkllama.api.variables", types.ModuleType("rkllama.api.variables"))
     if importlib.util.find_spec("numpy") is None:
         monkeypatch.setitem(sys.modules, "numpy", types.ModuleType("numpy"))
@@ -383,8 +356,8 @@ def _load_real_callback(monkeypatch):
 
 
 def _callback_driven_rkllm_class(callback_mod, classes, partial_sent):
-    """A model whose run() reports its tokens through the real callback_impl,
-    as librkllmrt does: model_input = (token byte strings, wait for abort)."""
+    """A model whose run() reports its tokens through the real callback_impl, as the runtime does.
+    model_input is (tokens as bytes, True to wait for an abort after them)."""
     state = classes.LLMCallState
 
     def report(status, text=None, generate_tokens=0):
@@ -425,9 +398,9 @@ def _callback_driven_rkllm_class(callback_mod, classes, partial_sent):
 
 @pytest.mark.parametrize("first_run_ends", ["aborted", "cut at the token limit"])
 def test_partial_utf8_bytes_of_a_run_do_not_empty_the_next_answer(env, monkeypatch, first_run_ends):
-    """A run that ends inside a multi-byte character (an abort, or max_new_tokens)
-    leaves its first bytes in callback.split_byte_data; the next run must not
-    start with them, or none of its tokens ever decodes."""
+    """A run that ends inside a multi-byte character leaves the first bytes of it in
+    callback.split_byte_data. In front of the next answer they never decode, and the callback then
+    drops all text of that answer."""
     callback_mod = _load_real_callback(monkeypatch)
     partial_sent = threading.Event()
     monkeypatch.setattr(sys.modules["rkllama.api.rkllm"], "RKLLM",

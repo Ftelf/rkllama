@@ -1,17 +1,7 @@
-"""
-Off-device tests for issue #88: a worker kept every embedding vector it had produced.
-
-The callback appends each vector to the module list ``last_embeddings``. The worker sent the
-newest entry and never removed it, so the memory of a worker grew with each embedding.
-
-Under test: the worker takes the vector of a run out of the list, whether it is sent or not, and
-an inference drops and reports a vector that is still there.
-
-Uses the in-process worker harness of test_client_drop.py (fake runtime, no NPU, no fork).
-"""
+"""last_embeddings lives as long as the worker, so a vector that stays in it is a memory leak."""
 import logging
 
-from test_client_drop import (  # noqa: F401  (env: fixture of the in-process worker harness)
+from test_client_drop import (  # noqa: F401  (env: fixture)
     READ_TIMEOUT, SHORT_RUN, _assert_complete_answer, _inference, _read_answer, _recv, _start_worker, env)
 from test_embed_over_context import _embedding as _tagged_embedding, rejecting_runtime  # noqa: F401  (fixture)
 from test_embedding_abort import _embedding, _problems, vectors  # noqa: F401  (vectors: fixture)
@@ -66,7 +56,8 @@ def test_an_inference_drops_and_reports_a_vector_left_behind(env, vectors, caplo
 
 
 def test_an_inference_after_an_embedding_reports_nothing(env, vectors, caplog):
-    """Also when the reset run of issue #39 comes between them and makes a vector of its own."""
+    """This inference has no token input, so a reset run comes between the two. That run makes a vector
+    of its own."""
     caplog.set_level(logging.WARNING, logger="rkllama.worker")
     embedding = _embedding(env, SHORT_RUN, "e", "eeee0388")
     inference = _reader(env, _inference(env, SHORT_RUN, "n"))

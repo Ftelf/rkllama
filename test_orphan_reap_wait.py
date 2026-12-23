@@ -1,20 +1,5 @@
-"""
-Off-device tests for the orphan reap at server startup (issue #177, rk-sbox record C-178).
-
-The reap runs in WorkerManager.__init__, which server.py builds at module level, so it runs
-at the import of server.py, shortly before the server binds. proc.kill() only sends
-SIGKILL. Without a wait, a restarted server failed to bind ("Address already in use") on
-the board (rk-sbox record C-178); the probable cause is that the orphan, forked from the
-old server, still holds the inherited listening socket until it exits (not proven).
-
-Fix under test: _kill_orphaned_workers waits (bounded) with psutil.wait_procs for the
-processes it killed before it returns, logs the "Reaped" line with the count of processes
-that are gone after the wait, and warns about any process still alive after the bound.
-
-psutil.process_iter, psutil.wait_procs and the module logger are replaced by recorders
-that write into one shared event list, so the tests check the call order directly. No
-real process is killed, no fork, no sleep.
-"""
+"""The fakes write into one event list, so the tests can check the order of the kills, the wait and the
+log lines."""
 import types
 
 import psutil
@@ -85,7 +70,7 @@ def _orphan_cmd():
 
 
 def _warnings_after_wait(events):
-    # The per-process "Killing orphaned ..." WARNINGs come before the wait and are expected.
+    # The "Killing orphaned" warnings before the wait are expected
     wait_idx = next(i for i, e in enumerate(events) if e[0] == "wait")
     return [e[1] for e in events[wait_idx + 1:] if e[0] == "warning"]
 

@@ -11,6 +11,8 @@ CLIENT_PATH = os.path.join(os.path.dirname(__file__), "src", "rkllama", "client"
 
 @pytest.fixture
 def client(monkeypatch):
+    # client.py reads the port at its import. The real rkllama.config reads the ini files of the host
+    # and writes config.env
     fake_config = types.ModuleType("rkllama.config")
     fake_config.get = lambda section, key: "8080"
     fake_config.get_path = lambda *a: "/nonexistent"
@@ -70,8 +72,7 @@ def test_pull_four_part_argument_sends_model_and_name(client, monkeypatch, capsy
     assert calls[0][1]["json"] == {"model": "owner/repo/file.rkllm", "model_name": "name"}
 
 
-# --- pull: stream outcome -----------------------------------------------------
-
+# /pull answers 200 also for an error, which is a line of the stream that starts with "Error"
 @pytest.mark.parametrize("error_line", [
     "Error: Invalid path 'a/b'",
     "Error: Unable to retrieve file size.",

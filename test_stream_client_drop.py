@@ -20,8 +20,8 @@ class PrefillPipe(ScriptedPipe):
 def client(monkeypatch, sm):  # noqa: F811
     server_end, client_end = socket.socketpair()
     monkeypatch.setattr(sm, "_client_socket", lambda: server_end, raising=False)
-    # A fake clock that moves one slice per reading, so a wait that never sees the drop ends
-    # at the worker timeout at once instead of spinning for it in real time
+    # The scripted poll() returns at once, so a wait that does not see the drop would poll for the
+    # whole worker timeout in real time. This clock moves one slice per reading
     clock = [0.0]
 
     def monotonic():
@@ -103,8 +103,7 @@ def test_pipelined_bytes_are_not_a_drop_and_are_left_unread(sm, pair):  # noqa: 
 
 
 def test_a_half_closed_client_looks_gone(sm, pair):  # noqa: F811
-    """Known false positive, documented: a client that shuts down its sending side and
-    still reads is taken as gone (no known client does this before the first token)."""
+    """Such a client can still read the answer, but on the socket it looks like one that left."""
     server_end, client_end = pair
     client_end.shutdown(socket.SHUT_WR)
     assert sm._peer_closed(server_end) is True

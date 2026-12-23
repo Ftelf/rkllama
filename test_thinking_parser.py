@@ -17,8 +17,7 @@ def run_steps(fu, steps):
     return results
 
 
-# --- TestExtractThinking ----------------------------------------------------------------
-
+# The cases of Ollama v0.40.21 thinking/parser_test.go, TestExtractThinking
 @pytest.mark.parametrize("text, want_thinking, want_content", [
     ("<think> internal </think> world", "internal ", "world"),
     ("<think>a</think><think>b</think>c", "a", "<think>b</think>c"),
@@ -28,12 +27,12 @@ def test_extract_thinking_from_one_text(fu, text, want_thinking, want_content):
     assert fu.ThinkingParser().add_content(text) == (want_thinking, want_content)
 
 
-# --- TestThinkingStreaming: each case is (input, thinking, content, state after) ----------
-
+# The cases of Ollama v0.40.21 thinking/parser_test.go, TestThinkingStreaming. Each step is (input,
+# thinking, content, state after the step)
 STREAMING_CASES = {
     "content without a thinking tag": [
         ("  abc", "", "  abc", "ThinkingDone"),
-        # the buffer must be cleared when going to ThinkingDone, or the first step comes out twice
+        # The text of the first step must not come out again
         ("def", "", "def", "ThinkingDone"),
     ],
     "content before a thinking tag nerfs the thinking tag": [
@@ -90,15 +89,15 @@ def test_thinking_streaming(fu, description):
 
 
 def test_the_tags_are_case_sensitive(fu):
-    # the code before issue #228 lowercased the token; Ollama does not (parser.go compares the tag bytes)
+    # As Ollama (thinking/parser.go, eat)
     assert fu.ThinkingParser().add_content("<THINK>a</THINK>b") == ("", "<THINK>a</THINK>b")
     parser = fu.ThinkingParser()
     assert parser.add_content("<think>a</THINK>b") == ("a</THINK>b", "")
     assert parser.state == "Thinking"
 
 
-# Every character of Go's unicode.IsSpace, written out and not read from format_utils.GO_SPACE: a
-# character missing there must fail here
+# All characters of Go's unicode.IsSpace. The list does not use format_utils.GO_SPACE, so that the test
+# finds a character that is missing there
 GO_IS_SPACE = [
     "\t", "\n", "\v", "\f", "\r", " ", "\u0085", "\u00a0", "\u1680",
     "\u2000", "\u2001", "\u2002", "\u2003", "\u2004", "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a",
@@ -113,8 +112,8 @@ def test_go_whitespace_is_trimmed_around_the_tags(fu, space):
 
 @pytest.mark.parametrize("separator", ["\x1c", "\x1d", "\x1e", "\x1f"])
 def test_python_only_whitespace_is_not_trimmed(fu, separator):
-    # str.isspace() holds U+001C..U+001F, Go's unicode.IsSpace does not: the text starts with one, so
-    # it is content before any tag (nothing is trimmed, the tag is not an opening tag)
+    # str.strip() without an argument trims U+001C to U+001F, but they are not in Go's unicode.IsSpace.
+    # So the text does not start with the tag, and all of it is content
     text = f"{separator}<think>a</think>b"
     assert fu.ThinkingParser().add_content(text) == ("", text)
 
@@ -135,7 +134,7 @@ def test_a_partial_closing_tag_is_held_back_not_sent(fu):
 
 
 def test_text_held_at_the_end_of_the_answer_is_never_returned(fu):
-    # Ollama's done chunk adds no text: what the parser still holds is dropped
+    # As in Ollama, whose parser has no method that returns the held text (thinking/parser.go)
     parser = fu.ThinkingParser()
     assert parser.add_content("<think>abc</thi") == ("abc", "")
     assert parser.add_content("") == ("", "")
@@ -154,7 +153,7 @@ def test_a_second_closing_tag_stays_in_the_content(fu):
 
 
 def test_an_unknown_state_raises(fu):
-    # parser.go panics: a new state without its branch must not send the text out as an answer
+    # As the panic in Ollama (thinking/parser.go, eat)
     parser = fu.ThinkingParser()
     parser.state = "bogus"
     with pytest.raises(RuntimeError, match="unknown think-tag parser state: 'bogus'"):

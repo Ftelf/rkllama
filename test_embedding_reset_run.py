@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from test_client_drop import (  # noqa: F401  (env: fixture of the in-process worker harness)
+from test_client_drop import (  # noqa: F401  (env: fixture)
     READ_TIMEOUT, _assert_complete_answer, _read_answer, _recv, _start_worker, env)
 
 EMBEDDED = 16
@@ -15,10 +15,11 @@ def _classes():
 
 @pytest.fixture
 def board(env, monkeypatch):
-    """Adds the measured runtime rule and embedding results to the fake runtime of ``env``.
+    """A runtime that fails if an inference directly follows an embedding of the same length, as RKLLM
+    runtime 1.3.1 does on RK3588. There the worker process dies, here the run raises.
 
-    The tag of a task's input picks a variant: "reject" is a prompt the wrapper rejects
-    before rkllm_run (no run on the handle), "novector" an embedding that returns no vector."""
+    The tag "reject" is a prompt that RKLLM.run refuses before it calls rkllm_run, so the embedding
+    stays the last run. The tag "novector" is an embedding without a vector."""
     classes = _classes()
     generate, hidden = classes.RKLLMInferMode.RKLLM_INFER_GENERATE, classes.RKLLMInferMode.RKLLM_INFER_GET_LAST_HIDDEN_LAYER
     callback = sys.modules["rkllama.api.callback"]
@@ -31,7 +32,7 @@ def board(env, monkeypatch):
         if tag == "reject":
             return
         n = len(tokens)
-        tag = tag or "reset"  # the worker's reset run carries no tag
+        tag = tag or "reset"  # the reset run of the worker has no tag
         state["runs"].append((tag, n))
         last_run, state["last_run"] = state["last_run"], (inference_mode, n)
         if inference_mode == generate and last_run == (hidden, n):
@@ -39,7 +40,7 @@ def board(env, monkeypatch):
             raise RuntimeError("RKLLM_ASSERT(lctx.inp_out_ids ...) failed")
         original_run(self, inference_mode, model_input_type, (n, tag), options)
         if inference_mode == hidden:
-            # A hidden-layer run reports a hidden state, not text
+            # The run of the harness adds text and metrics, also for an embedding
             callback.global_text.clear()
             callback.global_metrics.clear()
             if tag != "novector":
@@ -113,7 +114,8 @@ def test_a_prompt_rejected_before_the_runtime_leaves_the_embedding_last(env, boa
 
 
 def test_an_embedding_without_a_vector_resets_before_any_inference(env, board):
-    """Its length is unknown, so it may equal the inference's."""
+    """The worker does not know the length of this embedding, so it can be that of the inference."""
+    # Kept in a variable, because the worker skips a task whose reader is closed
     embedding = _embedding(env, EMBEDDED, "novector")
     inference = _inference(env, EMBEDDED + 1, "n")
     _run_tasks(env)
@@ -130,8 +132,8 @@ def test_an_embedding_without_a_vector_resets_before_any_inference(env, board):
     (None, "TOKEN", 16, False),       # the last run was not an embedding
     (16, "TOKEN", 16, True),
     (16, "TOKEN", 17, False),
-    (-1, "TOKEN", 17, True),          # unknown embedding length
-    (16, "MULTIMODAL", None, True),   # the prefill length is not known in the worker
+    (-1, "TOKEN", 17, True),          # an embedding of unknown length
+    (16, "MULTIMODAL", None, True),   # the worker does not know the length of the prompt
 ])
 def test_needs_reset_after_embedding(env, embedding_tokens, input_type, prompt_tokens, expected):
     worker_mod = env.worker_mod
