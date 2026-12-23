@@ -208,6 +208,13 @@ Enter selection (1-2):
 - `/api/show`, `.gguf` model: `model_info` has no `<family>.context_length`. llama-server sets the context (`config.ini`, else its own default) and rkllama does not know it, so it reports none rather than a wrong number. Ollama reports the trained length from the GGUF file here; a client that needs the key falls back to its own default.
 - `/api/ps` (and `/current_models`): `context_length` is the context a loaded `.rkllm` model runs with. For a loaded `.gguf` or RKNN model the context is unknown to rkllama and the field is left out, never `null` (Ollama types it as an integer and does not require it).
 
+## Other fields of /api/ps
+
+- `expires_at`, `loaded_at` and `last_call` are RFC 3339 times with the UTC offset of the server. `loaded_at`, `last_call`, `base_domain_id` and `loaded_by` are rkllama fields.
+- `size_vram` always equals `size`. The NPU uses the system memory, so there is no separate value to report. For a `.gguf` model, rkllama does not know which part of the model runs on the NPU.
+- `digest` is always an empty string. The commands `ollama ps` and `ollama list` of Ollama v0.40.21 read its first 12 characters, so they do not work with rkllama while a model is listed.
+- For an RKNN model, `parameter_size` and `quantization_level` are `"Unknown"`.
+
 ## Fields of the embed routes
 
 For an rkllm model, each embed route reads one text field, as in Ollama v0.40.21 (`server/routes.go`, `EmbedHandler` and `EmbeddingsHandler`; `middleware/openai.go`, `EmbeddingsMiddleware`). It ignores the text field of the other routes. For a `.gguf` model, see "Generate and embed with .gguf models".

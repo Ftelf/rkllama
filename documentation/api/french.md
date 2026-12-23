@@ -188,6 +188,7 @@ GET /current_models
         "name": "qwen2.5:3b",
         "model": "qwen2.5:3b",
         "size": 3606720000,
+        "size_vram": 3606720000,
         "digest": "",
         "details": {
           "parent_model": "",
@@ -197,11 +198,11 @@ GET /current_models
           "parameter_size": "3B",
           "quantization_level": "Q8_0"
         },
-        "expires_at": "2026-12-07 11:30:00.000000",
+        "expires_at": "2026-12-07T11:30:00.000+01:00",
         "context_length": 4096,
-        "loaded_at": "2026-12-07 11:00:00.000000",
+        "loaded_at": "2026-12-07T11:00:00.000+01:00",
         "base_domain_id": [0],
-        "last_call": "2026-12-07 11:00:00.000000",
+        "last_call": "2026-12-07T11:00:00.000+01:00",
         "loaded_by": "curl/8.5.0"
       }
     ]

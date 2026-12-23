@@ -432,6 +432,12 @@ def unload_models_route():
     variables.worker_manager_rkllm.stop_all(reason="api")
     return jsonify({"message": "Models successfully unloaded!"}), 200
 
+def _rfc3339(local_time):
+    """A naive local time as text with its offset from UTC. Milliseconds, because `rkllama_client ps`
+    has 30 characters for the value."""
+    return local_time.astimezone().isoformat(timespec="milliseconds")
+
+
 @app.route('/current_models', methods=['GET'])
 @app.route('/api/ps', methods=['GET'])
 def get_current_models():
@@ -471,7 +477,9 @@ def get_current_models():
                     "name": model,
                     "model": model,
                     "size": worker_model_info.size,
-                    "digest": models_info[model]["digest"] if model in models_info.keys() else None,
+                    # The NPU uses the system memory, so there is no separate value
+                    "size_vram": worker_model_info.size,
+                    "digest": models_info[model]["digest"] if model in models_info.keys() else "",
                     "details": {
                         "parent_model": "",
                         "format": models_info[model]["details"]["format"] if model in models_info.keys() else "rknn",
@@ -479,14 +487,14 @@ def get_current_models():
                         "families": [
                             models_info[model]["details"]["family"] if model in models_info.keys() else "rockchip"
                         ],
-                        "parameter_size": models_info[model]["details"]["parameter_size"] if model in models_info.keys() else None,
-                        "quantization_level": models_info[model]["details"]["quantization_level"] if model in models_info.keys() else None
+                        "parameter_size": models_info[model]["details"]["parameter_size"] if model in models_info.keys() else "Unknown",
+                        "quantization_level": models_info[model]["details"]["quantization_level"] if model in models_info.keys() else "Unknown"
                     },
-                    "expires_at": worker_model_info.expires_at.strftime('%Y-%m-%d %H:%M:%S.%f'),
+                    "expires_at": _rfc3339(worker_model_info.expires_at),
                     "context_length": worker_model_info.num_ctx,
-                    "loaded_at": worker_model_info.loaded_at.strftime('%Y-%m-%d %H:%M:%S.%f'),
+                    "loaded_at": _rfc3339(worker_model_info.loaded_at),
                     "base_domain_id": worker_model_info.base_domain_id,
-                    "last_call": worker_model_info.last_call.strftime('%Y-%m-%d %H:%M:%S.%f'),
+                    "last_call": _rfc3339(worker_model_info.last_call),
                     "loaded_by": getattr(worker_model_info, 'loaded_by', 'unknown')
                     }
         if model_info["context_length"] is None:
