@@ -23,21 +23,15 @@ class MMSTTSModelRKNN:
         model_path: str,
     ):
 
-        # Get encoder, decoder and configuration 
         encoder, decoder, vocab = self.find_model_files(model_path)
 
-        # Prepare the RKNN runtime model
-        # Encoder
         self.encoder_rknn = model_runtime[encoder]
         self.decoder_rknn = model_runtime[decoder]
         
-        # Save the vocab of the  model
         self.vocab= self.read_json_file(vocab)
 
-        # Save the model directory
         self.model_path = model_path
 
-        # Load Inputs and Outputs of the models
         self.load_inputs_outputs_from_rknn_models()
     
 
@@ -49,14 +43,13 @@ class MMSTTSModelRKNN:
         :param file_path: Path to the JSON file
         :return: Parsed Python object (dict, list, etc.) or None if error
         """
-        # Check if file exists
         if not os.path.isfile(file_path):
             print(f"Error: File '{file_path}' not found.")
             return None
 
         try:
             with open(file_path, 'r', encoding='utf-8') as file:
-                data = json.load(file)  # Parse JSON into Python object
+                data = json.load(file)
                 return data
         except json.JSONDecodeError as e:
             print(f"Error: Invalid JSON format. Details: {e}")
@@ -82,16 +75,12 @@ class MMSTTSModelRKNN:
             raise NotADirectoryError(f"Not a directory: {dir_path}")
 
         
-        # Search for the encoder model
         encoder_rknn = self.get_rknn_model_path(os.path.join(dir_path, "encoder"))
 
-        # Search for the decoder model
         decoder_rknn = self.get_rknn_model_path(os.path.join(dir_path, "decoder"))
 
-        # Search for the vocab of the model
         vocab = os.path.join(dir_path, "mms_tts.json")
 
-        # Return the files    
         return ( encoder_rknn, decoder_rknn, vocab)
     
     def get_rknn_model_path(self, dir_path) -> str:
@@ -104,21 +93,17 @@ class MMSTTSModelRKNN:
 
         model_rknn = None
 
-        # Search for the rknn model
         for name in os.listdir(dir_path):
             path = os.path.join(dir_path, name)
             if not os.path.isfile(path):
-                # Skip dictionaries
                 continue
 
-            # Check the current file in the directoty loop
             ext = os.path.splitext(name)[1].lower()
             if ext == ".rknn":
                 if not model_rknn:
                     model_rknn = path
                     break
 
-        # Return the model    
         return model_rknn
 
     def load_inputs_outputs_from_rknn_models(self):
@@ -127,24 +112,19 @@ class MMSTTSModelRKNN:
 
         """
 
-        # Get inputs and outputs from encoder
         encoder_runtime = self.encoder_rknn.rknn_runtime
         n_input_encoder, n_output_encoder = encoder_runtime.get_in_out_num()
 
-        # Get inputs and outputs from decoder without past
         decoder_runtime = self.decoder_rknn.rknn_runtime
         n_input_decoder, n_output_decoder = decoder_runtime.get_in_out_num()
 
-        # Get the inputs and outputs name in the order expected by the model
         self.decoder_rknn_order_inputs_names = [ decoder_runtime.get_tensor_attr(i, is_output=False).name.decode("utf-8") for i in range(n_input_decoder) ]
         self.decoder_rknn_order_output_names = [ decoder_runtime.get_tensor_attr(i, is_output=True).name.decode("utf-8") for i in range(n_output_decoder) ]
 
-        # Get the max lenght allowed by the encoder and decoder
         self.max_length = encoder_runtime.get_tensor_attr(0, is_output=False).dims[1]
 
 
     def release_rknn_models(self):
-        # Release resources from RKNN
         self.encoder_rknn.release()
         self.decoder_rknn.release()
         
@@ -222,27 +202,21 @@ class MMSTTSModelRKNN:
 
     def generate_speech(self, input,voice = None,response_format = None,stream_format = None,speed = None) -> tuple[bytes, str]:
     
-        # Prepare input for the model
         input_ids_array, attention_mask_array = self.preprocess_input(input)
 
-        # Encode
         encoder_start = time.time()
         log_duration, input_padding_mask, prior_means, prior_log_variances = self.run_encoder(input_ids_array, attention_mask_array)
         logger.debug(f"Encoder time: {(time.time() - encoder_start):.2f}s")
 
-        # Middle process
         attn, output_padding_mask, predicted_lengths_max_real = self.middle_process(log_duration, input_padding_mask)
 
-        # Decode
         decoder_start = time.time()
         waveform = self.run_decoder(attn, output_padding_mask, prior_means, prior_log_variances)
         logger.debug(f"Decoder time: {(time.time() - decoder_start):.2f}s")
 
-        # Generate a temp output wav file
         temp_output_path = f"{self.model_path}/{uuid.uuid4()}.wav"
         sf.write(file=temp_output_path, data=np.array(waveform[0][:predicted_lengths_max_real * 256]), samplerate=16000)
 
-        # Return the audio in bytes format
         return convert_wav_to_bytes(temp_output_path, "wav") 
 
 
@@ -254,19 +228,15 @@ def convert_wav_to_bytes(wav_path: str, output_format: str) -> tuple[bytes, str]
         audio_bytes   : Converted audio buffer
     """
 
-    # Check supported formats
     output_format = output_format.lower()
     supported = {"mp3", "opus", "aac", "flac", "pcm", "wav"}
     if output_format not in supported:
         raise ValueError(f"Unsupported format: {output_format}")
 
-    # Load WAV
     audio = AudioSegment.from_wav(wav_path)
     
-    # Delete file from filesystem. ALready loaded in memory AudioSegment
     os.remove(wav_path)
 
-    # Out buffer bytes
     out_buffer = io.BytesIO()
 
     if output_format == "wav":
@@ -293,5 +263,4 @@ def convert_wav_to_bytes(wav_path: str, output_format: str) -> tuple[bytes, str]
         out_buffer.write(audio.raw_data)
         media_type = "audio/pcm"
 
-    # Return the audio bytes
     return out_buffer.getvalue(), media_type
