@@ -13,12 +13,14 @@ def launched(monkeypatch, tmp_path):
     domains). If it is empty, llama-server starts."""
     _, worker_mod = _fresh_worker_module()
     envs = []
+    cmds = []
 
     class FakePopen:
         pid = 4242
 
         def __init__(self, cmd, env=None, **kwargs):
             envs.append(env)
+            cmds.append(cmd)
 
         def kill(self):
             pass
@@ -41,7 +43,7 @@ def launched(monkeypatch, tmp_path):
         workers.append(worker)
         return worker
 
-    yield types.SimpleNamespace(module=worker_mod, envs=envs, results=results, model_dir=tmp_path, new_worker=new_worker)
+    yield types.SimpleNamespace(module=worker_mod, envs=envs, cmds=cmds, results=results, model_dir=tmp_path, new_worker=new_worker)
     for worker in workers:
         worker.task_queue.close()
         worker.task_queue.join_thread()
@@ -74,6 +76,32 @@ def test_a_custom_domain_in_the_model_config_is_ignored_and_other_variables_pass
     env = launched.envs[0]
     assert env["RKNPU_DOMAINS"] == "9"
     assert env["LD_LIBRARY_PATH"] == "/fake/lib"
+
+
+def test_llama_server_starts_with_one_slot(launched):
+    _run(launched, [9])
+
+    assert launched.envs[0]["LLAMA_ARG_N_PARALLEL"] == "1"
+
+
+@pytest.mark.parametrize("key", ["LLAMA_ARG_N_PARALLEL", "llama_arg_n_parallel"])
+def test_the_model_config_replaces_the_slot_default(launched, key):
+    (launched.model_dir / "config.ini").write_text(f"[ENV]\n{key} = 4\n")
+
+    _run(launched, [9])
+
+    assert launched.envs[0]["LLAMA_ARG_N_PARALLEL"] == "4"
+
+
+def test_parallel_in_the_model_config_reaches_the_command_line(launched):
+    """llama-server applies its command line after its environment (rk-llama.cpp, common/arg.cpp,
+    common_params_parse_ex), so the argument wins over the slot default."""
+    (launched.model_dir / "config.ini").write_text("[ARGS]\nparallel = -1\n")
+
+    _run(launched, [9])
+
+    cmd = launched.cmds[0]
+    assert cmd[cmd.index("--parallel") + 1] == "-1"
 
 
 def test_the_retry_with_more_domains_sends_a_longer_clean_list(launched, monkeypatch):
