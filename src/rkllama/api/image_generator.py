@@ -156,26 +156,19 @@ class RKNN2Model:
     """ Wrapper for running RKNPU2 models """
 
     def __init__(self, model_dir : str, unload_after_first_call : bool = True):
-        
-        # Ensure the model exists
         assert os.path.exists(model_dir) and os.path.exists(os.path.join(model_dir, "model.rknn"))
         
-        # Save the model path and config
         self.model_dir = os.path.join(model_dir, "model.rknn")
         self.config = json.load(open(os.path.join(model_dir, "config.json")))
         self.modelname = self.model_dir.split("/")[-1]
         
-        # Only cretae the RKNNLite object without loading it
         self.rknnlite = RKNNLite()
         
-        # Variables to control the load of the model (to save memory in the pipeline)
         self.loaded = False
         self.unload_after_first_call = unload_after_first_call
 
 
     def __call__(self, **kwargs) -> List[np.ndarray]:
-       
-        # Load the model if not yet loaded
         if not self.loaded:
             self.load_model()      
         
@@ -200,18 +193,15 @@ class RKNN2Model:
                 f"dtype={getattr(input_np, 'dtype', None)}"
             )
 
-        # Call the RKNN model wit the input
         results = self.rknnlite.inference(inputs=input_list_np, data_format='nchw')
         if results is None:
             raise RuntimeError("RKNN inference returned no outputs.")
         for res in results:
             print(f"Output shape: {res.shape}")
         
-        # Unload the model automatically if requried
         if self.unload_after_first_call:
            self.unload_model()
         
-        # Return the result
         return results
 
     
@@ -219,19 +209,16 @@ class RKNN2Model:
         
         logger.info(f"Loading model: {self.model_dir}")
         
-        # Take the init time
         start = time.time()
         
         # Load the model and run time of RKNN
         self.rknnlite.load_rknn(self.model_dir)
         self.rknnlite.init_runtime(core_mask=RKNNLite.NPU_CORE_AUTO)
         
-        # Take the finish time
         load_time = time.time() - start
         
         logger.info(f"Load Done. Took {load_time:.1f} seconds.")
         
-        # Set the loaded flag
         self.loaded = True
 
     
@@ -239,18 +226,14 @@ class RKNN2Model:
         
         logger.info(f"Unloading model: {self.model_dir}")
         
-        # Take the init time
         start = time.time()
         
-        # Unload the model
         self.rknnlite.release()
         
-        # Take the finish time
         load_time = time.time() - start
         
         logger.info(f"Unload Done. Took {load_time:.1f} seconds.")
         
-        # Set the loaded flag
         self.loaded = False
 
 
@@ -379,7 +362,6 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
             batch_size = prompt_embeds.shape[0]
 
         if prompt_embeds is None:
-            # tokenizer and  text_encoder
             if isinstance(self, TextualInversionLoaderMixin):
                 prompt = self.maybe_convert_prompt(prompt, self.tokenizer)
 
@@ -406,11 +388,9 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
        
             prompt_embeds = self.text_encoder(input_ids=text_input_ids.to(device).numpy().astype(np.float32))
 
-            # Initialize the optional second embeds
             text_embeds = None
             
             if self.text_encoder_2:
-                # tokenizer_2 and  text_encoder_2
                 text_inputs_2 = self.tokenizer_2(
                     prompt,
                     padding="max_length",
@@ -434,7 +414,6 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         
                 text_embeds = self.text_encoder_2(input_ids=text_input_ids_2.to(device).numpy().astype(np.float32))
 
-        # Return the two embeddings
         return prompt_embeds, text_embeds
 
     # Copied from diffusers.pipelines.stable_diffusion.pipeline_stable_diffusion.StableDiffusionPipeline.encode_image
@@ -545,7 +524,6 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         elif latents.shape != shape:
             raise ValueError(f"Unexpected latents shape, got {latents.shape}, expected {shape}")
 
-        # scale the initial noise by the standard deviation required by the scheduler
         latents = latents * np.float64(self.scheduler.init_noise_sigma)
         return latents
 
@@ -570,7 +548,7 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         emb = w[:, None] * emb[None, :]
         emb = np.concatenate([np.sin(emb), np.cos(emb)], axis=1)
 
-        if embedding_dim % 2 == 1:  # zero pad
+        if embedding_dim % 2 == 1:
             emb = np.pad(emb, [(0, 0), (0, 1)])
 
         assert emb.shape == (w.shape[0], embedding_dim)
@@ -578,17 +556,11 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
 
     # Copied from diffusers.pipelines.stable_diffusion.pipeline_stable_diffusion.StableDiffusionPipeline.prepare_extra_step_kwargs
     def prepare_extra_step_kwargs(self, generator, eta):
-        # prepare extra kwargs for the scheduler step, since not all schedulers have the same signature
-        # eta (η) is only used with the DDIMScheduler, it will be ignored for other schedulers.
-        # eta corresponds to η in DDIM paper: https://huggingface.co/papers/2010.02502
-        # and should be between [0, 1]
-
         accepts_eta = "eta" in set(inspect.signature(self.scheduler.step).parameters.keys())
         extra_step_kwargs = {}
         if accepts_eta:
             extra_step_kwargs["eta"] = eta
 
-        # check if the scheduler accepts generator
         accepts_generator = "generator" in set(inspect.signature(self.scheduler.step).parameters.keys())
         if accepts_generator:
             extra_step_kwargs["generator"] = generator
@@ -807,13 +779,11 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
                 "Passing `callback_steps` as an input argument to `__call__` is deprecated, consider use `callback_on_step_end`",
             )
 
-        # 0. Default height and width to unet
         height = height or self.unet.config.sample_size * self.vae_scale_factor
         width = width or self.unet.config.sample_size * self.vae_scale_factor
         original_size = (height, width)
         target_size = (height, width)
 
-        # 1. Check inputs. Raise error if not correct
         self.check_inputs(
             prompt,
             height,
@@ -828,7 +798,6 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         self._clip_skip = clip_skip
         self._cross_attention_kwargs = cross_attention_kwargs
 
-        # 2. Define call parameters
         if prompt is not None and isinstance(prompt, str):
             batch_size = 1
         elif prompt is not None and isinstance(prompt, list):
@@ -839,7 +808,6 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
             generator = np.random.RandomState()
         device = self._execution_device
 
-        # 3. Encode input prompt
         lora_scale = (
             self.cross_attention_kwargs.get("scale", None) if self.cross_attention_kwargs is not None else None
         )
@@ -866,12 +834,10 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         text_embeds = text_embeds_np[0] if text_embeds_np else None
         
           
-        # 4. Prepare timesteps
         timesteps, num_inference_steps = retrieve_timesteps(
             self.scheduler, num_inference_steps, device, timesteps, original_inference_steps=original_inference_steps
         )
 
-        # 5. Prepare latent variable
         num_channels_latents = self.unet.config["in_channels"]
         latents = self.prepare_latents(
             batch_size * num_images_per_prompt,
@@ -889,43 +855,33 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         # Adapted from diffusers to extend it for other runtimes than ORT
         timestep_dtype = np.int64
 
-        # 6. Get Guidance Scale Embedding
         w = np.full(bs, guidance_scale - 1, dtype=prompt_embeds.dtype)
         w_embedding = self.get_guidance_scale_embedding(
             w, embedding_dim=self.unet.config["time_cond_proj_dim"], dtype=prompt_embeds.dtype
         )
 
-        # 7. Prepare added time ids if required
         if self.text_encoder_2:
             text_encoder_projection_dim = self.text_encoder_2.config["projection_dim"]
             time_ids = self._get_add_time_ids(
                 original_size,
-                (0, 0), # crops_coords_top_left
+                (0, 0),
                 target_size,
                 dtype=torch.float32,
                 text_encoder_projection_dim=text_encoder_projection_dim,
             )
             time_ids = time_ids.to(device).repeat(batch_size * num_images_per_prompt, 1)
 
-        # 8. LCM MultiStep Sampling Loop:
         num_warmup_steps = len(timesteps) - num_inference_steps * self.scheduler.order
         self._num_timesteps = len(timesteps)
         
-        # Begin image generation
         inference_start = time.time()
         with self.progress_bar(total=num_inference_steps) as progress_bar:
             for i, t in enumerate(timesteps):
-                # Auxiliary calculations
                 timestep = np.array([t], dtype=timestep_dtype)
 
-                # model prediction (v-prediction, eps, x)
                 if self.text_encoder_2:
-                   # LCM SSD1B
-
-                   # Auxiliary calculations
                    hidden_state = np.concatenate([prompt_embeds, text_embeds_np[1]], axis=-1)
 
-                   # Run the model
                    model_pred = self.unet(
                       sample=latents,
                       timestep=timestep,
@@ -936,9 +892,6 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
                    )[0]
                 
                 else:
-                   # LCM SSD 1.5
-
-                   # Run the model
                    model_pred = self.unet(
                       sample=latents,
                       timestep=timestep,
@@ -946,10 +899,8 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
                       timestep_cond=w_embedding
                    )[0]
                 
-                # compute the previous noisy sample x_t -> x_t-1
                 latents, denoised = self.scheduler.step(torch.from_numpy(model_pred), t, torch.from_numpy(latents), return_dict=False)
                 latents, denoised = latents.numpy(), denoised.numpy()
-                # call the callback, if provided
                 if i == len(timesteps) - 1 or ((i + 1) > num_warmup_steps and (i + 1) % self.scheduler.order == 0):
                     progress_bar.update()
                     if callback is not None and i % callback_steps == 0:
@@ -962,15 +913,12 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         # Unload the UNET model for memory saving
         self.unet.unload_model()
 
-        #denoised = denoised.to(prompt_embeds.dtype)
         decode_start = time.time()
         if not output_type == "latent":
             denoised /= self.vae_decoder.config["scaling_factor"]
-            # it seems likes there is a strange result for using half-precision vae decoder if batchsize>1
             image = np.concatenate(
                 [self.vae_decoder(latent_sample=denoised[i : i + 1])[0] for i in range(denoised.shape[0])]
             )
-            # image, has_nsfw_concept = self.run_safety_checker(image)
             has_nsfw_concept = None  # skip safety checker
         else:
             image = denoised
@@ -1001,14 +949,10 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         do_denormalize: Optional[List[bool]] = None,
         ):
         def numpy_to_pil(images: np.ndarray):
-            """
-            Convert a numpy image or a batch of images to a PIL image.
-            """
             if images.ndim == 3:
                 images = images[None, ...]
             images = (images * 255).round().astype("uint8")
             if images.shape[-1] == 1:
-                # special case for grayscale (single channel) images
                 pil_images = [Image.fromarray(image.squeeze(), mode="L") for image in images]
             else:
                 pil_images = [Image.fromarray(image) for image in images]
@@ -1016,9 +960,6 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
             return pil_images
         
         def denormalize(images: np.ndarray):
-            """
-            Denormalize an image array to [0,1].
-            """
             return np.clip(images / 2 + 0.5, 0, 1)
     
         if not isinstance(image, np.ndarray):
@@ -1053,7 +994,6 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
 def generate_image(model_dir, prompt, size, seed, num_inference_steps, guidance_scale):
     logger.info(f"Setting random seed to {seed}")
 
-    # load scheduler from /scheduler/scheduler_config.json
     scheduler_config_path = os.path.join(model_dir, "scheduler/scheduler_config.json")
     with open(scheduler_config_path, "r") as f:
         scheduler_config = json.load(f)
@@ -1094,5 +1034,4 @@ def generate_image(model_dir, prompt, size, seed, num_inference_steps, guidance_
         generator=np.random.RandomState(seed),
     )
 
-    # Return the image
     return image["images"][0]
