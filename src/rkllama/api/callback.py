@@ -17,8 +17,9 @@ def callback_impl(result, userdata, status):
         
         prefill_tokens = result.contents.perf.prefill_tokens
         generate_tokens = result.contents.perf.generate_tokens
-        prefill_time_ms = int(result.contents.perf.prefill_time_ms) # Float to Int for compliance Ollama Pyhton package
-        generate_time_ms = int(result.contents.perf.generate_time_ms) # Float to Int for compliance Ollama Pyhton package
+        # Ollama durations are integers (api/types.go, Metrics)
+        prefill_time_ms = int(result.contents.perf.prefill_time_ms)
+        generate_time_ms = int(result.contents.perf.generate_time_ms)
 
         global_metrics.clear()
         global_metrics.append(prefill_tokens)
@@ -49,7 +50,7 @@ def callback_impl(result, userdata, status):
                     print(decoded_text, end='')
                     split_byte_data = bytes(b"")
                 except UnicodeDecodeError:
-                    # Handle incomplete UTF-8 sequences
+                    # A token can end inside a UTF-8 character: keep its bytes for the next token
                     split_byte_data += text_bytes
             else:
                 if split_byte_data:
@@ -59,7 +60,6 @@ def callback_impl(result, userdata, status):
                         print(decoded_text, end='')
                         split_byte_data = bytes(b"")
                     except UnicodeDecodeError:
-                        # Still incomplete, keep for next time
                         pass
             
             if result and result.contents and result.contents.last_hidden_layer.hidden_states and result.contents.last_hidden_layer.embd_size > 0:
@@ -85,5 +85,5 @@ def callback_impl(result, userdata, status):
             
         sys.stdout.flush() 
 
-    # Success return required for new callback sgtructure convertion
+    # 0: continue the inference (rkllm.h, LLMResultCallback)
     return 0      

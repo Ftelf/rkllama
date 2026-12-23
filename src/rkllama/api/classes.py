@@ -9,6 +9,7 @@ PROMPT_TEXT_POSTFIX = "<|im_end|><|im_start|>assistant"
 library_path = importlib.resources.files("rkllama.lib") / "librkllmrt.so"
 rkllm_lib = ctypes.CDLL(library_path)
 
+# Values, fields and field order of the constants and structures: rkllm.h of RKLLM runtime 1.3.1
 RKLLM_Handle_t = ctypes.c_void_p
 userdata = ctypes.c_void_p(None)
 
