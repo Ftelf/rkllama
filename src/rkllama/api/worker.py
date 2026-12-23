@@ -818,54 +818,45 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
 
 
 def run_rknn_process(name, task, model_input):
-    
+    """Run the task in a new process and return its result. Raises TimeoutError if no result comes
+    within max_seconds_waiting_worker_response, and RuntimeError if the process exits without a
+    result."""
+    if task != WORKER_TASK_GENERATE_IMAGE:
+        raise RuntimeError(f"Unknown task: {task}")
+
+    logger.info(f"Running image generator for model {name}...")
+    timeout = int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))
+    parent_pipe, child_pipe = Pipe()
+    rknn_process = Process(target=run_image_generator, args=(model_input,child_pipe,))
+    rknn_process.start()
+
+    child_pipe.close()
+
     try:
-
-        if task == WORKER_TASK_GENERATE_IMAGE:
-            logger.info(f"Running image generator for model {name}...")
-            parent_pipe, child_pipe = Pipe()
-
-            rknn_process = Process(target=run_image_generator, args=(model_input,child_pipe,))
-
-            rknn_process.start() 
-
-            if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
-                img = parent_pipe.recv()
-
-                parent_pipe.close()
-            else:
-                logger.error(f"No response received by the internal process of the Worker of the model {name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
-                rknn_process.terminate()
-
-                parent_pipe.close()
-
-                return None
-
-            
-            rknn_process.terminate()
-
-            return img
-
-        else:
-            logger.error(f"Unknown task: {task}")
-            return None
-            
-    except Exception as e:
-        logger.error(f"Failed executing task the rknn process for model '{name}' for task '{task}': {str(e)}")
+        # The sentinel, because a process that another thread forked before the close() above holds a
+        # copy of child_pipe, and the pipe then does not show that the image process died
+        if not wait([parent_pipe, rknn_process.sentinel], timeout):
+            logger.error(f"No image received from the process of the model {name} in {timeout} seconds.")
+            raise TimeoutError(f"The image generation of model '{name}' did not finish within {timeout} seconds.")
         try:
-            parent_pipe.close()
-        except:
-            pass    
-        try:
-            child_pipe.close()
-        except:
-            pass    
-        return None
+            if not parent_pipe.poll():
+                raise EOFError
+            return parent_pipe.recv()
+        except (EOFError, OSError) as e:
+            rknn_process.join(DEAD_WORKER_EXIT_WAIT_SECONDS)
+            logger.error(f"The image generation of model {name} failed: its process exited "
+                         f"(exitcode={rknn_process.exitcode}) without an image.")
+            raise RuntimeError(f"The image generation of model '{name}' failed. Check the rkllama server log.") from e
+    finally:
+        parent_pipe.close()
+        rknn_process.terminate()
+        rknn_process.join(DEAD_WORKER_EXIT_WAIT_SECONDS)
 
 
 # Limit of the wait for a worker process to exit after its request pipe closed without a result.
-# The wait holds _load_lock, so it also delays the loads and unloads of other models. Measured on
-# RK3588 with a killed RKLLM worker (2.9 GB model): it exited about 1 s after its pipe closed.
+# For a loaded worker, the wait holds _load_lock, so it also delays the loads and unloads of other
+# models. Measured on RK3588 with a killed RKLLM worker (2.9 GB model): it exited about 1 s after its
+# pipe closed.
 DEAD_WORKER_EXIT_WAIT_SECONDS = 3
 
 
@@ -1835,9 +1826,9 @@ class WorkerManager:
 
 
 
-    def generate_image(self, model_name,model_dir, prompt, size, num_images, seed, num_inference_steps, guidance_scale) -> None:
-        """Generate the images one after the other, each in a new process (run_rknn_process). Returns
-        None if one of them fails."""
+    def generate_image(self, model_name,model_dir, prompt, size, num_images, seed, num_inference_steps, guidance_scale):
+        """Generate the images one after the other, each in a new process. Raises like
+        run_rknn_process if one of them fails."""
 
         image_list = []
 
@@ -1851,12 +1842,7 @@ class WorkerManager:
 
             model_input = (model_dir, prompt, size, seed, num_inference_steps, guidance_scale)
 
-            image_base = run_rknn_process(model_name, WORKER_TASK_GENERATE_IMAGE,model_input)  
-
-            if not image_base: 
-                return None
-
-            image_list.append(image_base)    
+            image_list.append(run_rknn_process(model_name, WORKER_TASK_GENERATE_IMAGE,model_input))
     
         return image_list
 

@@ -344,7 +344,8 @@ An error that ends a chat, completion or embedding request before its answer sta
 | Prompt longer than the context (`/v1/chat/completions`) | 400 | `invalid_request_error` | `"messages"` | `null` |
 | Prompt longer than the context (`/v1/completions`) | 400 | `invalid_request_error` | `"prompt"` | `null` |
 | The worker reported an error, or exited without a result (non-stream answer, or a stream before its first token; also the RKNN audio routes. After a worker exited, the next request loads the model again) | 500 | `api_error` | `null` | `null` |
-| Worker timeout (see "Worker timeouts"; also the RKNN audio routes) | 504 | `api_error` | `null` | `"timeout"` |
+| An image could not be generated (`/v1/images/generations`; message `The image generation of model '<model>' failed. Check the rkllama server log.`) | 500 | `api_error` | `null` | `null` |
+| Worker timeout (see "Worker timeouts"; also the RKNN audio routes and `/v1/images/generations`) | 504 | `api_error` | `null` | `"timeout"` |
 | The client closed its connection before a non-stream chat or completion answer of an rkllm model was complete (see "A client that disconnects before the answer is complete"; nobody reads this answer) | 499 | `api_error` | `null` | `null` |
 | Embedding input too long with `"truncate": false` | 400 | `invalid_request_error` | `"input"` | `null` |
 | Embedding failed, or the worker closed its connection | 500 | `api_error` | `null` | `null` |
@@ -406,7 +407,9 @@ Each loaded model answers through its own worker process. When the worker sends 
 - `/api/generate`, `/api/chat` with `"stream": false`, and with `"stream": true` when no token was sent yet: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`, never the timeout text as the model's answer. Text generated before the timeout is dropped: a non-stream answer is complete or an error.
 - `/v1/chat/completions`, `/v1/completions`, under the same conditions: the OpenAI error object below.
 - `/api/embed`, `/api/embeddings`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}`. With a list `input`, a timeout on any entry fails the whole request (no partial list of vectors) and the entries after it are not sent.
-- `/v1/embeddings`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, and the `/v1` routes above (non-stream, or a stream before its first token): an OpenAI error object, `{"error": {"message": "...", "type": "api_error", "param": null, "code": "timeout"}}`.
+- `/v1/embeddings`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`, and the `/v1` routes above (non-stream, or a stream before its first token): an OpenAI error object, `{"error": {"message": "...", "type": "api_error", "param": null, "code": "timeout"}}`.
+
+`/v1/images/generations` has no worker that stays loaded. It starts a new process for each image, and the limit holds for each image. A process that reaches the limit is stopped.
 
 `.gguf` models are outside this section: their requests are proxied to llama-server with a fixed connect/read timeout of 120 s, which `max_seconds_waiting_worker_response` does not change. The key still bounds the wait for a free model slot and for llama-server to start.
 
