@@ -1881,7 +1881,6 @@ class WorkerManager:
                 
 
 
-# Class to manage the information for running RKLLM models
 class WorkerModelInfo:
     def __init__(self, model_name, base_domain_id, loaded_by=None):
         self.model = model_name
@@ -1896,7 +1895,6 @@ class WorkerModelInfo:
         self.num_ctx = None
                         
       
-# Class to manage the information for running RKLLM models
 class Worker:
     def __init__(self, model_name, base_domain_id, loaded_by=None):
         self.worker_model_info = WorkerModelInfo(model_name=model_name, base_domain_id=base_domain_id, loaded_by=loaded_by)
@@ -1917,31 +1915,21 @@ class Worker:
             Creates the process of the worker
             """
 
-            # Create the Queue to return the result of the creation of the worker
             result_queue = Queue()
 
-            ## Llama.cpp GGUF case
             if is_gguf_model(self.worker_model_info.model):
                 
                 try:
-                    # GGUF (Llama.cpp)
-                    # Not need a separate process like rkllm models does
                     # Iterate over only one available iommu domains and increase the number if required (llama.cpp may need more than one domain to work depending of the model)
                     domains_assigned = []
                     for domain in base_domain_ids:
-                        # Assign the current domain to the worker
                         domains_assigned.append(domain)
-                        # Update the domains used in the worker info
                         self.worker_model_info.base_domain_id = domains_assigned
-                        # Create the process
                         logger.debug(f"Trying to create the process for the worker for model {self.worker_model_info.model} with IOMMU domains {domains_assigned}")
                         self.process = run_llama_cpp_model_server(self.worker_model_info.model, model_dir,model_path,self.worker_model_info.llama_cpp_port,domains_assigned)
-                        # CHeck if load fail because need more base domains
                         if isinstance(self.process, int) and self.process == -1:
-                            # More base domains needed
                             continue
 
-                        # Exit the loop
                         break
                     else:
                         # Every try ran out of memory: the offered domains are all used up. Do not
@@ -1950,7 +1938,6 @@ class Worker:
                         logger.error(f"Cannot load the GGUF model {self.worker_model_info.model}: its weights do not fit the NPU domains {domains_assigned} (each holds about 2 GiB). Free NPU domains (max_number_models_loaded_in_memory) and load it again.")
                         return False
 
-                    # SUccess
                     return True
 
                 except:
@@ -1960,20 +1947,15 @@ class Worker:
                         self.process.wait(timeout=5)
                     return False
                 
-            # RKLLM and RKNN normal workflow
             if is_rkllm_model(self.worker_model_info.model): 
                 self.worker_model_info.num_ctx = context_length_from_options(options)
-                # RKLLM
                 self.process = Process(target=run_rkllm_worker, args=(self.worker_model_info.model, self.task_queue, result_queue, model_path, model_dir, options, base_domain_ids[0]))
             
             else:
-                # RKNN
                 self.process = Process(target=run_rknn_worker, args=(self.worker_model_info.model, self.task_queue, result_queue, model_dir, options))
                 
-            # Start the worker
             self.process.start() 
 
-            # Wait to confirm initialization
             try:
                 creation_status = result_queue.get(timeout=int(rkllama.config.get('model', 'max_seconds_waiting_worker_response')))
                 result_queue.close()
