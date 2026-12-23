@@ -862,13 +862,11 @@ def show_model_info():
         })
     
     if model_file.endswith(".gguf"):
-        # llama-server sets a GGUF model's context (config.ini, else its own default);
-        # rkllama does not know it, so report none rather than a wrong number (issue #58).
-        # Also drops the per-family constant set above.
+        # llama-server sets the context length of a .gguf model, and rkllama does not know it
         model_info.pop(f"{family}.context_length", None)
     else:
-        # The context length the model loads with (Modelfile NUM_CTX, else the configured default)
-        # instead of a per-family constant: clients size the chat history they send by it
+        # Also replaces the fixed value that some families have. The model loads with this length if the
+        # request that loads it has no num_ctx
         model_info[f"{family}.context_length"] = modelfile_context_length(model_name, rkllama.config.get_path("models"))
 
     modified_at = datetime.datetime.fromtimestamp(
@@ -920,9 +918,9 @@ def show_model_info():
     
     return jsonify(response), 200
 
-# Fields of Ollama's CreateRequest that /api/create does not implement: every property of
-# CreateRequest in docs/specs ollama docs/openapi.yaml except model and stream, in the order the
-# unsupported-field 400 checks them (issue #146)
+# The properties of CreateRequest in Ollama docs/openapi.yaml, except model and stream. The 400 names
+# the first of them that is not null in the request. `from` is the name of an existing model there, not
+# a model file as in the FROM= line of a Modelfile
 _UNSUPPORTED_CREATE_FIELDS = ("from", "files", "template", "system", "parameters", "messages",
                               "license", "quantize", "renderer", "parser", "draft_files",
                               "draft_quantize", "requires", "capabilities")
@@ -943,17 +941,13 @@ def create_model():
 
     model_dir = _model_dir(model_name)
 
-    # Without a modelfile, a field of Ollama's CreateRequest that rkllama does not implement
-    # answers 400 instead of the invalid-Modelfile one; the first in this order is named. Any
-    # non-null value counts, also "" or []. Ollama's `from` is an existing model to create from,
-    # not FROM= (issue #146). With a modelfile they are ignored. Nothing is written yet.
     if not modelfile.strip():
         for field in _UNSUPPORTED_CREATE_FIELDS:
             if data.get(field) is not None:
                 return jsonify({"error": f"Unsupported field: {field}"}), 400
 
-    # Check the modelfile before anything is written: a rejected create must not leave a
-    # directory behind or replace an existing model's Modelfile (issue #129)
+    # All checks come before the first write, so a request that gets a 400 creates no directory and
+    # leaves an existing Modelfile unchanged
     modelfile_lines = modelfile.strip().split('\n')
     from_value = _modelfile_value(modelfile_lines, 'FROM')
     huggingface_path = _modelfile_value(modelfile_lines, 'HUGGINGFACE_PATH')
@@ -1019,30 +1013,28 @@ def _require_model_name(data):
         raise ApiError(400, "Missing model name", type="invalid_request_error", param="model")
 
 
-# Ollama v0.40.21 for a model without thinking metadata: true/false, or one of these levels
-# (api/types.go ValidateLegacyThinking; "no metadata": docs/capabilities/thinking.mdx,
-# "Discover a model's thinking controls")
+# The levels that Ollama accepts for a model without thinking metadata (api/types.go,
+# ValidateLegacyThinking). rkllama has no such metadata for its models
 THINK_LEVELS = ("low", "medium", "high", "max")
 
 
 def _quote(value):
-    """A value as JSON, for an error message. For a printable string this is what Go's %q
-    prints (double quotes, unicode kept); non-printable characters and non-strings differ."""
+    """The value as JSON, for an error text. A string of printable characters looks the same as with
+    Go's %q, which Ollama uses for the think and reasoning values and for the model name."""
     return json.dumps(value, ensure_ascii=False)
 
 
 def _request_think(data):
-    """The think value of an Ollama request, for the chat template (issue #233).
+    """The `think` value of a request in Ollama's format: True, False, or None for the default of the
+    model (_thinking_setting). `enable_thinking` is a key of rkllama. If the request has it, also as
+    null, `think` is not read.
 
-    None (absent or null) keeps the Modelfile default; true/false pass. A level means
-    thinking on: the template gets Think as a boolean, as Ollama's does (server/prompt.go,
-    Think: think.Bool()), because a Jinja template such as Qwen3.5's tests
-    `enable_thinking is true` and renders a closed think block for a string. Ollama also
-    passes ThinkLevel, which rkllama does not. Another string answers 400 with Ollama's
-    message (api/types.go ValidateLegacyThinking). Ollama rejects a number, object or array
-    earlier, at JSON decoding (server/routes.go, thinkingInputError, whose text is not
-    pinned): rkllama answers its invalid think value message for them too.
-    rkllama's own enable_thinking key wins when it is present, as before."""
+    A level only turns thinking on. It becomes True, because the template of Qwen3.5-2B tests
+    `enable_thinking is true`, which is false for a string. Ollama also gives a template a boolean,
+    and the level in a second value (server/prompt.go, renderPrompt).
+
+    Raises ApiError 400 for any other value, with the text that Ollama has for a string (api/types.go,
+    ValidateLegacyThinking)."""
     value = data.get('enable_thinking', data.get('think'))
     if value is None or isinstance(value, bool):
         return value
@@ -1053,13 +1045,13 @@ def _request_think(data):
 
 
 def _think_from_reasoning(data):
-    """The think value of a /v1/chat/completions request, as Ollama maps it (issue #233;
-    openai/openai.go ThinkingFromReasoningEffort and its caller): a reasoning object wins,
-    even with an empty effort, over reasoning_effort. "" or absent keeps the model default,
-    "none" is false, "minimal" is low, "xhigh" and "ultra" are max; any other value
-    answers 400. think and enable_thinking stay ignored on /v1, as in Ollama. A reasoning
-    that is not an object, or an effort that is not a string, is invalid too: Ollama's JSON
-    decoding rejects them (openai/openai.go: Reasoning.Effort and ReasoningEffort are strings)."""
+    """The `think` value of a /v1/chat/completions request: a level, False, or None for the default of
+    the model (Ollama openai/openai.go, FromChatRequest and ThinkingFromReasoningEffort). `reasoning`
+    wins over `reasoning_effort`, also if it has no effort. As in Ollama, `think` has no effect on
+    this route.
+
+    Raises ApiError 400 for any other value. The type of `reasoning_effort` is checked also if
+    `reasoning` wins, because Ollama decodes both fields (openai/openai.go, ChatCompletionRequest)."""
     reasoning = data.get('reasoning')
     reasoning_effort = data.get('reasoning_effort')
     if reasoning_effort is not None and not isinstance(reasoning_effort, str):
@@ -1086,14 +1078,14 @@ THINKING_TEMPLATE_MARKER = "enable_thinking"
 
 
 def _thinking_capability(model_name):
-    """Whether a model can think, from its local chat template (issue #234): True when the
-    template reads enable_thinking, the only switch rkllama passes it (server_utils.py,
-    apply_chat_template), False when a template exists without it, None when there is no local
-    template (a tokenizer not downloaded yet, or a .gguf model) or the template is empty. Of a list
-    of named templates only "default" counts: transformers renders it for a request without tools,
-    and save_pretrained writes it as chat_template.jinja. Reads files only: no tokenizer load and
-    no network. Ollama gets the capability from Model.Capabilities() (server/images.go, not in the
-    pinned spec), separate from the thinking metadata, which rkllama models lack."""
+    """Whether the local chat template of a model contains `enable_thinking`, the only thinking switch
+    that rkllama passes to a template (EndpointHandler.prepare_prompt). None if there is no template to
+    check, for example because the tokenizer is not downloaded yet, or if it cannot be read. Reads
+    only files: it does not load or download the tokenizer.
+
+    Of a list of named templates only "default" counts. transformers 4.57.6 renders it for a request
+    without tools and writes it to chat_template.jinja (tokenization_utils_base.py, get_chat_template
+    and save_chat_templates)."""
     tokenizer_dir = os.path.join(rkllama.config.get_path("models"), model_name, "tokenizer")
     try:
         with open(os.path.join(tokenizer_dir, "chat_template.jinja"), encoding="utf-8") as f:
@@ -1121,12 +1113,13 @@ def _thinking_capability(model_name):
 
 
 def _thinking_setting(data, model_name, enable_thinking):
-    """The enable_thinking value for the handler, as Ollama v0.40.21 sets Think for a model
-    without thinking metadata (server/routes.go GenerateHandler and ChatHandler, after
-    ValidateLegacyThinking): a truthy value on a model that cannot think answers 400; no value
-    means thinking on for a model that can (issue #234). rkllama's Modelfile ENABLE_THINKING
-    still sets the default when present. A model whose capability is unknown keeps the old
-    behaviour: no 400, Modelfile else off."""
+    """The `enable_thinking` value for the handler: the value of the request, else ENABLE_THINKING of
+    the Modelfile (a setting of rkllama), else True only for a model that can think. Raises ApiError
+    400 if the request turns thinking on and the model cannot think. If that is not known
+    (_thinking_capability returns None), there is no 400.
+
+    The 400 and the last default follow Ollama for a model without thinking metadata
+    (server/routes.go, GenerateHandler and ChatHandler)."""
     capable = _thinking_capability(model_name)
     if enable_thinking and capable is False:
         raise ApiError(400, f'{_quote(data.get("model"))} does not support thinking', type="invalid_request_error")
@@ -1149,11 +1142,10 @@ _DURATION_UNITS = {"ns": 1, "us": 1e3, "\u00b5s": 1e3, "\u03bcs": 1e3, "ms": 1e6
 
 
 def _keep_alive_is_zero(data):
-    """Whether the keep_alive of an /api/generate or /api/chat request is zero, which unloads the
-    model when the request has no prompt or messages (issue #84). As Ollama's Duration.UnmarshalJSON
-    (api/types.go): a number of seconds or a Go duration string, in whole nanoseconds. A negative
-    value keeps the model loaded, so it is not zero. null is an absent field. Any other value
-    answers 400. rkllama does not use a value that is not zero."""
+    """Whether the `keep_alive` of an /api/generate or /api/chat request is zero in whole nanoseconds:
+    a number of seconds or a duration string of Go (Ollama api/types.go, Duration.UnmarshalJSON). In
+    Ollama a negative value keeps the model loaded, so it is not zero. Missing and null are not zero.
+    Raises ApiError 400 for any other value."""
     value = data.get('keep_alive')
     if value is None:
         return False
@@ -1168,9 +1160,9 @@ def _keep_alive_is_zero(data):
 
 
 def _include_usage(data):
-    """The stream_options.include_usage of a /v1 chat or completion request (issue #102). As Ollama's
-    StreamOptions (openai/openai.go): an object with a boolean, checked also without stream; null is
-    an absent field. Any other type answers 400."""
+    """The `stream_options.include_usage` of a /v1 chat or completion request, False if it is missing
+    or null. Raises ApiError 400 for a wrong type (Ollama openai/openai.go, StreamOptions), also if the
+    request does not stream."""
     options = data.get('stream_options')
     if options is None:
         return False
@@ -1191,18 +1183,17 @@ def _has_no_messages(data):
 
 
 def _unload_answer(model_name, is_chat=False):
-    """Unload the model and answer as Ollama does for a request without prompt or messages and with
-    keep_alive 0 (server/routes.go, GenerateHandler and ChatHandler). Waits for the running requests
-    of the model, so the caller must not have marked it busy."""
+    """Unload the model and answer as Ollama does for a request without a prompt or messages whose
+    `keep_alive` is 0 (server/routes.go, GenerateHandler and ChatHandler). Caller must hold no busy
+    mark on this model, because the unload waits for its running requests."""
     variables.worker_manager_rkllm.unload_when_idle(model_name, reason="api")
     return jsonify(ollama_empty_answer(model_name, "unload", is_chat)), 200
 
 
 def _json_object_body():
-    """The request body as a dict; invalid JSON, an empty body or JSON that is not an object
-    answers 400 before any model lookup (issue #118). Ollama docs/api/errors.mdx: 400 for
-    invalid JSON; both specs define the request body as an object. silent=True, because the
-    route catch-alls would turn Werkzeug's BadRequest into a 500."""
+    """The request body as a dict. Raises ApiError 400 if it is not a JSON object (Ollama
+    docs/api/errors.mdx, "Status codes")."""
+    # silent, because the chat, generate and embed routes answer 500 for an exception of get_json
     data = request.get_json(force=True, silent=True)
     if not isinstance(data, dict):
         raise ApiError(400, "Request body must be a JSON object", type="invalid_request_error")
