@@ -6,7 +6,8 @@ start line and at most one end line, with the same short random id:
     request 3fa9c21e start endpoint=chat api=ollama model=qwen2.5:3b
     request 3fa9c21e end outcome=finished duration_ms=1840 tokens=57 prompt_tokens=214 prompt_ms=310 answer_ms=1420 tokens_per_second=40.14
 
-The fields after ``tokens`` are there only for a chat or generate run whose worker reported its stats.
+The fields after ``tokens`` are there only for a chat or generate run whose worker reported stats
+that are not all zero.
 The ``request <id>`` lines of the worker and the worker manager carry the same id.
 
 This module logs only categories, numbers and the model name: never prompt text, response text,
@@ -26,8 +27,8 @@ logger = logging.getLogger("rkllama.request")
 FINISHED = "finished"
 TOKEN_LIMIT = "token limit"
 CLIENT_GONE = "client gone"
-ABORTED = "aborted"              # the worker reported an aborted run, but no timeout and no client drop was seen
-TIMED_OUT = "timed out"          # no worker answer within max_seconds_waiting_worker_response
+ABORTED = "aborted"
+TIMED_OUT = "timed out"          # no worker message within max_seconds_waiting_worker_response, also in mid-answer
 WORKER_DEAD = "worker dead"      # the worker process exited or closed the pipe without a result
 ERROR = "error"
 
@@ -73,8 +74,6 @@ def done_reason_of(outcome):
 
 
 class RequestTrace:
-    """The start and end line of one request. end() writes at most once, from any thread."""
-
     def __init__(self, endpoint, model, api="ollama"):
         self.id = secrets.token_hex(4)
         self.endpoint = endpoint
@@ -95,8 +94,8 @@ class RequestTrace:
         logger.info("request %s start endpoint=%s api=%s model=%s", self.id, self.endpoint, self.api, clean(self.model))
 
     def set_outcome(self, outcome):
-        """The first outcome wins, so the ERROR that ends every failed request does not replace a
-        timeout, a client drop or a dead worker."""
+        """The first outcome wins, so the ERROR of a request that raised does not replace a timeout,
+        a client drop or a dead worker. A direct assignment to ``outcome`` replaces it."""
         if self.outcome is None:
             self.outcome = outcome
 
@@ -145,8 +144,7 @@ NULL_TRACE = NullTrace()
 
 
 def traced_stream(trace, stream):
-    """Yield the chunks of ``stream`` and end ``trace`` with it. The server closes the generator
-    when the client leaves, which raises GeneratorExit here."""
+    """The server closes the generator when the client leaves, which raises GeneratorExit here."""
     try:
         yield from stream
     except GeneratorExit:
