@@ -450,4 +450,5 @@ curl -X GET http://localhost:8080/
 
 ## **Practical Tips**
 - **Parameter Validation**: Always double-check model names and file paths.  
+- **Default system prompt**: the `SYSTEM="..."` line in the Modelfile of an `.rkllm` model is the system prompt of chat and generate requests that have none. Details in `ollama-compatibility.md`, section "System prompt".  
 - **Troubleshooting**: Check server logs for more details on internal errors.
