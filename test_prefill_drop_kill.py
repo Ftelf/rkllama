@@ -72,8 +72,6 @@ class ScriptedConn:
 
 @pytest.fixture
 def drop(env, sm, monkeypatch, caplog):  # noqa: F811
-    """A loaded model on the real manager, the request's client socket, and the scripts of the
-    test: ``tokens`` (prompt tokens), ``key``, ``messages``, ``after_recv``, ``on_poll``."""
     _loaded(env, MODEL, 1, 5)
     worker = env.manager.workers[MODEL]
     worker.worker_model_info.num_ctx = None
@@ -130,7 +128,6 @@ def kill_lines(caplog):
 
 
 def assert_not_killed_line(caplog):
-    """One line, after _stop_if_idle refused: the numbers, no kill, and no claim on the prefill."""
     lines = kill_lines(caplog)
     assert len(lines) == 1, lines
     assert f"prompt of {KEY * 4} tokens (prefill_drop_kill_min_tokens={KEY})" in lines[0], lines
@@ -146,14 +143,12 @@ def assert_dropped_without_kill(drop, result):
     assert not drop["manager"].is_busy(MODEL)
 
 
-# --- a long prompt: one kill of the request's own worker, after its busy marks are gone ------------
-
 @pytest.mark.parametrize("stream", STREAMS, ids=STREAM_IDS)
 @pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)
 @pytest.mark.parametrize("tokens", [KEY, KEY * 4], ids=["at-the-key", "above-the-key"])
 def test_a_drop_before_the_first_token_of_a_long_prompt_kills_the_worker_once(sm, drop, caplog, name, openai, stream, tokens):  # noqa: F811
     drop["tokens"] = tokens
-    drop["client"].close()   # the client clicked stop during the prefill
+    drop["client"].close()
 
     result = call(sm, name, openai, stream)
 
@@ -172,8 +167,6 @@ def test_a_drop_before_the_first_token_of_a_long_prompt_kills_the_worker_once(sm
     assert f"prefill_drop_kill_min_tokens={KEY}" in lines[0]
     assert lines[0].endswith(": killed its worker (unload reason: prefill drop)"), lines
 
-
-# --- no kill -----------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("stream", STREAMS, ids=STREAM_IDS)
 @pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)
@@ -211,7 +204,7 @@ def test_a_non_stream_drop_after_one_answer_token_is_not_killed(sm, drop, name, 
     """The abort of issue #92 stays: the prefill is over, the worker can stop the decode itself."""
     drop["tokens"] = KEY * 4
     drop["messages"] = ["Hel"]
-    drop["after_recv"] = drop["client"].close   # the client leaves once the first token came
+    drop["after_recv"] = drop["client"].close
 
     assert_dropped_without_kill(drop, call(sm, name, openai, False))
     (_, conn), = drop["conns"]
@@ -220,7 +213,6 @@ def test_a_non_stream_drop_after_one_answer_token_is_not_killed(sm, drop, name, 
 
 @pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)
 def test_a_stream_drop_after_one_answer_token_is_not_killed(sm, drop, name, openai):  # noqa: F811
-    """The abort of issue #98 stays: the stream started, the server closes it when the client left."""
     drop["tokens"] = KEY * 4
     drop["messages"] = ["Hel"]
 
@@ -228,7 +220,7 @@ def test_a_stream_drop_after_one_answer_token_is_not_killed(sm, drop, name, open
 
     assert not isinstance(result, tuple), "the stream did not start although its first token came"
     body = iter(result.response)
-    assert next(body)          # the first token went out
+    assert next(body)
     body.close()               # the server closes the stream: the client left
     assert drop["stops"] == []
     assert drop["manager"].workers[MODEL] is drop["worker"]
@@ -245,7 +237,7 @@ def test_a_request_that_started_on_the_model_meanwhile_keeps_the_worker(sm, drop
     began = []
 
     def second_request_begins():
-        if not began:   # another client's request marks the model busy while this one waits
+        if not began:
             began.append(manager.begin_request(MODEL))
 
     drop["on_poll"] = second_request_begins
@@ -257,7 +249,7 @@ def test_a_request_that_started_on_the_model_meanwhile_keeps_the_worker(sm, drop
     assert isinstance(result, tuple) and result[1] == 499, result
     assert drop["stops"] == []
     assert manager.workers[MODEL] is drop["worker"]
-    assert manager.is_busy(MODEL)   # only the other request's mark is left
+    assert manager.is_busy(MODEL)
     assert_not_killed_line(caplog)
     manager.end_request(MODEL)
 
@@ -265,8 +257,6 @@ def test_a_request_that_started_on_the_model_meanwhile_keeps_the_worker(sm, drop
 @pytest.mark.parametrize("stream", STREAMS, ids=STREAM_IDS)
 @pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)
 def test_a_model_loaded_again_meanwhile_keeps_its_new_worker(sm, env, drop, caplog, monkeypatch, name, openai, stream):  # noqa: F811
-    """The kill names the worker the dropped request went to (``expected``): a new load of the
-    same model, between the drop and the kill, is another request's worker and stays."""
     drop["tokens"] = KEY * 4
     manager = drop["manager"]
     _loaded(env, MODEL + "-new", 2, 0)
@@ -290,8 +280,6 @@ def test_a_model_loaded_again_meanwhile_keeps_its_new_worker(sm, env, drop, capl
     assert_not_killed_line(caplog)
 
 
-# --- the pieces ------------------------------------------------------------------------------------
-
 def _abort_message():
     return sys.modules["rkllama.api.worker"].WORKER_TASK_ABORT_REQUEST
 
@@ -309,8 +297,6 @@ def test_the_key_defaults_to_1000_tokens():
 
 
 def test_a_drop_without_a_token_count_records_no_kill(sm):  # noqa: F811
-    """The count is None for a request with images; embeddings, .gguf and RKNN requests never
-    reach a drop point. A pipe without a worker would raise if the count were taken for long."""
     record = {}
     context = sm._prefill_drop.set(record)
     try:
@@ -321,7 +307,6 @@ def test_a_drop_without_a_token_count_records_no_kill(sm):  # noqa: F811
 
 
 def test_a_drop_outside_a_request_records_nothing(sm):  # noqa: F811
-    """A handler called without _with_loaded_model (as some tests do) has no record to fill."""
     assert sm._prefill_drop.get() is None
     sm.note_prefill_drop(object(), 10 ** 6)   # a pipe without a worker: it is never read
 
@@ -345,9 +330,9 @@ def test_requests_on_two_threads_keep_their_own_drop_record(sm, monkeypatch):  #
 
     @sm._with_loaded_model("chat")
     def handler(cls, model_name, pipe, tokens, _trace=None):
-        both_started.wait()   # both requests have set their record
+        both_started.wait()
         sm.note_prefill_drop(pipe, tokens)
-        both_noted.wait()     # both drops are noted before either request ends
+        both_noted.wait()
         return "done"
 
     pipes = {"a": types.SimpleNamespace(worker=object()), "b": types.SimpleNamespace(worker=object())}

@@ -82,8 +82,6 @@ def test_a_tool_call_does_not_change_the_reason_of_the_next_stream(sm):
     assert answer(sm, chat, True, True, None)[0][-1] == "stop"
 
 
-# --- .gguf models: the answer of llama-server on /api/chat -----------------------------------
-
 CALL = {"index": 0, "id": "c", "type": "function", "function": {"name": "f", "arguments": '{"a": 1}'}}
 
 
@@ -104,7 +102,6 @@ def test_a_gguf_answer_has_no_reason_tool_calls(fu, finish_reason, reason):
     ({"tool_calls": [CALL]}, "tool_calls", "stop"), ({"content": "x"}, "stop", "stop"), ({"content": "x"}, "length", "length"),
 ])
 def test_a_gguf_stream_has_one_done_line_with_a_reason(fu, delta, finish_reason, reason):
-    """Before, the done line after a tool call had no done_reason."""
     converter = fu.OpenAIToOllamaStreamConverter()
     lines = [json.dumps({"model": "m", "choices": [choice]}) for choice in (
         {"delta": delta, "finish_reason": None}, {"delta": {}, "finish_reason": finish_reason})]

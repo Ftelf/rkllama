@@ -1,16 +1,3 @@
-"""
-Off-device tests for issue #43: an /api/embed (or /v1/embeddings) whose worker does not
-answer within max_seconds_waiting_worker_response.
-
-Before the fix the timeout branch raised AttributeError ('list' object has no attribute
-'tolist'), which the route turned into HTTP 500; with only that guarded it answered 200
-with an empty vector. Now it answers the worker timeout error: status 504, Ollama's
-{"error": ...} or OpenAI's ErrorResponse, and `x-should-retry: false`. A timeout on any
-entry of a list input fails the whole request, and the entries after it are not sent.
-
-The REAL server_utils.py runs on the harness of test_tool_calls.py (flask stubbed); the
-worker manager is scripted per input: "answer" returns a vector, "silent" never answers.
-"""
 import json
 import sys
 
@@ -48,7 +35,6 @@ class ScriptedEmbeddingPipe:
 
 
 class ScriptedEmbeddingManager:
-    """Hands out one pipe per input, in order, following ``script``."""
     def __init__(self, script):
         self.script = list(script)
         self.sent = []
@@ -88,7 +74,7 @@ def embed(sm, script, input_text, openai=False):
 def assert_timeout_answer(response, code, body, openai):
     assert code == 504
     assert response.headers.get("x-should-retry") == "false"
-    assert list(body) == ["error"], body    # no "embeddings" / "data" next to the error
+    assert list(body) == ["error"], body
     if openai:
         error = body["error"]
         assert set(error) >= {"message", "type", "param", "code"}, error
@@ -138,7 +124,6 @@ def test_an_embed_that_answers_in_time_is_unchanged_openai(sm):
 
 
 def test_a_list_input_answers_one_openai_item_per_input(sm):
-    """Issue #74: N inputs give N data items in input order, not one merged vector."""
     _, _, code, body = embed(sm, ["answer", "answer"], ["a", "b"], openai=True)
     assert code == 200
     assert body["data"] == [

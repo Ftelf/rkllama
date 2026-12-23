@@ -1,15 +1,3 @@
-"""
-Off-device test for issue #218: RKLLAMAConfig.load_args maps the server's five
-command-line flags (--port, --debug, --processor, --models, --llamacpp) to their
-config keys, and nothing else. The --config branch and the --<section>_<key>
-loop were removed: the server's argparse never defined such arguments, and keys
-are set through RKLLAMA_<SECTION>_<KEY> environment variables.
-
-Each test builds its own RKLLAMAConfig, not the module singleton. The fixture
-stops it from rewriting the generated config.env with the test values and from
-reading the ini files and RKLLAMA_* variables of the host, so that the result
-depends only on the code.
-"""
 import argparse
 import sys
 from pathlib import Path

@@ -1,17 +1,3 @@
-"""
-Off-device tests for the tokenizer cache (issue #67).
-
-Every chat, generate and embed request used to reload the model's tokenizer
-with AutoTokenizer.from_pretrained(): about 0.8 s on RK3588 with the GIL held,
-so the whole server stalled meanwhile. The tokenizer now lives on the model's
-Worker (WorkerManager.tokenizer): loaded once on the first request after each
-load and dropped with the Worker on any unload.
-
-The manager tests use the REAL worker.py with a WorkerManager built by its
-real __init__ (fake-module harness of test_worker_pipe_guard.py). The end-to-end
-test loads the REAL server_utils.py on top of it, so EndpointHandler.get_tokenizer
-runs as on the board; only AutoTokenizer is a fake that counts its loads.
-"""
 import importlib.util
 import signal
 import sys
@@ -43,7 +29,6 @@ def env(monkeypatch):
 
 
 def _register(env, model_name="m"):
-    """Register a Worker for model_name as a finished load does (no process)."""
     worker = env.worker_mod.Worker(model_name, 1)
     with env.manager._workers_cond:
         env.manager.workers[model_name] = worker
@@ -51,7 +36,6 @@ def _register(env, model_name="m"):
 
 
 class CountingLoad:
-    """A load() callable that returns a new object on every call and counts them."""
     def __init__(self):
         self.calls = 0
 
@@ -59,8 +43,6 @@ class CountingLoad:
         self.calls += 1
         return object()
 
-
-# --- WorkerManager.tokenizer --------------------------------------------------
 
 def test_loaded_model_loads_its_tokenizer_once(env):
     _register(env)
@@ -79,8 +61,8 @@ def test_new_worker_after_unload_loads_the_tokenizer_again(env):
     before = env.manager.tokenizer("m", load)
 
     with env.manager._workers_cond:
-        del env.manager.workers["m"]   # any unload drops the Worker
-    _register(env)                     # the model is loaded again
+        del env.manager.workers["m"]
+    _register(env)
     after = env.manager.tokenizer("m", load)
 
     assert load.calls == 2
@@ -176,11 +158,7 @@ def test_load_runs_without_the_manager_lock(env):
     assert lock_was_free == [True]
 
 
-# --- end to end: EndpointHandler.get_tokenizer --------------------------------
-
 def test_get_tokenizer_reuses_the_loaded_models_tokenizer(env, monkeypatch, tmp_path):
-    """The REAL get_tokenizer on the REAL WorkerManager: two requests to a loaded
-    model call AutoTokenizer.from_pretrained once, from the model's local tokenizer/."""
     (tmp_path / "m" / "tokenizer").mkdir(parents=True)
 
     loaded_from = []

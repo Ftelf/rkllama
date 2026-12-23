@@ -52,16 +52,14 @@ READ_TIMEOUT = 5
 
 
 class _Runtime:
-    """Bookkeeping of the one runtime handle all runs of a worker share."""
-
     def __init__(self):
         self.cond = threading.Condition()
         self.active = 0
         self.max_active = 0
-        self.runs = []               # one dict per run: tag, produced, aborted
-        self.abort_calls = []        # active runs when abort() was called
-        self.clear_cache_calls = []  # active runs when clear_cache() was called
-        self.clear_cache_failures = 0  # the next n clear_cache() calls raise
+        self.runs = []
+        self.abort_calls = []
+        self.clear_cache_calls = []
+        self.clear_cache_failures = 0
         self.instances = []
 
     def wait_idle(self, timeout):
@@ -71,10 +69,10 @@ class _Runtime:
 
 def _fake_rkllm_class(runtime, callback):
     class FakeRKLLM:
-        runs_started = 0  # as RKLLM.runs_started (issue #39)
+        runs_started = 0
         def __init__(self, *args, **kwargs):
             self._abort = threading.Event()
-            self._idle_abort = False  # sticky: abort() while no run was active
+            self._idle_abort = False
             runtime.instances.append(self)
 
         def run(self, inference_mode, model_input_type, model_input, options):
@@ -95,7 +93,6 @@ def _fake_rkllm_class(runtime, callback):
                     record["aborted"] = True
                     return
                 for k in range(n_tokens):
-                    # Paces the tokens; True as soon as abort() was called
                     if self._abort.wait(TOKEN_INTERVAL):
                         record["aborted"] = True
                         # The runtime ends its current step before rkllm_run returns
@@ -176,7 +173,6 @@ def _recv(conn):
 
 
 def _read_answer(env, conn):
-    """Every message of one answer up to and including its final one."""
     worker_mod = env.worker_mod
     messages = []
     while True:
@@ -192,21 +188,17 @@ def _own_tokens(tag, n_tokens):
 
 
 def _assert_complete_answer(env, messages, tag, n_tokens):
-    """Exactly this run's tokens, then FINISHED with this run's stats."""
     assert messages[:-1] == _own_tokens(tag, n_tokens), messages
     assert messages[-1][:3] == (env.worker_mod.WORKER_TASK_FINISHED, 3, n_tokens), messages[-1]
 
 
 def _drop_after_first_token(env, conn):
-    """The client reads one token and closes its end (a "stop" click)."""
     first = _recv(conn)
     assert first == "a0,", first
     conn.close()
 
 
 def _assert_one_stop_line(caplog, aborted):
-    """The stop sequence logs one INFO line with its durations (hardware evidence of
-    how long rkllm_abort takes) that says whether abort() was called."""
     lines = [r.getMessage() for r in caplog.records
              if r.name == "rkllama.worker" and r.levelno == logging.INFO and "stopped after" in r.getMessage()]
     assert len(lines) == 1, lines
@@ -260,7 +252,6 @@ def test_abort_path_waits_for_the_run_to_end(env):
     second_answer = _read_answer(env, live)
     env.worker_thread.join(READ_TIMEOUT)
 
-    # What the abort path reports is unchanged: FINISHED with zero stats
     assert first_answer[-1] == (env.worker_mod.WORKER_TASK_FINISHED, 0, 0, 0, 0), first_answer
     _assert_complete_answer(env, second_answer, "b", SHORT_RUN)
     runtime = env.runtime
@@ -302,7 +293,6 @@ def test_exception_in_the_run_loop_does_not_leave_a_run_behind(env):
     second_answer = _read_answer(env, live)
     env.worker_thread.join(READ_TIMEOUT)
 
-    # The client still gets the error report
     assert first_answer == ["a0,", env.worker_mod.WORKER_TASK_ERROR], first_answer
     _assert_complete_answer(env, second_answer, "b", SHORT_RUN)
     runtime = env.runtime
@@ -313,7 +303,6 @@ def test_exception_in_the_run_loop_does_not_leave_a_run_behind(env):
 
 
 def test_finished_requests_are_not_stopped(env):
-    """Control: answers that are read to their end never go through the stop sequence."""
     first = _inference(env, SHORT_RUN, "a")
     second = _inference(env, SHORT_RUN, "b")
     _start_worker(env)
@@ -325,14 +314,11 @@ def test_finished_requests_are_not_stopped(env):
     _assert_complete_answer(env, second_answer, "b", SHORT_RUN)
     runtime = env.runtime
     assert runtime.abort_calls == [], runtime.abort_calls
-    # only the CLEAR_CACHE queued after each inference
     assert runtime.clear_cache_calls == [0, 0], runtime.clear_cache_calls
     assert [r["aborted"] for r in runtime.runs] == [False, False], runtime.runs
 
 
 def test_client_gone_at_the_final_drain_stops_without_aborting_an_ended_run(env, caplog, monkeypatch):
-    """The run has ended when the worker first finds the pipe closed (the final
-    drain): the stop sequence must still run, but without abort() on the idle handle."""
     dropped = _inference(env, SHORT_RUN, "a")
     live = _inference(env, SHORT_RUN, "b")
 
@@ -346,7 +332,7 @@ def test_client_gone_at_the_final_drain_stops_without_aborting_an_ended_run(env,
             super().join(timeout)
 
     fake_threading = types.SimpleNamespace(**{n: getattr(threading, n) for n in dir(threading) if not n.startswith("__")})
-    fake_threading.Thread = _ClientLeavesDuringTheRun  # the whole run happens inside the worker's join()
+    fake_threading.Thread = _ClientLeavesDuringTheRun
     monkeypatch.setattr(env.worker_mod, "threading", fake_threading)
     caplog.set_level(logging.INFO, logger="rkllama.worker")
     _start_worker(env)
@@ -375,14 +361,11 @@ def test_a_failing_stop_sequence_does_not_break_the_next_request(env, caplog):
     second_answer = _read_answer(env, live)
     env.worker_thread.join(READ_TIMEOUT)
 
-    # The failure is reported to its client and logged, not hidden
     assert first_answer[-1] == env.worker_mod.WORKER_TASK_ERROR, first_answer
     assert any("Failed executing task" in r.getMessage() for r in caplog.records if r.name == "rkllama.worker")
     _assert_complete_answer(env, second_answer, "b", SHORT_RUN)
     assert env.runtime.max_active == 1, env.runtime.max_active
 
-
-# --- partial UTF-8 bytes, through the real callback.py -------------------------
 
 def _load_real_callback(monkeypatch):
     """callback.py as the worker imports it. Its package-relative import: the
@@ -412,7 +395,7 @@ def _callback_driven_rkllm_class(callback_mod, classes, partial_sent):
         callback_mod.callback_impl(ctypes.pointer(result), None, status)
 
     class CallbackDrivenRKLLM:
-        runs_started = 0  # as RKLLM.runs_started (issue #39)
+        runs_started = 0
         def __init__(self, *args, **kwargs):
             self._abort = threading.Event()
 

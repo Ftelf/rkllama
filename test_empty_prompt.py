@@ -64,7 +64,6 @@ UNLOADED = [("unload", MODEL)]
 
 @pytest.fixture(params=["rkllm", "gguf"])
 def ask(request, monkeypatch, tmp_path):
-    """``ask(path, body)`` returns (status, body text) of a route for a .rkllm or a .gguf model."""
     return _client(monkeypatch, tmp_path, gguf=request.param == "gguf")
 
 

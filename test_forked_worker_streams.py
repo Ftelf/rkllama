@@ -33,7 +33,7 @@ import pytest
 from test_worker_pipe_guard import _install_fakes, _load_worker_module
 
 FORK = multiprocessing.get_context("fork")
-CHILD_TIMEOUT = 10   # a child that is not stuck answers in well under a second
+CHILD_TIMEOUT = 10
 HANG_PROBE = 1.5     # how long the control waits to call a child stuck (the lock is held forever)
 
 # Python 3.12 warns on every fork of a multi-threaded process: that hazard is the subject here
@@ -198,9 +198,6 @@ def _child_reports_streams(worker_mod, file_handler, done):
 
 
 def test_a_log_file_is_reopened_by_name_in_append_mode(worker_mod, tmp_path):
-    """A FileHandler (the server's rkllama_server.log) gets a new stream on the same file,
-    appended to, not truncated; stdout and stderr get new objects on the same descriptors;
-    the old objects are kept alive (finalizing one would flush it)."""
     path = tmp_path / "server.log"
     path.write_text("before the fork\n")
     file_handler = logging.FileHandler(str(path))
@@ -242,8 +239,6 @@ def test_in_process_call_changes_nothing(worker_mod):
     ("run_image_generator", (None, None)),
 ])
 def test_every_forked_entry_point_reopens_the_streams_first(worker_mod, monkeypatch, entry, args):
-    """Each function a worker process is forked into calls ``_reopen_inherited_streams``
-    before anything else (the signal reset already logs nothing, but any later line could)."""
     calls = []
 
     class Stop(Exception):

@@ -1,19 +1,3 @@
-"""
-Off-device regression tests for the prompt-cache load and save paths of a run (issues #139, #225).
-
-RKLLM.run set rkllm_infer_params.prompt_cache_params only when the run had a cache
-file, and the infer params live as long as the model. So after one chat with a cache
-file, every later run on the same model without one (/api/generate, /v1/completions,
-the embeddings, the reset run after an embedding) still asked the runtime to save the
-prompt cache over that chat's next cache file.
-
-The REAL rkllm.py runs with a fake runtime (test_prompt_context._real_rkllm): the fake
-rkllm_run records the prompt-cache parameters each run hands to the runtime.
-
-Issue #225: RKLLM.run discarded the return of rkllm_load_prompt_cache, so a cache file
-that failed to load left no log line. The tests at the end pin the log line of each load
-and of each missing file.
-"""
 import logging
 import os
 import sys
@@ -59,14 +43,7 @@ def test_only_a_run_with_a_cache_file_saves_a_prompt_cache(monkeypatch, tmp_path
     ]
 
 
-# Issue #156: after the run, RKLLM.run removed "<dir>/<prompt_cache_file>" in every case:
-# also "<dir>/None" on a run without a cache file, and the chat's only cache file when
-# the run failed or was aborted and no successor was saved. The old file may go only
-# once its successor exists.
-
 def _cache_run(monkeypatch, tmp_path, ret, save_successor):
-    """The REAL rkllm.py with a fake rkllm_run that returns `ret` and, when
-    `save_successor` is set, writes the prompt-cache file the run asked for."""
     model, _, _ = _real_rkllm(monkeypatch, tmp_path, max_context=4096)
     classes = sys.modules["rkllama.api.classes"]
     model.has_vision_encoder = False
@@ -118,10 +95,6 @@ def test_run_with_saved_successor_removes_old_cache_file(monkeypatch, tmp_path, 
     assert not (tmp_path / "chatA_001").exists(), f"the old prompt cache file stayed although its successor exists (ret={ret})"
 
 
-# Issue #214: cache file names are a hash of the first two messages plus the message count, so
-# another chat that opens the same way can have left a file at the successor path. The old
-# file may go only when THIS run saved the successor, not merely because a file is there.
-
 def _foreign_successor(tmp_path):
     """Another chat's file at the successor path, dated in the past so that a coarse file-system
     clock cannot give this run's write the same modification time. Same length as the run's
@@ -170,7 +143,7 @@ def test_run_during_which_the_foreign_successor_vanishes_keeps_old_cache(monkeyp
         result = original_stat(path, *args, **kwargs)
         if str(path) == str(foreign) and not calls:
             calls.append(path)
-            os.remove(foreign)  # gone right after the stamp before the run
+            os.remove(foreign)
         return result
 
     monkeypatch.setattr(os, "stat", stat_then_vanish)
@@ -208,16 +181,7 @@ def test_overwrite_seen_by_size_when_the_clock_gives_the_same_mtime(monkeypatch,
     assert not (tmp_path / "chatA_001").exists(), "the overwrite with an equal modification time was missed"
 
 
-# Issue #225: RKLLM.run discarded the return of rkllm_load_prompt_cache (rkllm.h: 0 for
-# success, non-zero for failure), so a cache file that failed to load left no log line.
-# Every load now logs its outcome. A missing file on a first turn (1 or 2 messages) is
-# the normal case and logs INFO. From 3 messages up it logs a WARNING: the file of an
-# earlier turn is missing (another turn count, the expiry sweep, a failed save), or the
-# first request of the chat already carried 3 or more messages.
-
 def _load_run(monkeypatch, tmp_path, load_ret):
-    """The REAL rkllm.py with a fake load that returns `load_ret`; records the loads and the
-    prompt-cache save path of each rkllm_run."""
     model, _, _ = _real_rkllm(monkeypatch, tmp_path, max_context=4096)
     classes = sys.modules["rkllama.api.classes"]
     model.has_vision_encoder = False
@@ -271,9 +235,9 @@ def test_every_prompt_cache_load_logs_its_return(monkeypatch, tmp_path, caplog, 
 
 
 @pytest.mark.parametrize("prompt_cache_file, level", [
-    ("chatA_001", "INFO"),     # first turn: user message only
-    ("chatA_002", "INFO"),     # first turn: system + user message
-    ("chatA_003", "WARNING"),  # later turn: the earlier run's file is missing
+    ("chatA_001", "INFO"),
+    ("chatA_002", "INFO"),
+    ("chatA_003", "WARNING"),
     ("chatA_005", "WARNING"),
 ])
 def test_missing_prompt_cache_warns_only_after_the_first_turn(monkeypatch, tmp_path, caplog, prompt_cache_file, level):

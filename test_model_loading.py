@@ -1,25 +1,3 @@
-"""
-Off-device regression tests for model loading in WorkerManager.
-
-Load race: two simultaneous requests for a model that is not loaded yet (a
-client such as Open WebUI sends the chat and its title/tags task together)
-both loaded it. Both picked the same free NPU domain; either both failed
-("failed to malloc npu memory") or both loaded and the second replaced the
-first in WorkerManager.workers, leaving an untracked worker holding NPU
-memory until the container restarted.
-
-RAM check: the free-RAM test before a load added psutil's `free` to
-`available`, which already includes it, so the least recently used model
-was evicted too late or not at all.
-
-NPU domains exhausted: with all max_number_models_loaded_in_memory domains
-taken, the next load crashed with IndexError (base_domain_ids[0]). Now it
-unloads the least recently used idle model, or waits while all are busy.
-Running requests keep their model busy, so it is not unloaded mid-answer.
-
-Uses the fake-module harness from test_worker_pipe_guard.py (no NPU, no
-ctypes runtime).
-"""
 import gc
 import signal
 import threading
@@ -33,8 +11,6 @@ from test_worker_pipe_guard import _install_fakes, _load_worker_module
 
 GB = 1_000_000_000
 
-
-# --- helpers ------------------------------------------------------------------
 
 def _fresh_worker_module():
     FakeRKLLM = _install_fakes()
@@ -59,8 +35,6 @@ def env(monkeypatch):
 
 
 def _use_fake_workers(env, monkeypatch, created, load_seconds=0.0, outcomes=None, size=0, ram_ok=True):
-    """Replace Worker with a stand-in whose load only records itself, waits
-    `load_seconds` and returns (or raises) the next scripted outcome."""
     outcomes = list(outcomes or [])
 
     class FakeWorker:
@@ -84,7 +58,6 @@ def _use_fake_workers(env, monkeypatch, created, load_seconds=0.0, outcomes=None
 
 
 def _run_concurrently(*calls, timeout=5):
-    """Start all calls at the same instant (barrier) and return their results in call order."""
     start = threading.Barrier(len(calls))
     results = [None] * len(calls)
 
@@ -102,8 +75,6 @@ def _run_concurrently(*calls, timeout=5):
     return results
 
 
-# --- load lock ------------------------------------------------------------------
-
 def test_concurrent_loads_create_one_worker(env, monkeypatch):
     created = []
     _use_fake_workers(env, monkeypatch, created, load_seconds=0.3)  # both requests overlap the load
@@ -119,8 +90,6 @@ def test_concurrent_loads_create_one_worker(env, monkeypatch):
 
 
 def test_concurrent_loads_of_different_models_both_load_on_distinct_domains(env, monkeypatch):
-    """The lock serializes loads, it must not refuse them; and the second load
-    must see the first one registered so it gets a different NPU domain."""
     created = []
     _use_fake_workers(env, monkeypatch, created, load_seconds=0.2)
 
@@ -152,8 +121,6 @@ def test_failed_load_registers_nothing_and_next_load_proceeds(env, monkeypatch):
     assert result is True
     assert env.manager.workers["qwen"] is created[2]
 
-
-# --- RAM check and least-recently-used eviction -----------------------------------
 
 def test_memory_check_does_not_count_free_ram_twice(monkeypatch):
     """psutil's `available` (MemAvailable) already includes `free` (MemFree).
@@ -198,8 +165,6 @@ def test_add_worker_evicts_least_recently_used_model_until_ram_fits(env, monkeyp
     assert set(env.manager.workers) == {"newest", "middle", "qwen-4b"}
 
 
-# --- NPU domains (max_number_models_loaded_in_memory) ------------------------------
-
 def _limit_models(env, monkeypatch, n):
     """Set max_number_models_loaded_in_memory (= number of NPU domains for LLMs) to n."""
     real_get = env.worker_mod.rkllama.config.get
@@ -213,8 +178,6 @@ def _limit_models(env, monkeypatch, n):
 
 
 class _ListQueue:
-    """Stands in for a worker task queue: records what the manager sends."""
-
     def __init__(self):
         self.items = []
 
@@ -226,7 +189,6 @@ class _ListQueue:
 
 
 def _loaded(env, name, domain, minutes_ago):
-    """Register an already loaded worker that the real stop_worker can unload."""
     env.manager.workers[name] = types.SimpleNamespace(
         process=None, task_queue=_ListQueue(),
         worker_model_info=types.SimpleNamespace(
@@ -243,10 +205,7 @@ def test_domain_allocator_offers_every_domain_up_to_the_limit(env, monkeypatch):
     assert env.manager.free_base_domain_ids(highest_first=False) == [1, 3]
 
 
-# --- full NPU domains: unload the least recently used idle model, wait while all are busy
-
 def _start_load(env, name):
-    """add_worker in a daemon thread; returns (thread, outcome dict)."""
     outcome = {}
 
     def load():
@@ -311,7 +270,7 @@ def test_load_waits_while_all_models_are_busy_then_proceeds(env, monkeypatch):
     assert thread.is_alive(), f"load did not wait for the busy model: {outcome}"
     assert set(env.manager.workers) == {"a"}
 
-    env.manager.end_request("a")  # the running answer finishes
+    env.manager.end_request("a")
     thread.join(5)
     assert not thread.is_alive(), "load did not wake up when the busy model became idle"
     assert outcome == {"result": True}, outcome
@@ -319,7 +278,6 @@ def test_load_waits_while_all_models_are_busy_then_proceeds(env, monkeypatch):
 
 
 def test_unloading_a_model_wakes_a_waiting_load(env, monkeypatch):
-    """A domain freed by the monitor (expired model) or the unload API must wake a waiting load."""
     _limit_models(env, monkeypatch, 1)
     created = []
     _use_fake_workers(env, monkeypatch, created)
@@ -357,7 +315,7 @@ def test_load_does_not_sleep_when_the_busy_model_ends_before_the_wait(env, monke
         result = real_make_room(model_name)
         room_calls.append(result)
         if len(room_calls) == 1:
-            env.manager.end_request("a")  # bumps the generation and notifies, before any waiter exists
+            env.manager.end_request("a")
         return result
 
     waits = []
@@ -416,8 +374,6 @@ def test_two_waiting_loads_of_one_model_load_it_once(env, monkeypatch):
     assert set(env.manager.workers) == {"qwen-0.8b"}
 
 
-# --- running requests keep their model busy -----------------------------------------
-
 def test_inference_pipe_keeps_model_busy_until_closed(env, monkeypatch):
     _loaded(env, "m", 1, 5)
 
@@ -446,8 +402,6 @@ def test_closing_a_pipe_twice_does_not_release_another_running_request(env, monk
 
 
 def test_abandoned_pipe_releases_model_when_garbage_collected(env, monkeypatch):
-    """A reader that never closes (client gone mid-stream, exception) must not
-    pin the model as busy forever: it would block every later swap."""
     _loaded(env, "m", 1, 5)
 
     conn = env.manager.inference("m", [1, 2, 3], None, {})
@@ -465,7 +419,6 @@ def test_request_on_unloaded_model_fails_cleanly(env, monkeypatch):
 
 
 def test_failure_before_send_releases_model(env, monkeypatch):
-    """E.g. the vision encoder fails before a multimodal task is sent."""
     _loaded(env, "m", 1, 5)
 
     def encoder_fails():
@@ -477,10 +430,7 @@ def test_failure_before_send_releases_model(env, monkeypatch):
     assert env.manager.workers["m"].task_queue.items == [], "a task was sent although its preparation failed"
 
 
-# --- load_and_begin_request: load if needed and mark busy in one step ------------------------------------
-
 def _recording_loader(env, calls, error=None):
-    """A model loader like the server's load_model: loads through add_worker."""
     def loader(model_name, options):
         calls.append((model_name, options))
         if error:
@@ -501,8 +451,6 @@ def test_acquire_marks_a_loaded_model_busy_without_loading_it(env, monkeypatch):
 
 
 def test_acquire_loads_a_model_that_is_not_loaded_and_marks_it_busy(env, monkeypatch):
-    """E.g. the model was unloaded for another one after the route loaded it:
-    the request loads it again instead of failing with 503."""
     created = []
     _use_fake_workers(env, monkeypatch, created)
     calls = []
@@ -552,10 +500,7 @@ def test_acquired_model_cannot_be_unloaded_before_its_request_starts(env, monkey
     assert isinstance(competitor_outcome.get("error"), env.worker_mod.ModelSlotsBusy), competitor_outcome
 
 
-# --- issue #56: requests to a loaded model never wait for another model's load or unload ---
-
 def _call_in_thread(call):
-    """Run call() on a daemon thread; return (thread, outcome dict)."""
     outcome = {}
 
     def run():
@@ -570,7 +515,6 @@ def _call_in_thread(call):
 
 
 def _assert_returns_at_once(call, what):
-    """call() must return while another model's load or unload is still blocked."""
     thread, outcome = _call_in_thread(call)
     thread.join(2)
     assert not thread.is_alive(), f"{what} waited for another model's load or unload"
@@ -579,7 +523,6 @@ def _assert_returns_at_once(call, what):
 
 
 def _requests_on_loaded_model_do_not_wait(env, name):
-    """Start, run and end requests on the loaded model `name`, each step on its own thread."""
     assert _assert_returns_at_once(lambda: env.manager.load_and_begin_request(name), "load_and_begin_request") is None
     assert env.manager.is_busy(name)
     _assert_returns_at_once(lambda: env.manager.end_request(name), "end_request")
@@ -647,8 +590,6 @@ def test_requests_to_a_loaded_model_do_not_wait_for_an_unload_of_another_model(e
 
 
 def test_a_request_to_a_model_being_unloaded_waits_and_loads_it_again(env, monkeypatch):
-    """Once its unload has started, the model is gone for new requests: they load it again
-    after the unload ends, never send a task to the worker that is shutting down."""
     stopping = threading.Event()
     release = threading.Event()
     b_process = object()

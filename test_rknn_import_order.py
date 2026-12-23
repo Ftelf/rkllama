@@ -46,14 +46,11 @@ def _exec_audio(module, imported):
 
 def _exec_rknn_lite(module, imported):
     imported.append(module.__name__)
-    # What the board shows once rknnlite is in use: the level name WARNING is gone
     logging._nameToLevel.pop("WARNING", None)
     module.RKNNLite = _FakeRKNNLite
 
 
 class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
-    """Serves the two modules whose import order matters and records it."""
-
     def __init__(self, imported):
         self.imported = imported
         self.execs = {
@@ -113,9 +110,6 @@ def test_rknn_worker_imports_audio_models_before_rknnlite(worker):
     task_queue, result_queue = queue.Queue(), queue.Queue()
     task_queue.put((None, worker.mod.WORKER_TASK_UNLOAD_MODEL, None))
 
-    # Without the early import the order assertion fails; with the import after rknnlite
-    # the fake audio import raises ValueError: Unknown level: 'WARNING' (the board's error)
-    # and the worker reports WORKER_TASK_ERROR
     worker.mod.run_rknn_worker("mms-tts-eng", task_queue, result_queue, "unused")
 
     assert worker.imported == ["rkllama.api.models.audio", "rknnlite.api.rknn_lite"]

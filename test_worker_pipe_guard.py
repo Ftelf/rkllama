@@ -34,11 +34,6 @@ sys.path.insert(0, str(SRC))
 
 
 def _install_fakes():
-    """Pre-register the modules worker.py's package-relative imports
-    resolve against, so importing it never touches the real ctypes/NPU
-    stack or the transformers/flask-heavy rest of the `rkllama.api`
-    package. Returns the FakeRKLLM class so tests can drive its timing.
-    """
     import ctypes
 
     import rkllama.config  # noqa: F401  (real, pure-python, safe to import)
@@ -128,10 +123,6 @@ def _load_worker_module():
 
 
 def test_positive_control_dead_peer_send_raises():
-    """Same-process send-after-close on a real OS pipe raises
-    BrokenPipeError. If this ever stops being true here, the crash test
-    below would pass vacuously (green for the wrong reason).
-    """
     parent, child = multiprocessing.Pipe()
     parent.close()
     try:
@@ -174,10 +165,6 @@ def _run_one_timed_out_task(worker_mod, run_duration):
         None, None, None, None,
     ))
 
-    # Simulate the API-layer client: poll with a timeout shorter than the
-    # model's run_duration, then behave exactly like ChatEndpointHandler's
-    # timeout branch (TrackedConnection.request_abort sends the abort on the
-    # request's own pipe, then the reader closes its end).
     def client():
         if not parent_conn.poll(0.05):
             parent_conn.send(worker_mod.WORKER_TASK_ABORT_REQUEST)
@@ -205,14 +192,9 @@ def test_worker_survives_timed_out_peer():
 
 
 def test_worker_still_delivers_result_on_the_happy_path():
-    """Control: a client that does NOT time out must still receive the
-    real finished-inference tuple over the pipe, unchanged. `_safe_send`
-    only swallows (BrokenPipeError, OSError); it must not mask a live
-    peer's normal delivery.
-    """
     FakeRKLLM = _install_fakes()
     worker_mod = _load_worker_module()
-    FakeRKLLM.run_duration = 0.05  # finishes BEFORE the client's timeout
+    FakeRKLLM.run_duration = 0.05
 
     task_queue = multiprocessing.Queue()
     result_queue = multiprocessing.Queue()
@@ -237,8 +219,6 @@ def test_worker_still_delivers_result_on_the_happy_path():
     )
     worker_thread.start()
 
-    # Client waits well past the model's run_duration, exactly like a
-    # request that completes normally within its configured timeout.
     assert parent_conn.poll(2.0), "client never received the finished signal"
     finished = parent_conn.recv()
     assert isinstance(finished, tuple) and finished[0] == worker_mod.WORKER_TASK_FINISHED, finished

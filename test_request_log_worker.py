@@ -1,12 +1,3 @@
-"""
-Off-device tests for issue #29, worker side: the request id in the worker and manager log.
-
-- the worker loop in-process on a thread (test_client_drop.py): ``run started`` /
-  ``run ended`` lines around a finished, dropped, aborted and failed run;
-- the REAL WorkerManager with fake workers (test_dead_worker.py): the id on the task,
-  the model lines of a request, the reason of every unload.
-Log lines only: the existing lines keep their text.
-"""
 import logging
 import multiprocessing
 import sys
@@ -22,8 +13,6 @@ from test_dead_worker import (
     _real_worker, _started_process, _kill)
 from test_dead_worker import env as manager_env  # noqa: F401  (fixture: a real WorkerManager)
 
-
-# --- the worker: the bracket around each run ---------------------------------------------
 
 def worker_lines(caplog):
     return [r.getMessage() for r in caplog.records if r.name == "rkllama.worker"]
@@ -71,7 +60,6 @@ def test_worker_logs_a_dropped_client_between_started_and_ended_of_its_request(e
     next_started = lines.index("request bbbb0002 run started task=inference model=fake-model")
     disconnected = next(i for i, line in enumerate(lines) if "disconnected during the answer" in line)
     stopped = next(i for i, line in enumerate(lines) if "stopped after" in line)
-    # the path can be read from the log: started, the client left, the run stopped, ended, the next one starts
     assert started < disconnected < stopped < ended < next_started, lines
     assert run_lines(caplog, "bbbb0002")[-1].startswith("request bbbb0002 run ended outcome=finished"), lines
 
@@ -115,8 +103,6 @@ def test_a_task_without_an_id_adds_no_request_line(env, caplog):
     assert "Running inference for model fake-model..." in worker_lines(caplog)
 
 
-# --- the worker manager ------------------------------------------------------------------
-
 def manager_lines(caplog):
     return [r.getMessage() for r in caplog.records if r.name == "rkllama.worker"]
 
@@ -141,10 +127,10 @@ def test_load_and_begin_request_logs_reuse_load_and_reload(manager_env, caplog):
     manager = manager_env.manager
     manager.set_model_loader(_registering_loader(manager_env, []))
 
-    assert manager.load_and_begin_request("m", request_id="aaaa0001") is None          # not loaded: loads
-    assert manager.load_and_begin_request("m", request_id="aaaa0002") is None          # loaded: reused
+    assert manager.load_and_begin_request("m", request_id="aaaa0001") is None
+    assert manager.load_and_begin_request("m", request_id="aaaa0002") is None
     manager.workers["m"] = _dead_fake_worker("m")
-    assert manager.load_and_begin_request("m", request_id="aaaa0003") is None          # dead worker: reload
+    assert manager.load_and_begin_request("m", request_id="aaaa0003") is None
 
     lines = manager_lines(caplog)
     assert "request aaaa0001 loading (not loaded) model=m" in lines

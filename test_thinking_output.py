@@ -1,10 +1,3 @@
-"""
-Off-device tests for the think-tag split of /api/chat, /api/generate and /v1 (issue #228).
-
-The REAL server_utils.py and format_utils.py run behind a fake model worker that replays
-fixed tokens (harness of test_tool_calls.py). The think-tag parser itself is pinned in
-test_thinking_parser.py; here is how the handlers use it.
-"""
 import hashlib
 import json
 import sys
@@ -18,10 +11,7 @@ from test_tool_calls import (
 Q = [{"role": "user", "content": "q"}]
 
 
-# --- harness ---------------------------------------------------------------------------
-
 def _drop_volatile(obj):
-    """The answer without what differs from run to run: times, durations, generated ids."""
     if isinstance(obj, dict):
         return {k: _drop_volatile(v) for k, v in obj.items()
                 if k not in ("created_at", "created", "id") and "duration" not in k}
@@ -58,12 +48,6 @@ def run(monkeypatch, tokens, *, kind="chat", stream=False, openai=False, tools=N
             out = [json.loads(line) for line in lines]
     return out if volatile else _drop_volatile(out)
 
-
-# --- thinking off: the answer is the one before the think-tag split (issue #228, scope item 6) ---
-# Each scenario's answer, without times and ids, is pinned by a digest taken from the code
-# before the split went in (key order included). Thinking off must give the same bytes: the
-# tags stay in the text, a lone "</think>" token still counts as no answer token for the
-# tool-call hold, the /v1 chunks have no reasoning.
 
 OFF_TOKENS = {
     "plain": ["Hello", " world", "!"],
@@ -335,15 +319,11 @@ def test_every_thinking_off_scenario_has_a_digest():
     assert set(OFF_DIGESTS) == {f"{t}|{m}" for t in OFF_TOKENS for m in OFF_MODES}
 
 
-# --- thinking on: /api/chat ---------------------------------------------------------------
-
 def chat_pairs(chunks):
-    """The (thinking, content) of each token chunk of a streamed /api/chat answer."""
     return [(c["message"].get("thinking", ""), c["message"]["content"]) for c in chunks if not c["done"]]
 
 
 def generate_pairs(chunks):
-    """The (thinking, response) of each token chunk of a streamed /api/generate answer."""
     return [(c.get("thinking", ""), c["response"]) for c in chunks if not c["done"]]
 
 
@@ -353,7 +333,6 @@ ANSWER_AFTER_THINKING = ["Let me", " think.", "</think>", "\n\n", "The ", "answe
 def test_chat_stream_sends_thinking_and_content_apart(monkeypatch):
     chunks = run(monkeypatch, ANSWER_AFTER_THINKING, stream=True, thinking=True, prompt_text=THINK_PROMPT)
 
-    # the whitespace after </think> is eaten, the tag is never sent
     assert chat_pairs(chunks) == [("Let me", ""), (" think.", ""), ("", "The "), ("", "answer.")]
     assert chunks[-1]["done"] is True and chunks[-1]["done_reason"] == "stop"
     assert "thinking" not in chunks[-1]["message"]
@@ -460,7 +439,7 @@ def test_a_tool_call_answer_keeps_its_thinking_in_the_thinking_field(monkeypatch
     assert body["done_reason"] == "stop"
 
     chunks = run(monkeypatch, tokens, stream=True, tools=WEATHER_TOOLS, thinking=True, prompt_text=THINK_PROMPT)
-    assert chat_pairs(chunks) == [("I should check.", ""), ("", "")]       # the thinking, then the call chunk
+    assert chat_pairs(chunks) == [("I should check.", ""), ("", "")]
     assert chunks[1]["message"]["tool_calls"] == PARIS_CALL
     assert chunks[-1]["done_reason"] == "stop"
 
@@ -480,12 +459,10 @@ def test_a_call_drafted_in_the_thinking_is_no_call(monkeypatch):
                                     ["hmm</think><tool_call>"]],
                          ids=["own-tokens", "tag-after-closing-tag", "one-token"])
 def test_an_unparsable_tool_call_after_the_thinking_is_streamed_as_text(monkeypatch, before, filler_tokens):
-    # Without thinking: test_tool_calls.py, test_stream_with_unparsable_tool_call_block_is_sent_as_text
     rest = ["\n<function=get_weather>\nPlease wait.\n"] + ["word "] * filler_tokens + ["</function>\n</tool_call>"]
 
     chunks = run(monkeypatch, before + rest, stream=True, tools=WEATHER_TOOLS, thinking=True, prompt_text=THINK_PROMPT)
 
-    # the thinking first, then the block, one chunk for each token
     assert chat_pairs(chunks) == [("hmm", ""), ("", "<tool_call>")] + [("", token) for token in rest]
     assert all("tool_calls" not in c["message"] for c in chunks)
     assert chunks[-1]["done"] is True and chunks[-1]["done_reason"] == "stop"
@@ -499,8 +476,6 @@ def test_the_format_is_read_from_the_answer_not_from_the_thinking(monkeypatch):
     assert body["message"]["content"] == '{"a": 1}'
     assert body["message"]["thinking"] == 'maybe {"x": 1} fits'
 
-
-# --- thinking on: /api/generate -----------------------------------------------------------
 
 def test_generate_stream_sends_thinking_and_response_apart(monkeypatch):
     chunks = run(monkeypatch, ANSWER_AFTER_THINKING, kind="generate", stream=True, thinking=True,
@@ -556,8 +531,6 @@ def test_a_generate_chunk_has_no_message_and_ends_with_stop(monkeypatch):
     assert handler.format_streaming_chunk("m", "", True, {})["done_reason"] == "stop"
 
 
-# --- /v1/chat/completions: reasoning --------------------------------------------------------
-
 def deltas(chunks):
     return [c["choices"][0]["delta"] for c in chunks if c["choices"]]
 
@@ -570,7 +543,7 @@ def test_v1_chat_stream_sends_the_thinking_as_reasoning(monkeypatch):
     assert got[0] == {"content": "", "role": "assistant", "reasoning": "Let me"}
     assert got[1] == {"content": "", "role": "assistant", "reasoning": " think."}
     assert got[2] == {"content": "Answer", "role": "assistant"}
-    assert got[3]["content"] == "" and "reasoning" not in got[3]       # the final chunk
+    assert got[3]["content"] == "" and "reasoning" not in got[3]
     assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
 
 
@@ -650,10 +623,7 @@ def test_v1_completions_drop_the_thinking(monkeypatch):
     assert "reasoning" not in json.dumps(chunks) and "thinking" not in json.dumps(chunks)
 
 
-# --- the template gets the thinking of an assistant message ---------------------------------
-
 class FakeTokenizer:
-    """Records the messages the chat template gets; the answer is a fixed prompt."""
     chat_template = "{{ messages }}"
 
     def __init__(self):
@@ -688,7 +658,7 @@ def test_prepare_prompt_passes_the_thinking_of_an_assistant_message_as_reasoning
 
     assert got[1]["reasoning_content"] == "I should check."
     assert got[1]["tool_calls"] == messages[1]["tool_calls"] and got[1]["content"] == ""
-    assert messages == before          # the caller's dicts are not changed
+    assert messages == before
     assert "reasoning_content" not in messages[1]
 
 
@@ -703,7 +673,7 @@ def test_prepare_prompt_leaves_the_other_messages_as_they_are(monkeypatch):
     got = prepared_messages(monkeypatch, messages)
 
     assert got[0] is messages[0] and "reasoning_content" not in got[0]
-    assert got[1]["reasoning_content"] == "theirs"           # a client's reasoning_content wins
+    assert got[1]["reasoning_content"] == "theirs"
     assert got[2] is messages[2] and got[3] is messages[3]
 
 
@@ -806,7 +776,7 @@ def test_a_request_with_images_feeds_the_opening_tag_from_the_rendered_prompt(mo
         body = json.loads(answer[0].get_data())
         part = body["message"] if kind == "chat" else body
         thinking, content = part.get("thinking", ""), part["content" if kind == "chat" else "response"]
-    assert sent == [(THINK_PROMPT, ["aW1n"])]          # the rendered text is the prompt
+    assert sent == [(THINK_PROMPT, ["aW1n"])]
     assert thinking == "The user asks."
     assert content == "Sunny."
 

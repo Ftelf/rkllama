@@ -1,20 +1,3 @@
-"""
-Off-device tests for rkllama_client error reporting (issue #222) and its verbose mode (issue #102).
-
-The CLI client reported success, or printed nothing, when a request failed:
-- `pull` with fewer than 4 slash-separated parts crashed (no "/") or sent a
-  path that the legacy /pull route rejects (it needs
-  username/repo_id/model_file.rkllm), then printed "Download complete.".
-- The legacy /pull route answers 200 and reports a failure as a text line
-  that starts with "Error"; the client still printed "Download complete.".
-- `rm` printed nothing on a non-200 answer and raised on a connection error.
-- `run <model> <extra>` did nothing and printed nothing.
-
-client.py is loaded by file path with a fake `rkllama.config`, and
-`requests.post` / `requests.delete` are replaced per test. The `run` tests
-also replace `check_status`, `load_model` and `chat`. No server and no
-network are needed.
-"""
 import importlib.util
 import os
 import sys
@@ -70,8 +53,6 @@ def _record_calls(monkeypatch, client, method, response=None, raises=None):
     return calls
 
 
-# --- pull: argument shape -----------------------------------------------------
-
 @pytest.mark.parametrize("arg", ["tinyllama", "a/b", "a/b/c"])
 def test_pull_short_argument_prints_usage_and_sends_nothing(client, monkeypatch, capsys, arg):
     calls = _record_calls(monkeypatch, client, "post", FakeResponse())
@@ -112,8 +93,6 @@ def test_pull_good_stream_ends_with_download_complete(client, monkeypatch, capsy
     assert "Download complete." in capsys.readouterr().out
 
 
-# --- rm -----------------------------------------------------------------------
-
 @pytest.mark.parametrize("status, body, text, expected", [
     (404, {"error": "Model directory for 'x' not found"}, "", "Model directory for 'x' not found"),
     (400, {"error": "Please specify a model."}, "", "Please specify a model."),
@@ -147,8 +126,6 @@ def test_rm_request_error_prints_error_without_traceback(client, monkeypatch, ca
     assert str(exc) in capsys.readouterr().out
 
 
-# --- run ----------------------------------------------------------------------
-
 def test_run_with_extra_argument_prints_usage_and_loads_nothing(client, monkeypatch, capsys):
     loaded = []
     monkeypatch.setattr(client, "check_status", lambda: 200)
@@ -170,14 +147,10 @@ def test_run_with_one_model_loads_and_chats(client, monkeypatch):
     assert loaded == ["m", ("chat", "m")]
 
 
-# --- help ---------------------------------------------------------------------
-
 def test_help_shows_four_part_pull_form(client, capsys):
     client.print_help()
     assert "pull username/repo_id/model_file.rkllm/custom_model_name" in capsys.readouterr().out
 
-
-# --- verbose mode ---------------------------------------------------------------
 
 USAGE = {"prompt_tokens": 8, "completion_tokens": 5, "total_tokens": 13}
 TIMINGS = {"prompt_ms": 500.0, "predicted_ms": 2000.0, "predicted_per_second": 2.5}
@@ -192,7 +165,6 @@ class StreamedResponse(FakeResponse):
 
 
 def _send(client, monkeypatch, capsys, response, stream, verbose):
-    """(request body, printed text without colors) of one chat message."""
     calls = _record_calls(monkeypatch, client, "post", response)
     monkeypatch.setattr(client, "STREAM_MODE", stream)
     monkeypatch.setattr(client, "VERBOSE", verbose)

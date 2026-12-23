@@ -111,8 +111,6 @@ def test_the_unload_runs_before_the_think_check_and_the_load_after_it(server, ma
     assert stops == [("m",)]
 
 
-# --- /v1/chat/completions ---------------------------------------------------------------
-
 V1 = ("chat_ollama", "ChatEndpointHandler", "/v1/chat/completions", {"messages": [{"role": "user", "content": "q"}]})
 
 
@@ -128,13 +126,13 @@ V1 = ("chat_ollama", "ChatEndpointHandler", "/v1/chat/completions", {"messages":
     ({"reasoning": {"effort": "none"}}, False),
     ({"reasoning": {"effort": "high"}}, True),
     ({"reasoning": {"effort": "none"}, "reasoning_effort": "high"}, False),
-    ({"reasoning": {}, "reasoning_effort": "high"}, False),        # the object wins even empty: default
-    ({"reasoning_effort": ""}, False),                              # "" is the default
-    ({"reasoning": None, "reasoning_effort": "high"}, True),        # a null object is no object
+    ({"reasoning": {}, "reasoning_effort": "high"}, False),
+    ({"reasoning_effort": ""}, False),
+    ({"reasoning": None, "reasoning_effort": "high"}, True),
     ({"reasoning": None}, False),
     ({"reasoning": {"effort": None}}, False),
     ({}, False),
-    ({"think": True}, False),                                       # think is ignored on /v1
+    ({"think": True}, False),
     ({"enable_thinking": True}, False),
 ], ids=["none", "minimal", "low", "medium", "high", "max", "xhigh", "ultra", "object-none", "object-high",
         "object-wins", "empty-object-wins", "empty-effort", "null-reasoning-falls-back", "null-reasoning",
@@ -162,8 +160,6 @@ def test_v1_any_other_reasoning_value_is_400_before_the_handler(server, monkeypa
     err = _rejected(server, monkeypatch, route, handler_name, path, {**body, **extra})
     assert_api_error(err, 400, REASONING_ERROR.format(shown), "invalid_request_error")
 
-
-# --- an explicit off must beat a Modelfile that turns thinking on ------------------------
 
 def _run_with_modelfile_on(server, monkeypatch, route, handler_name, path, body):
     calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {"model": "m", **body})

@@ -79,7 +79,7 @@ def test_embedding_on_a_vision_model_sees_the_same_template_before_and_after_an_
     runtime.embed()
 
     before, during, after = runtime.seen
-    assert during == EMPTY  # the multimodal run still empties the template before its run
+    assert during == EMPTY
     assert before == after == EMPTY
 
 

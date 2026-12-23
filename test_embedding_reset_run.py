@@ -1,19 +1,3 @@
-"""
-Off-device regression tests for issue #39: a generate whose prompt has as many tokens
-as the embedding run right before it killed the model worker.
-
-Measured on RK3588 (RKLLM runtime 1.3.1, rk-sbox play sessions 2026-11-28): the
-generate fails ``RKLLM_ASSERT(lctx.inp_out_ids ...)`` and the worker dies (SIGABRT)
-when the immediately preceding run on the handle was an embedding (hidden-layer
-run) of the same length. The text and the KV cache do not matter; any run of another
-length in between prevents it.
-
-Fix under test: the worker puts a short hidden-layer run of another length between
-the embedding and such an inference (``_reset_after_embedding``).
-
-Uses the in-process worker harness of test_client_drop.py (fake runtime, no NPU, no
-fork). The fake runtime here also models the runtime rule above.
-"""
 import multiprocessing
 import sys
 
@@ -22,7 +6,7 @@ import pytest
 from test_client_drop import (  # noqa: F401  (env: fixture of the in-process worker harness)
     READ_TIMEOUT, _assert_complete_answer, _read_answer, _recv, _start_worker, env)
 
-EMBEDDED = 16  # tokens of the embedding in these tests
+EMBEDDED = 16
 
 
 def _classes():
@@ -66,8 +50,6 @@ def board(env, monkeypatch):
 
 
 def _task(env, task, mode, n_tokens, tag):
-    """Queue a task as WorkerManager does (an inference is followed by its CLEAR_CACHE);
-    return the client's end of the request pipe."""
     classes = _classes()
     parent_conn, child_conn = multiprocessing.Pipe()
     env.tasks.put((child_conn, task, mode, classes.RKLLMInputType.RKLLM_INPUT_TOKEN, (list(range(n_tokens)), tag), {}))
@@ -116,7 +98,6 @@ def test_an_inference_of_another_length_gets_no_reset_run(env, board):
 
 
 def test_a_prompt_rejected_before_the_runtime_leaves_the_embedding_last(env, board):
-    """The rejected inference never ran on the handle: the next one of the embedding's length still needs the reset."""
     embedding = _embedding(env, EMBEDDED)
     rejected = _inference(env, EMBEDDED + 1, "reject")
     inference = _inference(env, EMBEDDED, "n")
@@ -133,7 +114,7 @@ def test_a_prompt_rejected_before_the_runtime_leaves_the_embedding_last(env, boa
 
 def test_an_embedding_without_a_vector_resets_before_any_inference(env, board):
     """Its length is unknown, so it may equal the inference's."""
-    embedding = _embedding(env, EMBEDDED, "novector")  # kept open: a closed reader makes the worker skip the task
+    embedding = _embedding(env, EMBEDDED, "novector")
     inference = _inference(env, EMBEDDED + 1, "n")
     _run_tasks(env)
 
@@ -147,8 +128,8 @@ def test_an_embedding_without_a_vector_resets_before_any_inference(env, board):
 
 @pytest.mark.parametrize("embedding_tokens, input_type, prompt_tokens, expected", [
     (None, "TOKEN", 16, False),       # the last run was not an embedding
-    (16, "TOKEN", 16, True),          # the measured crash
-    (16, "TOKEN", 17, False),         # another length: safe, no cost
+    (16, "TOKEN", 16, True),
+    (16, "TOKEN", 17, False),
     (-1, "TOKEN", 17, True),          # unknown embedding length
     (16, "MULTIMODAL", None, True),   # the prefill length is not known in the worker
 ])
