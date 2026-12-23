@@ -897,9 +897,9 @@ def openai_to_ollama_response(
 
 
 def ollama_empty_answer(model: str, done_reason: str, is_chat: bool = False) -> dict:
-    """The answer to an /api/generate request without prompt, or with ``is_chat`` to an /api/chat
-    request without messages (Ollama server/routes.go, GenerateHandler and ChatHandler): the
-    request only loaded (``done_reason`` "load") or unloaded ("unload") the model (issue #84)."""
+    """The answer to a request without prompt, or with ``is_chat`` without messages. Such a request
+    only loads (``done_reason`` "load") or unloads ("unload") the model (Ollama server/routes.go,
+    GenerateHandler and ChatHandler)."""
     return {
         "model": model,
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S.000000Z", time.gmtime()),
@@ -910,9 +910,8 @@ def ollama_empty_answer(model: str, done_reason: str, is_chat: bool = False) -> 
 
 
 def ollama_chat_to_generate(chat: dict) -> dict:
-    """An Ollama /api/chat answer or stream chunk in the /api/generate shape (issue #72):
-    ``response`` and a non-empty ``thinking`` instead of ``message`` (Ollama api/types.go,
-    GenerateResponse). All other fields stay."""
+    """An /api/chat answer or stream chunk in the shape of /api/generate (Ollama api/types.go,
+    GenerateResponse). As in Ollama, an empty thinking is left out."""
     generate = {key: value for key, value in chat.items() if key != "message"}
     message = chat.get("message") or {}
     generate["response"] = message.get("content") or ""
@@ -922,11 +921,9 @@ def ollama_chat_to_generate(chat: dict) -> dict:
 
 
 def openai_embeddings_to_ollama(answer: dict, model: str, legacy: bool) -> dict:
-    """An OpenAI /v1/embeddings answer in the Ollama shape (issue #72): of /api/embed, or of
-    /api/embeddings when ``legacy`` (Ollama api/types.go, EmbedResponse and EmbeddingResponse).
-
-    The proxy answers an HTTP error of llama-server before this runs. A 200 answer without vectors
-    becomes Ollama's {"error": "<message>"}, never an empty vector list."""
+    """A /v1/embeddings answer of llama-server in the shape of /api/embed, or with ``legacy`` of
+    /api/embeddings (Ollama api/types.go, EmbedResponse and EmbeddingResponse). An answer without
+    ``data`` becomes an error object, because an empty vector list is the answer to an empty input."""
     data = answer.get("data")
     if not data:
         error = answer.get("error")
@@ -1001,21 +998,20 @@ def openai_stream_chunk_to_ollama(chunk: dict) -> dict:
     return ollama_chunk
 
 
-# The think tags of the models rkllama runs (Qwen3, Qwen3.5, Granite, DeepSeek-R1 distills). Ollama infers
-# them from the model template (thinking/template.go InferTags); the HF chat templates of the models
-# rkllama runs use these two. Unlike Ollama, rkllama does not infer the tags and always parses with them
-# when thinking is on.
+# Ollama infers the tags from the model template (thinking/template.go, InferTags). ThinkingParser
+# always uses these two. The thinking of a model with other tags becomes answer text
 THINK_OPENING_TAG = "<think>"
 THINK_CLOSING_TAG = "</think>"
 
-# Go's unicode.IsSpace, which the parser trims with: Python's str.isspace() also holds the
-# separators U+001C to U+001F, which Go does not.
+# The whitespace of Go's unicode.IsSpace, which the parser of Ollama trims. Without an argument,
+# Python's strip() also trims U+001C to U+001F
 GO_SPACE = ("\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
             "\u2028\u2029\u202f\u205f\u3000")
 
 
 def _think_overlap(text, delimiter):
-    """The length of the longest suffix of ``text`` that is a prefix of ``delimiter`` (``overlap``)."""
+    """The length of the longest suffix of ``text`` that is a prefix of ``delimiter``
+    (Ollama thinking/parser.go, overlap)."""
     for length in range(min(len(delimiter), len(text)), 0, -1):
         if text.endswith(delimiter[:length]):
             return length
@@ -1023,14 +1019,13 @@ def _think_overlap(text, delimiter):
 
 
 class ThinkingParser:
-    """Splits a model's streamed text into thinking and answer text. A port of Ollama v0.40.21
-    thinking/parser.go (state machine, whitespace trimming and the hold-back of a partial tag
-    included), so that /api/chat and /api/generate answer as Ollama does.
+    """Splits the text of one answer into thinking and content. A port of Ollama v0.40.21
+    thinking/parser.go, Parser.
 
-    ``add_content(text)`` returns ``(thinking, content)``, the parts to send now. Text that may
-    still become a tag is held back until the next call. Text still held when the answer ends is
-    never returned: Ollama drops it too (server/routes.go ChatHandler, the done chunk).
-    The tags are case-sensitive."""
+    ``add_content(text)`` takes the next piece of the text and returns ``(thinking, content)``, the
+    parts to send now. The parser holds back text that can still become a tag, also an answer that is
+    only whitespace so far, until later text settles it. Text that it still holds at the end of the
+    answer is lost, as in Ollama (server/routes.go, GenerateHandler and ChatHandler)."""
 
     LOOKING_FOR_OPENING = "LookingForOpening"
     THINKING_STARTED_EATING_WHITESPACE = "ThinkingStartedEatingWhitespace"
@@ -1054,7 +1049,7 @@ class ThinkingParser:
         return "".join(thinking_parts), "".join(remaining_parts)
 
     def _eat(self):
-        """One step of the state machine: (thinking, content, whether to go on)."""
+        """One step of the state machine: (thinking, content, whether another step must follow)."""
         if self.state == self.LOOKING_FOR_OPENING:
             trimmed = self.acc.lstrip(GO_SPACE)
             if trimmed.startswith(THINK_OPENING_TAG):
@@ -1063,10 +1058,10 @@ class ThinkingParser:
                 self.state = self.THINKING_STARTED_EATING_WHITESPACE if after == "" else self.THINKING
                 return "", "", True
             if THINK_OPENING_TAG.startswith(trimmed):
-                # a partial opening tag, or only whitespace so far: keep accumulating
+                # A partial opening tag, or only whitespace
                 return "", "", False
-            # Content before any tag: thinking was skipped. The text is returned untrimmed, so that
-            # the whitespace of a real answer is kept
+            # The answer does not start with the tag, so all of it is content: a later tag too, and the
+            # whitespace at its start
             self.state = self.THINKING_DONE
             untrimmed = self.acc
             self.acc = ""
@@ -1107,10 +1102,10 @@ class ThinkingParser:
 
 
 def new_thinking_parser(enable_thinking, prompt_text):
-    """The parser for the answer to one request, or None when thinking is off (the text is then
-    passed on as it is). Ollama feeds the opening tag first when the rendered prompt ends with it
-    (server/routes.go ChatHandler and GenerateHandler): the model then does not write the tag
-    itself, and its text starts as thinking."""
+    """The parser for one answer, or None if thinking is off. ``prompt_text`` is the rendered or raw
+    prompt. If it ends with the opening tag, trailing whitespace aside, it has already opened the
+    thinking, so the answer starts inside it (as Ollama server/routes.go, GenerateHandler and
+    ChatHandler)."""
     if not enable_thinking:
         return None
     parser = ThinkingParser()
@@ -1147,51 +1142,11 @@ def extract_json_tools_from_text(s, index=0):
 
 
 def get_tool_calls_generic(response):
-    """ Return a list of formatted function calls by the LLM in the response.
-        It a generic function to search any JSON response from any LLM with the required format:
-        {"name": <function_name>, "parameters": <dictionary_of_argument_name_value>} 
-        or
-        {"name": <function_name>, "arguments": <dictionary_of_argument_name_value>} 
-        For example:
+    """The tool calls in a text, as [{"function": {"name": ..., "arguments": ...}}, ...]: each JSON
+    object with the key ``name`` and the key ``arguments`` or ``parameters``. The values are not
+    checked, and other keys of the object stay. A call inside another JSON object is not found.
 
-        { "name": "get_current_weather", "arguments": { "location": "Paris, France", "format": "celsius" }
-
-        Qwen models use <tool_call></tool_call> tags in chat template but for example Llama3.2 doesn't. That's why this generic implementation.
-
-
-        Final response of a request must something like this: (https://github.com/ollama/ollama/blob/main/docs/api.md#chat-request-with-tools)
-
-        {
-            "model": "llama3.2",
-            "created_at": "2024-07-22T20:33:28.123648Z",
-            "message": {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                {
-                    "function": {
-                    "name": "get_current_weather",
-                    "arguments": {
-                        "format": "celsius",
-                        "location": "Paris, FR"
-                    }
-                    }
-                }
-                ]
-            },
-            "done_reason": "stop",
-            "done": true,
-            "total_duration": 885095291,
-            "load_duration": 3753500,
-            "prompt_eval_count": 122,
-            "prompt_eval_duration": 328493000,
-            "eval_count": 33,
-            "eval_duration": 552222000
-        }
-
-
-}
-    """
+    Llama 3.2 writes its calls as such objects, without <tool_call> tags."""
 
     logger.debug(f"Searching tools with generic method: get_tool_calls_generic")
 
@@ -1227,7 +1182,8 @@ _NOT_CONVERTED = object()
 
 
 def _strict_json_loads(text):
-    """json.loads that rejects NaN / Infinity (they are not JSON and would make the response invalid JSON)."""
+    """json.loads, but NaN, Infinity and a float that overflows raise ValueError: json.dumps writes
+    them as text that is not JSON."""
     def reject_constant(name):
         raise ValueError("non-finite number")
 
@@ -1277,9 +1233,9 @@ def _convert_xml_value(text, type_name):
 
 
 def _schema_types(prop_schema):
-    """The type names a property schema allows, in the order they are tried: a single
-    `type`, a list of types, or the `type` of each `anyOf` / `oneOf` entry (one level).
-    "null" is tried first. A `$ref` or an unknown type counts as "string"."""
+    """The types that a property schema allows, in the order in which coerce_xml_value tries them.
+    "null" comes first, because "string" takes any text. A `$ref` and a missing or unknown type count
+    as "string". Of an `anyOf` / `oneOf` entry, only a single `type` is read."""
     if not isinstance(prop_schema, dict) or "$ref" in prop_schema:
         return ["string"]
     declared = prop_schema.get("type")
@@ -1306,7 +1262,8 @@ def _schema_types(prop_schema):
 
 
 def _strip_one_newline(raw):
-    """`raw` minus exactly one leading and one trailing line break ("\\r\\n" or "\\n")."""
+    """`raw` without one leading and one trailing line break ("\\r\\n" or "\\n"), if it has them. The
+    template puts one on each side of a value (Qwen3.5 chat_template.jinja)."""
     for newline in ("\r\n", "\n"):
         if raw.startswith(newline):
             raw = raw[len(newline):]
@@ -1319,10 +1276,9 @@ def _strip_one_newline(raw):
 
 
 def coerce_xml_value(raw, prop_schema):
-    """Turn the raw text of an XML tool-call parameter into the type its JSON schema
-    asks for. Without a usable schema, or when the text does not convert, the value
-    is a string: the raw text minus exactly one leading and one trailing line break
-    ("\\n" or "\\r\\n"). Types that are not strings are converted from the fully stripped text."""
+    """The raw text of an XML tool-call parameter, as the type that its JSON schema asks for. Without a
+    usable schema, or if the text does not convert, the value is a string with its whitespace, without
+    the line breaks that _strip_one_newline takes off."""
     as_string = _strip_one_newline(raw)
     stripped = raw.strip()
     for type_name in _schema_types(prop_schema):
@@ -1348,7 +1304,8 @@ def _tool_parameter_schemas(tools, function_name):
 
 
 def _read_xml_name(inner, pos):
-    """Read `NAME>` at pos; return (stripped name, position after '>') or None for a bad name."""
+    """Read `NAME>` at pos: (stripped name, position after '>'), or None if the name is empty or its
+    line has no '>'."""
     match = _XML_NAME_RE.match(inner, pos)
     if not match:
         return None
@@ -1357,10 +1314,10 @@ def _read_xml_name(inner, pos):
 
 
 def _parse_xml_tool_call_strict(inner, tools):
-    """Parse the text inside <tool_call>...</tool_call> in the XML form; return
-    (call, None) or (None, reason). The grammar is strict: whitespace, one
-    <function=NAME>, zero or more <parameter=PNAME>VALUE</parameter> separated only
-    by whitespace, </function>, whitespace."""
+    """(call, None), or (None, reason) if the text does not follow the grammar: one <function=NAME>,
+    zero or more <parameter=PNAME>VALUE</parameter>, </function>, with only whitespace around them.
+    VALUE ends at the first </parameter>. The reason goes into the log, so it holds no text of the
+    answer."""
     pos = _XML_WHITESPACE_RE.match(inner).end()
     if not inner.startswith(_XML_FUNCTION_OPEN, pos):
         return None, "no <function= at the start"
@@ -1392,17 +1349,10 @@ def _parse_xml_tool_call_strict(inner, tools):
 
 
 def parse_xml_tool_call(inner, tools=None):
-    """Parse one Qwen3-Coder / Qwen3.5 XML tool call (the text inside <tool_call>...</tool_call>):
-
-        <function=get_weather>
-        <parameter=city>
-        Paris
-        </parameter>
-        </function>
-
-    Returns {"function": {"name": ..., "arguments": {...}}}, or None when the text does
-    not follow the grammar exactly. Never raises: a block that cannot be parsed stays text.
-    Argument types come from the matching tool's JSON schema in `tools` (see coerce_xml_value)."""
+    """The call in ``inner``, the text between <tool_call> and </tool_call> in the XML form of Qwen3.5
+    (chat_template.jinja), as {"function": {"name": ..., "arguments": {...}}}. The types of the
+    arguments come from the schema of the tool in ``tools``. Returns None and does not raise if the
+    text cannot be parsed, so that the caller can keep the block as text."""
     try:
         call, reason = _parse_xml_tool_call_strict(inner, tools)
     except Exception as e:
@@ -1414,12 +1364,9 @@ def parse_xml_tool_call(inner, tools=None):
 
 
 def _tool_call_blocks(text):
-    """Yield (start, end, inner) for each <tool_call>...</tool_call> block, in text order.
-
-    Same blocks as re.finditer(r"<tool_call>(.*?)</tool_call>", text, re.DOTALL), in linear
-    time: that regex rescans to the end of the text from every unclosed <tool_call>, which is
-    quadratic for an answer full of unclosed tags. When a tag has no </tool_call> after it,
-    no later tag has one either, so the scan stops there."""
+    """Yield (start, end, inner) for each <tool_call>...</tool_call> block, in text order. The scan is
+    linear, also for an answer full of unclosed tags. The regex <tool_call>(.*?)</tool_call> with
+    re.DOTALL finds the same blocks, but in quadratic time for such an answer."""
     pos = 0
     while True:
         start = text.find(_TOOL_CALL_OPEN, pos)
@@ -1435,17 +1382,14 @@ def _tool_call_blocks(text):
 
 
 def extract_tool_calls(response, tools=None):
-    """Find the tool calls in a model answer.
+    """The tool calls of a model answer, as (tool_calls, content, used_xml):
+      - tool_calls: [{"function": {"name": ..., "arguments": ...}}, ...] in text order
+      - content: the answer without the <tool_call> blocks that gave a call, trimmed. A call that is
+        outside such a block stays in it
+      - used_xml: whether a call came from the XML form
 
-    Returns (tool_calls, content, used_xml):
-      - tool_calls: [{"function": {"name": ..., "arguments": {...}}}, ...] in text order
-      - content: the answer with the <tool_call> blocks that gave a call removed, trimmed
-      - used_xml: True when at least one call came from the XML form
-
-    A <tool_call> block whose text starts with <function= is parsed by the XML parser only;
-    every other block by the JSON code (get_tool_calls_generic). When no block gives a call,
-    the whole answer is searched for JSON calls, except when it holds an XML block: a
-    parameter value of a broken XML block can look like a JSON call."""
+    If no block gives a call, the whole answer is searched for JSON calls, but not if it holds the
+    start of an XML block: a parameter value of a broken XML block can look like a JSON call."""
     logger.debug("Searching tool calls in <tool_call> blocks: extract_tool_calls")
     tool_calls = []
     used_xml = False
