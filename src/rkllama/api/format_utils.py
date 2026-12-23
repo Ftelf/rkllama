@@ -151,7 +151,8 @@ def get_example_value(type_name: str) -> str:
     return '""'
 
 def extract_json(text):
-    """Extract JSON from text that might contain non-JSON content"""
+    """Find JSON in the text. Returns (its text, the parsed value) or (None, None). A value in a code
+    block comes first. Outside a code block, only objects count."""
     
     code_block_pattern = r'```(?:json)?\s*([\s\S]*?)\s*```'
     code_matches = re.findall(code_block_pattern, text)
@@ -163,7 +164,7 @@ def extract_json(text):
         except json.JSONDecodeError:
             continue
     
-    # If no valid JSON in code blocks, try to find JSON-like content directly
+    # The pattern allows one level of nested objects. Of a deeper object it finds only an inner part
     json_pattern = r'(\{(?:[^{}]|(?:\{[^{}]*\}))*\})'
     json_matches = re.findall(json_pattern, text)
     
@@ -174,7 +175,8 @@ def extract_json(text):
         except json.JSONDecodeError:
             continue
     
-    # Try with more lenient pattern
+    # The last try can damage values: it drops each character outside a fixed set, also non-ASCII
+    # letters, and turns each ' into "
     more_lenient_pattern = r'\{[\s\S]*?\}'
     lenient_matches = re.findall(more_lenient_pattern, text)
     
@@ -191,16 +193,14 @@ def extract_json(text):
     return None, None
 
 def validate_format_response(text, format_spec):
-    """
-    Validate that the model's response matches the requested format
-    
-    Args:
-        text: The model's response text
-        format_spec: The format specification (dict or string)
-    
-    Returns:
-        tuple: (success, parsed_data, error_message, cleaned_json)
-    """
+    """Returns (success, parsed_data, error_message, cleaned_json).
+
+    Of an object schema, only `required` and a single `type` name (except null) of each top-level
+    field are checked, not other keywords such as enum, and not the contents of nested objects and
+    arrays. If the schema has properties, the result holds only the fields that `properties` or
+    `required` name, so it can be {} on success. For any other format, each JSON value that
+    extract_json finds passes. If extract_json finds a falsy value, for example {}, every format
+    fails."""
     if not format_spec:
         return False, None, "No format specification provided", None
     
@@ -262,15 +262,7 @@ def validate_format_response(text, format_spec):
 
 
 def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
-    """
-    Translate an OpenAI /v1/chat/completions request payload to Ollama /api/chat format.
-
-    Args:
-        openai_payload (dict): OpenAI request payload.
-
-    Returns:
-        dict: Ollama-compatible request payload.
-    """
+    """Changes the messages of `openai_payload` in place and returns a payload that shares them."""
     messages = openai_payload.get("messages", [])
     model = openai_payload.get("model")
     stream = openai_payload.get("stream", False)
@@ -298,27 +290,27 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
         if openai_key in openai_payload:
             ollama_payload.setdefault("options", {})[ollama_key] = openai_payload[openai_key]
 
-    # Handle tool_choice, tools, functions
-    # Ollama currently has no native tool/function support (like OpenAI tool-calling)
-    # But we include them for forward compatibility if needed by custom handler
+    # Of these fields, chat_ollama reads only tools
     for passthrough_key in ["tools", "tool_choice", "functions", "function_call", "response_format", "n"]:
         if passthrough_key in openai_payload:
             ollama_payload[passthrough_key] = openai_payload[passthrough_key]
 
-    # OpenAI's developer role replaces system for newer models; the chat route reads only system (issue #169)
+    # In OpenAI, developer messages replace the system messages for newer models (openapi.yaml,
+    # ChatCompletionRequestDeveloperMessage). Of the messages, chat_ollama puts only those with the
+    # role system into the system prompt
     for message in ollama_payload["messages"]:
         if message.get("role") == "developer":
             message["role"] = "system"
 
-    # A /v1 message carries its reasoning in "reasoning"; Ollama sets the message's thinking from it
-    # (openai/openai.go, FromChatRequest: Thinking: msg.Reasoning). Its OpenAI message has no
-    # "thinking" field, so a "thinking" key sent to /v1 is not used (issue #228)
+    # As Ollama (openai/openai.go, FromChatRequest): the thinking of a /v1 message comes from
+    # "reasoning". A "thinking" key has no effect, because the type Message has no such field.
+    # chat_ollama already rejected a "reasoning" that is not a string or null
     for message in ollama_payload["messages"]:
         if not isinstance(message, dict):
             continue
         reasoning = message.pop("reasoning", None)
         message.pop("thinking", None)
-        if reasoning:          # a string: the chat route answers 400 for another type (issue #241)
+        if reasoning:
             message["thinking"] = reasoning
 
     for message in ollama_payload["messages"]:
@@ -375,12 +367,13 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
         if openai_key in openai_payload:
             ollama_payload.setdefault("options", {})[ollama_key] = openai_payload[openai_key]
 
-    # Pass through extra non-standard fields for forward compatibility (optional)
+    # generate_ollama reads none of these fields
     for passthrough_key in ["n", "best_of", "logprobs", "echo", "user"]:
         if passthrough_key in openai_payload:
             ollama_payload[passthrough_key] = openai_payload[passthrough_key]
 
-    # Muktimdoal Support: handle images in prompt if any
+    # An extension of rkllama: neither OpenAI nor Ollama (openai/openai.go, CompletionRequest) has
+    # images in this request
     if images:
         if isinstance(images, list):
             images_tmp = []
@@ -399,13 +392,14 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
 
 def _finish_reason_after_tool_call(done_reason):
     """The /v1 finish_reason of an answer with a tool call. Only a normal end becomes tool_calls:
-    an answer that the token limit cut keeps length (Ollama openai/openai.go, FinishChunk)."""
+    an answer that the token limit cut keeps length (Ollama openai/openai.go, ToChatCompletion and
+    FinishChunk)."""
     return "tool_calls" if done_reason == "stop" else done_reason
 
 
 def _openai_usage(ollama_answer):
-    """The usage of a /v1 answer, only the standard keys (Ollama openai/openai.go, Usage). Zeros for an
-    answer without counts, which only loaded the model."""
+    """The usage of a /v1 answer (Ollama openai/openai.go, ToUsage and ToUsageGenerate), without the
+    optional prompt_tokens_details. A missing count is 0."""
     prompt_tokens = ollama_answer.get("prompt_eval_count", 0)
     completion_tokens = ollama_answer.get("eval_count", 0)
     return {
@@ -416,8 +410,8 @@ def _openai_usage(ollama_answer):
 
 
 def _openai_timings(ollama_answer):
-    """The speed values of the usage chunk of a /v1 stream, or None if the answer has no counts and no
-    times (Ollama openai/openai.go, ToTimings). Ollama's durations are in nanoseconds."""
+    """The timings of the usage chunk of a /v1 stream (Ollama openai/openai.go, ToTimings). None if
+    the answer has no counts and no durations."""
     prompt_n = ollama_answer.get("prompt_eval_count", 0)
     predicted_n = ollama_answer.get("eval_count", 0)
     prompt_ns = ollama_answer.get("prompt_eval_duration", 0)
@@ -472,7 +466,7 @@ def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
     }
 
     if thinking:
-        # Ollama's /v1 name for the thinking (openai/openai.go Message.Reasoning)
+        # Ollama's /v1 name for the thinking (openai/openai.go, Message.Reasoning)
         choice_message["reasoning"] = thinking
 
     if tool_calls:
@@ -533,7 +527,7 @@ def ollama_embedding_to_openai_v1_embeddingns(ollama_response: dict, encoding_fo
 
     embeddings = ollama_response.get("embeddings", "")
     if encoding_format == "base64":
-        # As floatsToBase64 in Ollama's openai/openai.go
+        # Little-endian float32, as Ollama (openai/openai.go, floatsToBase64)
         embeddings = [base64.b64encode(struct.pack(f"<{len(vector)}f", *vector)).decode("ascii")
                       for vector in embeddings]
 
@@ -562,9 +556,9 @@ def ollama_embedding_to_openai_v1_embeddingns(ollama_response: dict, encoding_fo
 
 
 def ollama_stream_error_to_openai(ollama_chunk):
-    """OpenAI's error object (ErrorResponse) for an Ollama stream error line ``{"error": msg}``.
-    The line carries only the message, so ``code`` is null. The type is Ollama's for a
-    mid-stream error, a 500 (``openai.NewError``, issue #227)."""
+    """The OpenAI error object for an Ollama stream error line ``{"error": msg}``. The type is
+    api_error because Ollama builds this error for a status 500 (middleware/openai.go,
+    writeMidStreamError). As in Ollama, param and code are null (openai/openai.go, NewError)."""
     return {"error": {"message": str(ollama_chunk.get("error")), "type": "api_error", "param": None, "code": None}}
 
 
