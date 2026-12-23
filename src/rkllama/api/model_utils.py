@@ -230,26 +230,21 @@ def get_property_modelfile(model_name: str, property: str, models_path: str = "m
     """    Get a specific property from the Modelfile of a model."""
     modelfile = os.path.join(models_path, model_name, "Modelfile")
 
-    # Initialize an empty dictionary to store key-value pairs
     modelfile_dict = {}
 
-    # Open and read the file
     try:
         with open(modelfile, 'r') as file:
             for line in file:
                 line = line.strip()
                 if '=' in line:
-                    # Split the line into key and value (split on first '=')
                     key, value = line.split('=', 1)
                     modelfile_dict[key] = value
     except FileNotFoundError:
         logger.error(f"Error: File '{modelfile}' not found.")
 
-    # Retrieve the value of the property
     return modelfile_dict.get(property, None)
 
 def prompt_too_long_message(n_prompt_tokens: int, max_context: int) -> str:
-    """The error text for a prompt that does not fit the model's context length."""
     return (
         f"The prompt has {n_prompt_tokens} tokens, more than the model's context length of {max_context} tokens. "
         "Shorten the prompt (chat history, system prompt, tool definitions) or use a model converted with a larger context."
@@ -276,7 +271,6 @@ def get_model_full_options(model_name: str, models_path: str = "models", request
         A dictionary of model options
     """
 
-    # Define default options in case of error
     default_options = {
         "temperature": rkllama.config.get("model", "default_temperature"),
         "num_ctx": rkllama.config.get("model", "default_num_ctx"),
@@ -291,15 +285,10 @@ def get_model_full_options(model_name: str, models_path: str = "models", request
         "mirostat_eta": rkllama.config.get("model", "default_mirostat_eta")
     }
 
-    # Get the Modelfile of the model
     modelfile = os.path.join(models_path, model_name, "Modelfile")
     
-    # First overrride default values with the ModelFile Parameters
     if os.path.exists(modelfile) and os.path.isfile(modelfile):
-       # Try to read the Modelfile
        with open(modelfile, 'r') as file:
-            # Looping through each line in the Modelfile
-            # and extracting key-value pairs
             for line in file:
                 line = line.strip()
                 if '=' in line:
@@ -307,22 +296,17 @@ def get_model_full_options(model_name: str, models_path: str = "models", request
                     if value is not None and str(value).strip() != "":
                         default_options[key.lower().strip()] = str(value).strip()
     
-    # Override with request options if provided
     if request_options and isinstance(request_options, dict):
         for option, value in request_options.items():
-            # Override modelfile options with request options if not empty
             if value is not None and str(value).strip() != "":
                 
-                # Override correct parameters names from ollama standard to expected rkllm api
                 if option.lower().strip() == "num_predict":
                     option = "max_new_tokens"
                 
-                # Update the default options
                 default_options[option.lower().strip()] = str(value).strip()
 
 
 
-    # Return the options dictionary
     return default_options
             
     
@@ -341,11 +325,9 @@ def get_model_size(model_name) -> int:
         The size of the model in bytes or None if not found
     """
 
-    # Get the models directory
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
-    # Check for the RKLLM and RKNN files to get the total size
     size = 0
     if os.path.isdir(model_path):
         for root, dirs, files in os.walk(model_path):
@@ -354,7 +336,6 @@ def get_model_size(model_name) -> int:
                 if file_path.endswith(".rkllm") or file_path.endswith(".rknn") or file_path.endswith(".gguf"):
                     size = size + os.path.getsize(file_path)
 
-    # Return the size    
     return size
 
 
@@ -367,7 +348,6 @@ def get_rknn_onnx_files_from_model(model_dir) -> int:
         The list of files
     """
 
-    # Loop over model directory for ONNX and RKNN files
     models_path = []
     if os.path.isdir(model_dir):
         for root, dirs, files in os.walk(model_dir):
@@ -376,7 +356,6 @@ def get_rknn_onnx_files_from_model(model_dir) -> int:
                 if file_path.endswith(".onnx") or file_path.endswith(".rknn"):
                     models_path.append(file_path)
 
-    # Return the models  
     return models_path
 
 
@@ -390,11 +369,9 @@ def is_rkllm_model(model_name) -> int:
         True if it is RKLLM. False if RKNN
     """
 
-    # Get the models directory
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
-    # Search for the RKLLM and RKNN files
     if os.path.isdir(model_path):
         for root, dirs, files in os.walk(model_path):
             for file in files:
@@ -402,7 +379,6 @@ def is_rkllm_model(model_name) -> int:
                 if file_path.endswith(".rkllm"):
                     return True
 
-    # RKLLM not found   
     return False
 
 def is_gguf_model(model_name) -> int:
@@ -414,11 +390,9 @@ def is_gguf_model(model_name) -> int:
         True if it is GGUF. False if not
     """
 
-    # Get the models directory
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
-    # Search for the GGUF files
     if os.path.isdir(model_path):
         for root, dirs, files in os.walk(model_path):
             for file in files:
@@ -426,7 +400,6 @@ def is_gguf_model(model_name) -> int:
                 if file_path.endswith(".gguf"):
                     return True
 
-    # GGUF not found   
     return False
 
 def get_gguf_model_path(model_name) -> str:
@@ -438,24 +411,19 @@ def get_gguf_model_path(model_name) -> str:
         Model file path for .gguf
     """
 
-    # Get the models directory
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
-    # Search for the GGUF files
     if os.path.isdir(model_path):
 
-        # Read the config for the GGUF model for llama.cpp (if exists)
         config_file = os.path.join(model_path, "config.ini")
         configuration = configparser.ConfigParser()
         configuration.read(config_file)
 
-        # Read possible projector for vision models
         expected_mmproj_subname = None
         if configuration is not None and "ARGS" in configuration.keys() and any(x in configuration["ARGS"].keys() for x in ["mmproj","--mmproj"]):
             expected_mmproj_subname = configuration["ARGS"]["--mmproj"] if "--mmproj" in configuration["ARGS"].keys() else configuration["ARGS"]["mmproj"]
 
-        # Read possible mtp draft model
         expected_mtp_subname = None
         if configuration is not None and "ARGS" in configuration.keys() and any(x in configuration["ARGS"].keys() for x in ["model-draft","--model-draft", "spec-draft-model", "--spec-draft-model"]):
             if any(x in configuration["ARGS"].keys() for x in ["model-draft","--model-draft"]):
@@ -463,31 +431,19 @@ def get_gguf_model_path(model_name) -> str:
             else:
                 expected_mtp_subname = configuration["ARGS"]["--spec-draft-model"] if "--spec-draft-model" in configuration["ARGS"].keys() else configuration["ARGS"]["spec-draft-model"]
             
-        # Loop over the files in model directory
         for root, dirs, files in os.walk(model_path):
             for file in files:
                 file_path = os.path.join(root, file)
-                if file_path.lower().endswith(".gguf") and all((x is None) or (x not in file_path) for x in [expected_mmproj_subname, expected_mtp_subname]): # Prevent return projector or mtp
-                    # return the file
+                if file_path.lower().endswith(".gguf") and all((x is None) or (x not in file_path) for x in [expected_mmproj_subname, expected_mtp_subname]):
                     return file_path
 
-    # GGUF not found   
     return None
 
 
 def read_data_from_file(path: str) -> bytes:
-    """
-    Read binary data from a file.
-    Args:
-       path: The path to the file
-    Returns:
-       The binary data read from the file 
-    """
-    # Ensure the file exists
     if not os.path.isfile(path):
         raise FileNotFoundError(f"File not found: {path}")
     
-    # Read and return the binary data
     with open(path, "rb") as f:
         return f.read()
 
@@ -503,11 +459,9 @@ def get_encoder_model_path(model_name: str) -> Union[str, None]:
     Returns:
         The path to the vision encoder model or None if not found
     """
-    # Get the models directory
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
-    # check for the RKNN file
     encoder_filename = None
     if os.path.isdir(model_path):
         for file in os.listdir(model_path):
@@ -516,7 +470,6 @@ def get_encoder_model_path(model_name: str) -> Union[str, None]:
                 encoder_filename = file
                 break
     
-    # Return the full path if found
     if encoder_filename:
         return os.path.join(model_path, encoder_filename)
     else:
@@ -546,7 +499,6 @@ def wait_for_service(
     Returns:
         bool: True if service became available, False otherwise.
     """
-    # Validate numeric inputs
     for name, value in {
         "timeout": timeout,
         "interval": interval,
@@ -560,43 +512,33 @@ def wait_for_service(
     while True:
         try:
             
-            # Check if the process still live to continue check
             if process.poll() is not None:
 
-                # Get the output of the process
                 stdout, _ = process.communicate()
 
-                # Kill the process
                 process.kill()
                 process.wait(timeout=5)
 
-                # Check if insufficient memory in the current domain
                 if "RKNPU ERROR: Out of memory in allowed IOMMU domains" in stdout: 
-					# llama-server wont start because memory rewuired
                 	logger.error(f"Detected memory exception in llama-server process")
                 	return False, True
                 else:
-                    # Other error
                     logger.error(f"Unexpected exception in llama-server process: {stdout}")
                     return False, False  
 
-            # requests.get() waits for the server response unless a timeout is set [InlineCitation-1-Guide to Handling Python Requests Timeout](https://oxylabs.io/blog/python-requests-timeout)
             response = requests.get(url, timeout=timeout)
             if response.status_code == expected_status:
                 return True, None
             
         except requests.RequestException:
-            # Includes Timeout, ConnectTimeout, ReadTimeout, etc. [InlineCitation-1-Guide to Handling Python Requests Timeout](https://oxylabs.io/blog/python-requests-timeout)
             pass
 
         if time.time() - start_time >= max_wait:
             logger.error(f"Timeout waiting for llama-server process to start....")
             
-            # Kill the process
             process.kill()
             process.wait(timeout=5)
 
-            # Return not initiated
             return False, False
 
         time.sleep(interval)
