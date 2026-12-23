@@ -1,4 +1,3 @@
-# Import libs
 import sys, os, subprocess, resource, argparse, shutil, time, requests, json, datetime, logging
 import re
 from dotenv import load_dotenv
@@ -10,7 +9,6 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 import random
 
-# Local file
 from rkllama.api.classes import *
 from rkllama.api.rkllm import *
 import rkllama.api.variables as variables
@@ -24,17 +22,13 @@ from rkllama.api.model_utils import (
 from rkllama.api.worker import WorkerManager
 from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI
 
-# Import the config module
 import rkllama.config
 
-# Check for debug mode using the improved method
 DEBUG_MODE = rkllama.config.is_debug_mode()
 
-# Ensure logs directory exists before configuring logging
 logs_dir = rkllama.config.get_path("logs")
 os.makedirs(logs_dir, exist_ok=True)
 
-# Set up logging with appropriate level based on debug mode
 logging_level = logging.DEBUG if DEBUG_MODE else logging.INFO
 logging.basicConfig(
     level=logging_level,
@@ -47,7 +41,6 @@ logging.basicConfig(
 logger = logging.getLogger("rkllama.server")
 
 def print_color(message, color):
-    # Function for displaying color messages
     colors = {
         "red": "\033[91m",
         "green": "\033[92m",
@@ -60,7 +53,6 @@ def print_color(message, color):
     print(f"{colors.get(color, colors['reset'])}{message}{colors['reset']}")
 
 
-# loaded_models = [] # Global variable to store the models loaded into memory
 variables.worker_manager_rkllm = WorkerManager()
 
 
@@ -129,13 +121,11 @@ def _modelfile_value(modelfile_lines, key):
 
 
 def _modelfile_system(modelfile_content):
-    """The SYSTEM="..." value of a Modelfile, which can have more than one line; "" without one."""
     system_match = re.search(r'SYSTEM="(.*?)"', modelfile_content, re.DOTALL)
     return system_match.group(1).strip() if system_match else ""
 
 
 def _default_system(model_name):
-    """The system prompt of a request that has none: the SYSTEM value of the Modelfile."""
     modelfile_path = os.path.join(_model_dir(model_name), "Modelfile")
     if not os.path.isfile(modelfile_path):
         return ""
@@ -197,21 +187,17 @@ MIROSTAT_ETA={rkllama.config.get("model", "default_mirostat_eta")}
 
 """
 
-    # Use config for models path
     path = os.path.join(rkllama.config.get_path("models"), model_name)
 
-    # Create the directory if it doesn't exist
     if not os.path.exists(path):
         os.makedirs(path)
 
-    # Create the Modelfile and write the content
     with open(os.path.join(path, "Modelfile"), "w") as f:
         f.write(struct_modelfile)
 
 
 def load_model(model_name, huggingface_path=None, system="", From=None, request_options=None, loaded_by=None):
 
-    # Auto-detect caller from request headers if not explicitly provided
     if loaded_by is None:
         try:
             from flask import request as flask_request
@@ -219,13 +205,11 @@ def load_model(model_name, huggingface_path=None, system="", From=None, request_
         except RuntimeError:
             loaded_by = "internal"
 
-    # Use config for models path
     model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
     
     if not os.path.exists(model_dir):
         return None, f"Model directory '{model_name}' not found."
     
-    # Check if model is RKLLM to download tokenizer (if not locally exists already)
     model_path = None
     if is_rkllm_model(model_name):
         if not os.path.exists(os.path.join(model_dir, "Modelfile")) and (huggingface_path is None and From is None):
@@ -234,30 +218,24 @@ def load_model(model_name, huggingface_path=None, system="", From=None, request_
             create_modelfile(huggingface_path=huggingface_path, From=From, system=system, model_name=model_name)
             time.sleep(0.1)
         
-        # Load modelfile
         load_dotenv(os.path.join(model_dir, "Modelfile"), override=True)
         
         from_value = os.getenv("FROM")
         huggingface_path = os.getenv("HUGGINGFACE_PATH")
         
-        # View config Vars
         print_color(f"FROM: {from_value}\nHuggingFace Path: {huggingface_path}", "green")
         
         if not from_value or not huggingface_path:
             return None, "FROM or HUGGINGFACE_PATH not defined in Modelfile."
 
-        # Construct the rkllm model path
         model_path = os.path.join(model_dir, from_value)
 
     elif is_gguf_model(model_name):
-        # Construct the GGUF  model path
         model_path = get_gguf_model_path(model_name)
 
-    # Get model parameters if not provided
     if not request_options:
         request_options = get_model_full_options(model_name, rkllama.config.get_path("models"), request_options)
 
-    # Model loaded into memory
     model_loaded = variables.worker_manager_rkllm.add_worker(model_name, model_path, model_dir, options=request_options, loaded_by=loaded_by)
 
     if not model_loaded:
@@ -265,7 +243,6 @@ def load_model(model_name, huggingface_path=None, system="", From=None, request_
     else:
         return None, None
 
-# WorkerManager.load_and_begin_request (busy marking per request) loads a model that is not loaded through this
 variables.worker_manager_rkllm.set_model_loader(lambda model_name, options: load_model(model_name, request_options=options)[1])
 
 def unload_model(model_name):
@@ -276,13 +253,10 @@ def unload_model(model_name):
 
 
 app = Flask(__name__)
-# Enable CORS for all routes
 CORS(app)
 
 
 def handle_api_error(e):
-    """The answer to an ApiError a handler raised (issue #69): its status, its headers, and
-    the error body in the shape of the request's protocol (Ollama for /api/*, OpenAI for /v1/*)."""
     response = jsonify(error_body(protocol_of(request.path), e))
     for name, value in (e.headers or {}).items():
         response.headers[name] = value
@@ -291,17 +265,8 @@ def handle_api_error(e):
 
 app.register_error_handler(ApiError, handle_api_error)
 
-# Original RKLLAMA Routes:
-# GET    /models
-# POST   /load_model
-# POST   /unload_model
-# POST   /pull
-# DELETE /rm
-
-# Route to view models
 @app.route('/models', methods=['GET'])
 def list_models():
-    # Return the list of available models using config path
     models_dir = rkllama.config.get_path("models")
     
     if not os.path.exists(models_dir):
@@ -328,7 +293,6 @@ def list_models():
 
     return jsonify({"models": model_dirs}), 200
 
-# Delete a model
 @app.route('/rm', methods=['DELETE'])
 def rm_model():
     data = request.get_json(force=True)
@@ -341,7 +305,6 @@ def rm_model():
     if not os.path.exists(model_path):
         return jsonify({"error": f"Model directory for '{model_name}' not found"}), 404
 
-    # Check if model is currently loaded
     if variables.worker_manager_rkllm.exists_model_loaded(model_name):   
         if DEBUG_MODE:
             logger.debug(f"Unloading model '{model_name}' before deletion")
@@ -357,9 +320,6 @@ def rm_model():
         logger.error(f"Failed to delete model '{model_name}': {str(e)}")
         return jsonify({"error": f"Failed to delete model: {str(e)}"}), 500
 
-    # os.remove(model_path)
-
-# route to pull a model
 @app.route('/pull', methods=['POST'])
 def pull_model():
     @stream_with_context
@@ -374,7 +334,6 @@ def pull_model():
             yield f"Error: Invalid path '{data['model']}'\n"
             return
 
-        # Check if custom name provided:
         model_name = splitted[len(splitted)-1] if "model_name" not in data else data["model_name"]
         try:
             _model_dir(model_name)
@@ -385,33 +344,28 @@ def pull_model():
         repo = f"{splitted[0]}/{splitted[1]}"
 
         try:
-            # Use Hugging Face HfFileSystem to get the file metadata
             fs = HfFileSystem()
             file_info = fs.info(repo + "/" + file)
 
-            total_size = file_info["size"]  # File size in bytes
+            total_size = file_info["size"]
             if total_size == 0:
                 yield "Error: Unable to retrieve file size.\n"
                 return
 
-            # Use config to get models path
             model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
             os.makedirs(model_dir, exist_ok=True)
 
-            # Define a file to download
             local_filename = os.path.join(model_dir, file)
 
-            # Create fonfiguration file for model
             create_modelfile(huggingface_path=repo, From=file, model_name=model_name)
 
             yield f"Downloading {file} ({total_size / (1024**2):.2f} MB)...\n"
 
             try:
-                # Download the file with progress
                 url = hf_hub_url(repo_id=repo, filename=file)
                 with requests.get(url, stream=True) as r, open(local_filename, "wb") as f:
                     downloaded_size = 0
-                    chunk_size = 8192  # 8KB
+                    chunk_size = 8192
 
                     for chunk in r.iter_content(chunk_size=chunk_size):
                         if chunk:
@@ -421,7 +375,6 @@ def pull_model():
                             yield f"{progress}%\n"
 
             except Exception as download_error:
-                # Remove the file if an error occurs during download
                 if os.path.exists(local_filename):
                     os.remove(local_filename)
                 yield f"Error during download: {str(download_error)}\n"
@@ -430,12 +383,10 @@ def pull_model():
         except Exception as e:
             yield f"Error: {str(e)}\n"
 
-    # Use the appropriate content type for streaming responses
     is_ollama_request = request.path.startswith('/api/')
     content_type = 'application/x-ndjson' if is_ollama_request else 'text/plain'
     return Response(generate_progress(), content_type=content_type)
 
-# Route for loading a model into the NPU
 @app.route('/load_model', methods=['POST'])
 def load_model_route():
     
@@ -445,16 +396,13 @@ def load_model_route():
         return jsonify({"error": "Please enter the name of the model to be loaded."}), 400
     _model_dir(model_name)
     
-    # "from" and "huggingface_path" create the Modelfile together: both or neither (issue #152)
     if ("from" in data) != ("huggingface_path" in data):
         missing = "huggingface_path" if "from" in data else "from"
         return jsonify({"error": f"Missing '{missing}': send both 'from' and 'huggingface_path', or neither."}), 400
 
-    # Check if a model is currently loaded
     if variables.worker_manager_rkllm.exists_model_loaded(model_name):    
         return jsonify({"error": "A model is already loaded. Nothing to do."}), 200
 
-    # Check if other params like "from" or "huggingface_path" for create modelfile
     if "from" in data or "huggingface_path" in data:
         _, error = load_model(model_name, From=data["from"], huggingface_path=data["huggingface_path"])
     else:
@@ -465,7 +413,6 @@ def load_model_route():
 
     return jsonify({"message": f"Model {model_name} loaded successfully."}), 200
 
-# Route to unload a model from the NPU
 @app.route('/unload_model', methods=['POST'])
 def unload_model_route():
     
@@ -481,18 +428,15 @@ def unload_model_route():
     return jsonify({"message": f"Model {model_name} successfully unloaded!"}), 200
 
 
-# Route to unload a model from the NPU
 @app.route('/unload_models', methods=['POST'])
 def unload_models_route():
     variables.worker_manager_rkllm.stop_all(reason="api")
     return jsonify({"message": "Models successfully unloaded!"}), 200
 
-# Route to retrieve the current models
 @app.route('/current_models', methods=['GET'])
 @app.route('/api/ps', methods=['GET'])
 def get_current_models():
     
-    # Get the models info from Modelfile and HF
     models_dir = rkllama.config.get_path("models")
     models_info = {}
     for subdir in os.listdir(models_dir):
@@ -502,12 +446,11 @@ def get_current_models():
                 if file.endswith(".rkllm") or file.endswith(".gguf"):
                     size = os.path.getsize(os.path.join(subdir_path, file))
                     
-                    # Extract parameter size and quantization details if available
                     model_details = extract_model_details(file)
                     
                     models_info[subdir] = {
-                        "name": subdir,        # Use simplified name like qwen:3b
-                        "model": subdir,       # Match Ollama's format
+                        "name": subdir,
+                        "model": subdir,
                         "modified_at": datetime.datetime.fromtimestamp(
                             os.path.getmtime(os.path.join(subdir_path, file))
                         ).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
@@ -515,14 +458,13 @@ def get_current_models():
                         "digest": "",               # Ollama field (not used but included for compatibility)
                         "details": {
                             "format": "rkllm" if file.endswith(".rkllm") else "gguf",
-                            "family": "llama",      # Default family
+                            "family": "llama",
                             "parameter_size": model_details.get("parameter_size", "Unknown"),
                             "quantization_level": model_details.get("quantization_level", "Unknown")
                         }
                     }
                     break
 
-    # Loop over the models currently running
     models_running = []
     for model in variables.worker_manager_rkllm.workers.keys():
         worker_model_info = variables.worker_manager_rkllm.workers[model].worker_model_info
@@ -558,17 +500,12 @@ def get_current_models():
     
     
 
-# OpenAI API compatibility routes
-
 def _openai_models():
-    # Models in OpenAI API format, one entry per folder of the models directory that holds a model file
     models_dir = rkllama.config.get_path("models")
     
-    # Check if models exists
     if not os.path.exists(models_dir):
         return []
 
-    # Loop over the available models 
     models = []
     for subdir in os.listdir(models_dir):
         subdir_path = os.path.join(models_dir, subdir)
@@ -590,14 +527,11 @@ def _openai_models():
 
 @app.route('/v1/models', methods=['GET'])
 def list_openai_models():
-    # Return models in OpenAI API format
     return jsonify({"object": "list", "data": _openai_models()}), 200
 
 
-# Default route
 @app.route('/v1/models/<model_name>', methods=['GET'])
 def list_openai_model(model_name):
-    # Return the listed model whose id is the requested name (issue #107: same lookup as /v1/models)
     for model in _openai_models():
         if model["id"] == model_name:
             return jsonify(model), 200
@@ -605,11 +539,8 @@ def list_openai_model(model_name):
     raise ApiError(404, f"Model '{model_name}' not found", type="invalid_request_error")
 
 
-# Ollama API compatibility routes
-
 @app.route('/api/tags', methods=['GET'])
 def list_ollama_models():
-    # Return models in Ollama API format
     models_dir = rkllama.config.get_path("models")
     
     if not os.path.exists(models_dir):
@@ -623,12 +554,11 @@ def list_ollama_models():
                 if file.endswith(".rkllm") or file.endswith(".gguf"):
                     size = os.path.getsize(os.path.join(subdir_path, file))
                     
-                    # Extract parameter size and quantization details if available
                     model_details = extract_model_details(file)
                     
                     models.append({
-                        "name": subdir,        # Use simplified name like qwen:3b
-                        "model": subdir,       # Match Ollama's format
+                        "name": subdir,
+                        "model": subdir,
                         "modified_at": datetime.datetime.fromtimestamp(
                             os.path.getmtime(os.path.join(subdir_path, file))
                         ).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
@@ -636,7 +566,7 @@ def list_ollama_models():
                         "digest": "",               # Ollama field (not used but included for compatibility)
                         "details": {
                             "format": "rkllm" if file.endswith(".rkllm") else "gguf" ,
-                            "family": "llama",      # Default family
+                            "family": "llama",
                             "parameter_size": model_details.get("parameter_size", "Unknown"),
                             "quantization_level": model_details.get("quantization_level", "Unknown")
                         }
