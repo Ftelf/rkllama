@@ -1212,8 +1212,8 @@ def generate_ollama():
         _require_model_name(data)
         _request_model_name(data.get('model'))
 
-        # Also for .gguf, and before any load or unload (issue #84). /v1/completions has no keep_alive
-        # field in Ollama (openai/openai.go, CompletionRequest), so it never unloads
+        # Before the .gguf branch, so on /api/generate a wrong prompt or keep_alive gets a 400 for a
+        # .gguf model too. /v1/completions has no keep_alive (Ollama openai/openai.go, CompletionRequest)
         zero_keep_alive = False
         if not is_openai_request:
             _prompt_text(data)
@@ -1225,7 +1225,8 @@ def generate_ollama():
         if is_openai_request:
            if DEBUG_MODE:
               logger.debug(f"API OpenAI completions request data: {data}")
-           # As Ollama's CompletionRequest: one text, no list of texts and no token ids (issue #83)
+           # Only one text, as in Ollama (openai/openai.go, CompletionRequest). OpenAI also takes a
+           # list of texts and token ids (openapi.yaml, CreateCompletionRequest)
            _prompt_text(data)
            include_usage = _include_usage(data)
            data = openai_to_ollama_generate_request(data)
@@ -1246,7 +1247,7 @@ def generate_ollama():
         if DEBUG_MODE:
             logger.debug(f"API generate request data: {data}")
 
-        # An unknown model is no unload: the load below answers its error
+        # A request for a model that does not exist goes on, so it gets an error and no unload answer
         if zero_keep_alive and _has_no_prompt(data) and os.path.isdir(_model_dir(model_name)):
             return _unload_answer(model_name)
 
@@ -1254,7 +1255,8 @@ def generate_ollama():
             raise ApiError(400, "raw mode does not support template, system, or context", type="invalid_request_error",
                            param="raw")
 
-        # After the unload and before the load, as Ollama's ValidateLegacyThinking (server/routes.go)
+        # After the unload and before the load, like ValidateLegacyThinking in Ollama
+        # (server/routes.go, GenerateHandler)
         enable_thinking = _thinking_setting(data, model_name, _request_think(data))
 
         options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
@@ -1297,8 +1299,9 @@ def chat_ollama():
         _require_model_name(data)
         _request_model_name(data.get('model'))
 
-        # Also for .gguf, and before any load or unload (issue #84). Unlike Ollama, /v1/chat/completions ignores
-        # the field (openai/openai.go, ChatCompletionRequest.KeepAlive): it cannot unload, because it needs messages
+        # Before the .gguf branch, so a wrong value gets a 400 for a .gguf model too. On
+        # /v1/chat/completions, rkllama ignores the field. Ollama uses it there (openai/openai.go,
+        # ChatCompletionRequest and FromChatRequest)
         zero_keep_alive = not is_openai_request and _keep_alive_is_zero(data)
 
         if is_gguf_model(data.get('model')):
@@ -1307,13 +1310,11 @@ def chat_ollama():
         if is_openai_request:
            if DEBUG_MODE:
               logger.debug(f"API OpenAI chat request data: {data}")
-           # OpenAI requires messages: an array with at least one item (issue #114).
-           # Checked before the conversion, which turns a missing list into []
+           # An error, not a load as on /api/chat (Ollama middleware/openai.go, ChatMiddleware)
            messages = data.get('messages')
            if not isinstance(messages, list) or not messages:
               raise ApiError(400, "Missing messages", type="invalid_request_error", param="messages")
-           # As Ollama's Message (openai/openai.go): the reasoning of a message is a string or null,
-           # whatever its role (issue #241)
+           # A string or null, for a message of any role (Ollama openai/openai.go, Message)
            for message in messages:
               if isinstance(message, dict) and not isinstance(message.get('reasoning'), (str, type(None))):
                  raise ApiError(400, "reasoning must be a string", type="invalid_request_error", param="messages")
@@ -1337,22 +1338,24 @@ def chat_ollama():
         if DEBUG_MODE:
             logger.debug(f"API Ollama chat request data: {data}")
         
-        # An unknown model is no unload: the load below answers its error
+        # A request for a model that does not exist goes on, so it gets an error and no unload answer
         if zero_keep_alive and _has_no_messages(data) and os.path.isdir(_model_dir(model_name)):
             return _unload_answer(model_name, is_chat=True)
 
-        # After the unload and before the load, as Ollama's ValidateLegacyThinking (server/routes.go)
+        # After the unload and before the load, like ValidateLegacyThinking in Ollama
+        # (server/routes.go, ChatHandler)
         enable_thinking = _thinking_setting(data, model_name, _request_think(data))
 
         options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
 
         from rkllama.api.server_utils import ChatEndpointHandler
-        # As Ollama: a request without messages only loads the model. Only /api: /v1 answered 400 above
+        # Only a load (Ollama server/routes.go, ChatHandler). On /v1, this request got a 400 above
         if _has_no_messages(data):
             return ChatEndpointHandler.handle_request(model_name=model_name, messages=None, options=options)
 
-        # A system message replaces the default only at the start, but there also an empty one, as in Ollama
-        # (server/routes.go, chatMessagesForRequest). The system field is an extension of rkllama
+        # A system message replaces the default only if it is the first message, but then also if it is
+        # empty (Ollama server/routes.go, chatMessagesForRequest). The `system` field of the request is
+        # an extension of rkllama. If it is not empty, it replaces the default too
         default_system = ""
         if not system and messages[0].get('role') != 'system':
             default_system = _default_system(model_name)
@@ -1453,14 +1456,16 @@ def embeddings_ollama():
         if DEBUG_MODE:
             logger.debug(f"API embedding request data: {data}")
 
-        # Before the checks of the text, as in Ollama (issue #113). The legacy route reads neither field
+        # /api/embeddings has no dimensions field (Ollama api/types.go, EmbeddingRequest)
         dimensions = 0 if is_legacy_request else _embed_dimensions(data)
         encoding_format = _embed_encoding_format(data) if is_openai_request else None
 
-        # On /api a request without text only loads the model, as in Ollama (issue #89)
+        # Can be empty on the two /api routes: then the handler only loads the model (Ollama
+        # server/routes.go, EmbedHandler and EmbeddingsHandler)
         input_text = _prompt_text(data) if is_legacy_request else _embed_text(data)
         if is_openai_request:
-            # As Ollama's EmbeddingsMiddleware: "" is one empty text, no input at all is an error
+            # "" is one empty text. Missing, null and [] are an error (Ollama middleware/openai.go,
+            # EmbeddingsMiddleware)
             if input_text == "":
                 input_text = [""]
             if not input_text:
@@ -1475,7 +1480,7 @@ def embeddings_ollama():
             return (handle_ollama_embedding_response(response, encoding_format) if code == 200 else response), code
 
         def to_legacy(answer):
-            # As Ollama's EmbeddingsHandler: the legacy route answers only the one vector
+            # One vector and no other field (Ollama api/types.go, EmbeddingResponse)
             response, code = answer
             if code == 200:
                 embeddings = json.loads(response.get_data())["embeddings"]
@@ -1502,7 +1507,7 @@ def embeddings_ollama():
 
 @app.route('/api/version', methods=['GET'])
 def ollama_version():
-    """Return a dummy version to be compatible with Ollama clients"""
+    """The version of rkllama, not of the Ollama release whose API it follows."""
     return jsonify({
         "version": "0.0.77"
     }), 200
@@ -1522,7 +1527,7 @@ def generate_image_openai():
         num_images = data.get('n', 1)
         response_format = data.get('response_format', 'b64_json')
 
-        # Non supported OpenAI parameters by RKNN
+        # OpenAI parameters without an effect here
         background = data.get('background', None)
         moderation = data.get('moderation', None)
         output_compression = data.get('output_compression', None)
@@ -1531,7 +1536,7 @@ def generate_image_openai():
         style = data.get('style', None)
         user = data.get('user', None)
 
-        # Not OpenAI parameters, but used by rkllama
+        # Extensions of rkllama, not in the OpenAI API (openapi.yaml, CreateImageRequest)
         seed = data.get('seed', random.randint(1, 99))
         num_inference_steps = data.get('num_inference_steps', 4)
         guidance_scale = data.get('guidance_scale', 7.5)
@@ -1544,8 +1549,8 @@ def generate_image_openai():
             logger.debug(f"API OpenAI Generate Image request data: {data}")
 
         
-        # All the model doesnt fit in RKNN memory. GO with regular process flow
-            
+        # No load and no busy mark here: WorkerManager.generate_image does not use a worker. It starts
+        # a new process for each image
         from rkllama.api.server_utils import GenerateImageEndpointHandler
         return GenerateImageEndpointHandler.handle_request(
               model_name=model_name,
@@ -1573,8 +1578,8 @@ def get_generated_image(model_name, file_name):
 
     file_path = os.path.join(model_dir, "images", file_name)
 
-    # Not a regular file in the images dir (missing, a directory, "." / "..", a NUL byte or a
-    # too-long name): send_file would raise, a 500 (issue #135). isfile never raises for these.
+    # Also False for a directory, "." and "..", a NUL byte and a name that is too long. send_file
+    # raises an exception for each of them
     if not os.path.isfile(file_path):
         raise ApiError(404, "Image not found", type="invalid_request_error")
 
@@ -1594,7 +1599,7 @@ def generate_speech_openai():
         stream_format = data.get('stream_format', 'audio')
         speed = data.get('speed', None)
         
-        # Non supported OpenAI parameters
+        # An OpenAI parameter without an effect here
         instructions = data.get('instructions', None)
 
         model_name = _request_model_name(model_name)
@@ -1639,7 +1644,7 @@ def generate_transcriptions_openai():
         response_format = form.get('response_format', 'text')
         stream = form.get('stream', False)
         
-        # Non supported OpenAI parameters 
+        # OpenAI parameters without an effect here
         chunking_strategy = form.get('chunking_strategy', None)
         known_speaker_names = form.get('known_speaker_names', None)
         known_speaker_references = form.get('known_speaker_references', None)
@@ -1690,7 +1695,7 @@ def generate_translations_openai():
         language = form.get('language', None)        
         response_format = form.get('response_format', 'text')
         
-        # Non supported OpenAI parameters 
+        # OpenAI parameters without an effect here
         prompt = form.get('prompt', None)
         temperature = form.get('temperature', None)
         
