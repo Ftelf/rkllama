@@ -623,17 +623,11 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
 
 
 def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port, base_domain_id):
-    """
-    Run an instance of llama.cpp for the required model program using subprocess.run.
-    Args:
-        model_name (str): Model Name to load
-        gguf_model_dir (str): Directory where the model resides 
-        gguf_model_path (str): GGUF Model to load
-        port (int): port to assign to the llama.cpp model
-        base_domain_id (list[int]): NPU domains the llama.cpp server may use (rk-llama.cpp sorts them and fills the lowest id first)
-    
-    Returns the CompletedProcess object.
-    """
+    """Start llama-server for a .gguf model and wait until it answers. Returns its Popen object,
+    or -1 if the weights do not fit the NPU domains. Raises if it does not start for another reason.
+
+    ``base_domain_id`` is the list of NPU domains that llama-server can use. rk-llama.cpp sorts them
+    and fills the lowest one first."""
 
     try:
 
@@ -643,7 +637,7 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
         configuration = configparser.ConfigParser()
         configuration.read(config_file)
 
-        # One domain id per token, as rk-llama.cpp parses it (rk-llama.cpp, ggml/src/ggml-rknpu2/ggml-rknpu2.cpp, parse_domain_list)
+        # Format of RKNPU_DOMAINS: rk-llama.cpp, ggml/src/ggml-rknpu2/ggml-rknpu2.cpp, parse_domain_list
         rk_llama_cpp_env = { "RKNPU_DOMAINS": ",".join(str(domain) for domain in base_domain_id)}
         if configuration is not None and "ENV" in configuration.keys():
             for var in configuration["ENV"].keys():
@@ -717,11 +711,10 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
     _set_parent_death_signal()
 
     try:
-        # Import the audio models (whisper, transformers, torch) before rknnlite: once rknnlite is
-        # in use, the level name WARNING is missing in this process (seen on the board; which
-        # rknnlite step removes it is unverified), and torch's import-time setLevel('WARNING')
-        # then failed every speech/transcription task (issue #215). Inside the try, so a failed
-        # import reports WORKER_TASK_ERROR at once instead of leaving the load to time out.
+        # The audio models import torch, and that import calls setLevel('WARNING'). It must run before
+        # rknnlite: after rknnlite is in use, the level name WARNING is missing in this process, and
+        # the import raises ValueError (seen on RK3588 with rknn-toolkit-lite2 2.3.2 and torch 2.8.0).
+        # A failed import here ends the load at once with WORKER_TASK_ERROR.
         from .models import audio  # noqa: F401
         from rknnlite.api.rknn_lite import RKNNLite
         import onnxruntime
@@ -845,28 +838,25 @@ def run_rknn_process(name, task, model_input):
         return None
 
 
-# How long a request waits, holding the workers lock, for a worker whose request pipe closed
-# without a result to exit before its model is reloaded. A SIGKILLed RKLLM worker (2.9 GB model,
-# RK3588) became reapable about 1 s after its pipe closed; 3 s leaves margin for bigger models
-# while bounding the stall of other requests' load/busy bookkeeping.
+# Limit of the wait for a worker process to exit after its request pipe closed without a result.
+# The wait holds _load_lock, so it also delays the loads and unloads of other models. Measured on
+# RK3588 with a killed RKLLM worker (2.9 GB model): it exited about 1 s after its pipe closed.
 DEAD_WORKER_EXIT_WAIT_SECONDS = 3
 
 
 class TrackedConnection:
-    """Parent end of a request pipe that keeps its model marked busy until closed.
+    """The reader's end of a request pipe. ``release`` ends the busy mark of the model (None: this
+    pipe holds no mark). It runs at close(), or when this object is garbage collected, so a lost
+    request does not keep the model busy.
 
-    Readers already close the pipe on finish, worker error and timeout. A reader
-    that never does (client gone mid-stream, exception) still releases the model
-    when this object is garbage collected, so a lost request cannot pin the model
-    as busy forever.
+    It also watches the process of the worker. If a worker dies with the task still in its queue,
+    the pipe never reaches EOF, because the queue holds a duplicate of the worker's end until a
+    process unpickles the task. So poll() also waits on the process and reports a dead worker as
+    ready. recv() then returns what the worker sent before it died, and after that raises EOFError.
 
-    It also watches the worker process the task was sent to. A task queued to a
-    worker that died never reaches EOF on this pipe: the queue keeps a duplicate
-    of the worker's end until a process unpickles it, which a dead worker never
-    does. So poll() also waits on the process sentinel and reports a dead worker
-    as ready; recv() then returns what the worker sent before it died and raises
-    EOFError after that. Either way (sentinel, or the pipe itself at EOF) it flags
-    the Worker object (pipe_closed_without_result) so the next request reloads it.
+    A dead worker, or a pipe that closed without a result, sets pipe_closed_without_result on the
+    Worker object. The next request then loads the model again, unless the process still runs after
+    DEAD_WORKER_EXIT_WAIT_SECONDS, see _drop_dead_worker_locked.
     """
 
     def __init__(self, conn, release, worker, request_id=None):
@@ -880,7 +870,7 @@ class TrackedConnection:
 
     @property
     def worker(self):
-        """The Worker object this request went to (see _worker), for a stop of exactly that worker."""
+        """The Worker object that this request went to, also after the model was unloaded or replaced."""
         return self._worker
 
     @property
@@ -915,22 +905,20 @@ class TrackedConnection:
         try:
             return self._conn.recv()
         except EOFError:
-            # The worker's end closed without a result. A killed worker closes its pipes about a second
-            # before its process can be reaped (NPU memory teardown), so remember it on this worker object:
-            # the next request then reloads the model instead of queueing to the dying worker
+            # A killed worker can close its pipes before its process ends, so the process can still
+            # look alive here
             self._worker.pipe_closed_without_result = True
             self._pipe_at_eof = True
             raise
 
     def request_abort(self):
-        """Ask the worker to abort the task of this request and of no other: the
-        message goes on this request's own pipe (issue #37), so it reaches the
-        worker the task went to even if the model was unloaded or replaced
-        meanwhile. A task that is still queued is skipped when its turn comes."""
+        """Ask the worker to abort the task of this request and of no other. The message goes on the
+        pipe of the request, so it reaches the worker that has the task, also after the model was
+        unloaded or replaced. A task that is still queued is skipped when its turn comes."""
         try:
             self._conn.send(WORKER_TASK_ABORT_REQUEST)
         except (BrokenPipeError, OSError) as e:
-            # The worker's end is gone: there is no run of this request left to abort
+            # The worker closes its end after the run, or it died: there is nothing left to abort
             logger.debug(f"Could not send the abort of request {self.request_id}: {e}")
 
     def _release_once(self):
