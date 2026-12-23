@@ -16,6 +16,10 @@ from rknnlite.api import RKNNLite
 logger = logging.getLogger("rkllama.audio.whisper")
 
 class WhisperSTTModelRKNN:
+    """Whisper with three models on the NPU: the encoder, a decoder for the first step and a decoder
+    with past for the next steps. whisper.ini gives the token ids and the VAD settings. model_runtime
+    maps the path of each model file to its loaded model."""
+
     def __init__(
         self,
         model_runtime: dict,
@@ -37,16 +41,10 @@ class WhisperSTTModelRKNN:
 
 
     def find_model_files(self, dir_path: str) -> Tuple[str, str]:
-        """
-        Find exactly one .rknn for encoder, one .rknn for decoder and one .rknn for decoder with past, tokeniziner directory  and confihguration for whisper model.
-
-        Returns:
-            (rknn_path, rknn_path, rknn_path, tokenizer_path, configuration)
-
-        Raises:
-            FileNotFoundError: if a required file type is missing
-            ValueError: if more than one file of a type is found
-        """
+        """The paths of the encoder, the decoder, the decoder with past, the tokenizer folder and
+        whisper.ini. The path of a model is None if its folder has no .rknn file. The tokenizer and
+        whisper.ini are not checked. Raises NotADirectoryError if dir_path or the folder of a model is
+        missing."""
 
         if not os.path.isdir(dir_path):
             raise NotADirectoryError(f"Not a directory: {dir_path}")
@@ -66,9 +64,8 @@ class WhisperSTTModelRKNN:
 
 
     def get_rknn_model_path(self, dir_path) -> str:
-        """
-        Return the RKNN filename path in a directory
-        """
+        """The first .rknn file of the folder in the order of os.listdir, which is arbitrary, or None.
+        Raises NotADirectoryError if the folder is missing."""
 
         if not os.path.isdir(dir_path):
             raise NotADirectoryError(f"Not a directory: {dir_path}")
@@ -90,10 +87,8 @@ class WhisperSTTModelRKNN:
 
 
     def load_inputs_outputs_from_rknn_models(self):
-        """
-        Load the inputs and outputs from the RKNN models loaded into memory in the expected order by the model (REQUIRED)
-
-        """
+        """Set the tensor names of both decoders, n_mel (the mel bins that the encoder takes) and
+        max_tokens, the limit of the token loop in transcribe."""
 
         encoder_runtime = self.encoder_rknn.rknn_runtime
         n_input_encoder, n_output_encoder = encoder_runtime.get_in_out_num()
@@ -117,6 +112,9 @@ class WhisperSTTModelRKNN:
 
 
     def vad_chunks_for_whisper(self, wav_bytes):
+        """Split the audio at each silence longer than MAX_SILENCE_MS. Returns float32 arrays at
+        SAMPLE_RATE with one channel and PAD_MS of zeros at both ends. A chunk shorter than
+        MIN_CHUNK_MS is dropped without a message."""
         
         sample_rate=int(self.configuration["DEFAULT"]["SAMPLE_RATE"])
         frame_ms=int(self.configuration["VAD"]["FRAME_MS"])
@@ -178,13 +176,9 @@ class WhisperSTTModelRKNN:
 
 
     def merge_whisper_token_chunks(self, token_chunks, max_overlap_tokens=80):
-        """
-        Merge Whisper token chunks BEFORE decoding.
-        Removes duplicated token overlaps efficiently.
-
-        token_chunks: List[List[int]]
-        returns: List[int]
-        """
+        """Join the token lists of the chunks. If the start of a list is equal to the end of the
+        tokens before it, that start is dropped. The VAD chunks do not overlap, so this can also drop
+        words that the speaker says again at the start of the next chunk."""
 
         merged = []
 
@@ -242,6 +236,8 @@ class WhisperSTTModelRKNN:
 
 
     def init_past(self, instructions, decoder_rknn, hidden_states):
+        """Run the decoder without past on the instructions. Returns the logits and the past without
+        the padding. The decoder takes 5 token ids, so more instructions raise ValueError."""
         
         input_ids = np.array([instructions], dtype=np.int64)
 
@@ -266,6 +262,10 @@ class WhisperSTTModelRKNN:
         
 
     def transcribe(self, instructions, wav_file):
+        """Returns the text of wav_file, the content of an audio file. A VAD chunk is cut after 30
+        seconds (whisper.pad_or_trim) without a message. The loop ends after max_tokens tokens, also
+        without a message, but the past holds the instructions too, so it can get longer than the
+        decoder with past accepts before that."""
 
         audios = self.vad_chunks_for_whisper(wav_file)
         logger.debug(f"Number of generated chunks by VAD: {len(audios)}")
@@ -312,12 +312,14 @@ class WhisperSTTModelRKNN:
                     if output.startswith("present.") and "decoder" in output:
                         new_past_rknn[output.replace('present', 'past_key_values')] = decoder_output[i]
 
-                # encoder past se mantiene
+                # The encoder past from init_past stays for the whole chunk
                 for k in past:
                     if "encoder" in k:
                         new_past_rknn[k] = past[k]
                 
-                # Sort inputs for RKNN (Required)
+                # inference takes the inputs by position, so the past needs the order of the model
+                # inputs. The past from init_past has the order of the outputs of the decoder without
+                # past
                 ordered_past_rknn ={}
                 for input in self.decoder_with_past_rknn_order_inputs_names:
                     if input in new_past_rknn.keys():
@@ -341,15 +343,10 @@ class WhisperSTTModelRKNN:
 
 
     def get_transcription(self,file,language, is_translation=False) -> str:
-        """
-        Generate a transcription
-        
-        file (file): Audio file to trancribe
-        language: Language of the text
-
-        Returns:
-            str: Transcription text
-        """
+        """Returns the text. file is the content of an audio file. language is a Whisper code, for
+        example "en". An unknown code gives a wrong token without an error. Without language, LANGUAGE
+        of whisper.ini counts. If INSTRUCTIONS of whisper.ini is set, language and is_translation have
+        no effect."""
         
         
         
@@ -387,15 +384,8 @@ class WhisperSTTModelRKNN:
     
 
     def get_translation(self,file,language) -> str:
-        """
-        Generate a translation
-        
-        file (file): Audio file to translate
-        language: Language of the text
-
-        Returns:
-            str: Translation text
-        """
+        """get_transcription with the translate token. Whisper translates to English (openai-whisper
+        whisper/decoding.py, DecodingOptions.task). language is the language of the audio."""
 
         translation = self.get_transcription(file,language, is_translation=True)
 
