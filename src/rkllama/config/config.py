@@ -23,13 +23,13 @@ class RKLLAMAConfig:
         
         os.makedirs(self.config_dir, exist_ok=True)
         
-        # Configuration loading follows priority order:
+        # A later source overrides an earlier one. The server applies its command-line arguments after
+        # all of them (load_args)
         self._load_defaults()
         self._load_system_ini()
         self._load_user_ini()
         self._load_project_ini()
         self._load_env_vars()
-        # Command-line args (highest priority)
         
         self._generate_shell_config()
     
@@ -48,12 +48,14 @@ class RKLLAMAConfig:
         return (None, None)
     
     def _infer_and_convert_type(self, section: str, key: str, value: str) -> Any:
-        """
-        Converts string values to appropriate Python types.
-        
-        Uses schema if available, otherwise applies heuristic type detection
-        for booleans, numbers, and lists.
-        """
+        """Convert a text from an ini file, the environment or set().
+
+        Schema field: a text that does not convert gives the schema default, not the value of a source
+        with a lower priority. Only RKLLAMAConfig.validate checks the options and the range of the
+        field.
+
+        Other key, for example paths.llamacpp: the text decides the type. "1" and "0" become booleans,
+        and a text with a comma becomes a list."""
         if value is None:
             return None
             
@@ -98,7 +100,8 @@ class RKLLAMAConfig:
         return app_path
     
     def _load_defaults(self):
-        """Loads default values from schema and creates default.ini file"""
+        """Load the defaults of the schema and write them to default.ini, if that file does not exist.
+        rkllama does not read default.ini, so a change in it has no effect."""
         default_config = {}
         
         for section_name, section_schema in RKLLAMA_SCHEMA.sections.items():
@@ -174,7 +177,7 @@ class RKLLAMAConfig:
                 logger.debug(f"Loaded project configuration from: {path}")
     
     def _load_env_vars(self):
-        # Pattern: RKLLAMA_SECTION_KEY
+        # RKLLAMA_<SECTION>_<KEY>. Only the key can contain a "_"
         for env_var, value in os.environ.items():
             if not env_var.startswith("RKLLAMA_"):
                 continue
@@ -221,16 +224,15 @@ class RKLLAMAConfig:
                 self.set("paths", "llamacpp", args.llamacpp)   
 
     def _clear_command_line_args(self):
-        """
-        Clear any settings that were previously set by command line args.
-        This is a placeholder as we don't currently track which settings came from args.
-        In a future improvement, we could track the source of each setting.
-        """
-        # Future implementation could restore values from lower priority sources
+        """Does nothing: no code stores which values came from the command line. The values of an
+        earlier load_args stay."""
         pass
     
     def resolve_path(self, path: str) -> str:
-        """Resolve a path relative to the application root"""
+        """Make a path absolute. Returns None for an empty path. A relative path starts at app_root and
+        not at the working directory. app_root is the folder of this module, or of the executable in a
+        PyInstaller build. `~` and environment variables expand, but not in a path that starts with
+        "/"."""
         if not path:
             return None
         
@@ -257,13 +259,9 @@ class RKLLAMAConfig:
         self._path_cache = {}
     
     def set(self, section: str, key: str, value: Any):
-        """
-        Sets a configuration value.
-        
-        Performs schema validation if available.
-        Handles type inference for string values.
-        Manages path cache for path settings.
-        """
+        """Store a value and write config.env. If the value does not convert to the type of its schema
+        field, log a warning and store the schema default, not the old value. Only
+        RKLLAMAConfig.validate checks the options and the range of the field."""
         if section not in self.config:
             self.config[section] = {}
         
@@ -294,18 +292,10 @@ class RKLLAMAConfig:
         self._generate_shell_config()
     
     def get(self, section: str, key: str, default: Any = None, as_type: Optional[Union[FieldType, type]] = None) -> Any:
-        """
-        Retrieves a configuration value with optional type conversion.
-        
-        Args:
-            section: Configuration section name
-            key: Configuration key name
-            default: Default value if key doesn't exist
-            as_type: Type to convert to (FieldType or Python type)
-            
-        Returns:
-            Typed configuration value or default
-        """
+        """The stored value, or `default` if the key does not exist. With `as_type`, convert the stored
+        value. A ValueError or TypeError of the conversion gives `default` and a warning.
+
+        Without `as_type`, a number of the [model] section can be a string (create_rkllama_schema)."""
         if section not in self.config:
             return default
             
@@ -380,18 +370,14 @@ class RKLLAMAConfig:
             return default
     
     def get_path(self, key: str, default: Any = None) -> str:
-        """
-        Retrieves a path configuration and resolves it.
-        Path resolution includes app_root and environment variable expansion.
-        """
+        """The path of a key in [paths], or `default`, both through resolve_path. None if there is
+        no path."""
         path = self.get("paths", key, default)
         return self.resolve_path(path) if path else None
     
     def _generate_shell_config(self):
-        """
-        Creates a shell script with environment variables.
-        Useful for sourcing in shell scripts or CI/CD pipelines.
-        """
+        """Write all values to config.env as shell variables, without `export`. rkllama does not read
+        the file."""
         config_env_path = self.config_dir / "config.env"
         
         lines = [
@@ -438,10 +424,12 @@ class RKLLAMAConfig:
                 logger.info(f"  {key} = {value}")
                 
     def validate(self):
-        """
-        Validates configuration against schema.
-        Creates required directories for path settings.
-        """
+        """Check the values against the schema, convert them to its types, and create the folders for
+        models, logs, data and temp. Logs the first invalid value of each section and each folder that
+        it cannot create, and then returns False.
+
+        If one value of a section is invalid, the whole section stays as it is, also the invalid value.
+        The values of the [model] section become strings, also the defaults: False becomes "False"."""
         errors = []
         
         for section_name, section_schema in RKLLAMA_SCHEMA.sections.items():
@@ -470,10 +458,8 @@ class RKLLAMAConfig:
         return True
     
     def save_to_project_ini(self):
-        """
-        Saves current configuration to project INI file.
-        Converts typed values back to strings.
-        """
+        """Write all current values to rkllama.ini in app_root, also the defaults and the values from
+        the environment and the command line."""
         project_config_path = os.path.join(self.app_root, "rkllama.ini")
         config = configparser.ConfigParser()
         
@@ -494,10 +480,8 @@ class RKLLAMAConfig:
         return self.get("server", "debug", False, as_type=bool)
             
     def reload_config(self):
-        """
-        Reloads all configuration from all sources.
-        Maintains priority order and preserves command-line arguments.
-        """
+        """Load all sources again, then restore every value from before the reload. Only a key that did
+        not exist before gets a value from the sources."""
         cmd_args = {}
         for section, values in self.config.items():
             if section not in cmd_args:
