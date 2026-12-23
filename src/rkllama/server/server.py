@@ -1725,7 +1725,6 @@ def generate_translations_openai():
 
 
 def _generate_to_openai_chat(data):
-    # The converter does not read prompt, so the prompt becomes one user message (issue #72)
     message = {"role": "user", "content": data.get("prompt")}
     if data.get("images"):
         message["images"] = data["images"]
@@ -1764,7 +1763,7 @@ def _embed_dimensions(data):
     dimensions = data.get("dimensions")
     if dimensions is None:
         return 0
-    if type(dimensions) is not int:     # isinstance would accept a bool
+    if type(dimensions) is not int:
         raise ApiError(400, "dimensions must be an integer", type="invalid_request_error", param="dimensions")
     return dimensions
 
@@ -1792,7 +1791,6 @@ def _legacy_embed_to_openai(data):
 
 
 def _openai_to_ollama_stream(lines, reshape=lambda chunk: chunk):
-    # The converter keeps the state of one stream (tool calls, done line): one per call
     converter = OpenAIToOllamaStreamConverter()
     for line in lines:
         for chunk in converter.process_line(line):
@@ -1857,7 +1855,7 @@ GGUF_ADAPTERS = {
         "/v1/embeddings",
         request=_embed_to_openai,
         answer=lambda content, model_name: openai_embeddings_to_ollama(content, model_name, legacy=False),
-        stream=None,  # Ollama does not stream embeddings
+        stream=None,
         is_empty=lambda data: not _embed_text(data),
         empty=lambda model_name, data: {"model": model_name, "embeddings": []},
     ),
@@ -1909,7 +1907,6 @@ class LlamaServerStreamError(Exception):
     """llama-server ended a running stream with an error, whose message this is."""
 
 
-# Route GGUF models for llama.cpp worker
 def forward_request_to_llama_cpp_worker(request):
     """
     Route to llama.cpp worker for inference for GGUF models
@@ -1918,13 +1915,11 @@ def forward_request_to_llama_cpp_worker(request):
         request (flask.Request): Client request; its path selects the adapter in GGUF_ADAPTERS
     """
 
-    # Check if llama.cpp directory exists defined
     if not rkllama.config.get_path("llamacpp"):
         logger.exception("llama-server bin directory not exists defined")
         raise ApiError(404, "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server",
-                       type="server_error")  # type and status: issue #104
+                       type="server_error")
     
-    # Get the data of the request
     data = request.get_json(force=True)
     model_name = data.get('model')
     adapter = GGUF_ADAPTERS[request.path]
@@ -1934,13 +1929,11 @@ def forward_request_to_llama_cpp_worker(request):
     if empty and request.path in ("/api/generate", "/api/chat") and _keep_alive_is_zero(data):
         return _unload_answer(model_name, is_chat=request.path == "/api/chat")
  
-    # Llama.cpp require OpenAI format. The adapter can answer 400 here, before the load
     if DEBUG_MODE:
         logger.debug(f"API {request.path} received with request data: {data}")
     if not empty:
         data = adapter.request(data)
 
-    # Set the real gguf model name for llama.cpp
     gguf_full_path = Path(get_gguf_model_path(model_name))
     data['model'] =  gguf_full_path.name
 
@@ -1966,14 +1959,11 @@ def forward_request_to_llama_cpp_worker(request):
         if empty:
             return adapter.empty(model_name, data), 200
 
-        # Make the request for llama.cpp
         proxy_route_url = f"http://localhost:{worker.worker_model_info.llama_cpp_port}{adapter.upstream_path}"
         logger.debug(f"Routing request to llama.cpp whith this URL: {proxy_route_url} with this data:\n{data}")
 
-        # Updating last call info for the model to prevent expiration
         variables.worker_manager_rkllm.update_last_call_for_model(model_name)
 
-        # Set the header for the llama-server call
         headers = {
             "Authorization": f"Bearer NOT_IN_USE",
             "Content-Type": "application/json",
@@ -1990,7 +1980,6 @@ def forward_request_to_llama_cpp_worker(request):
             stream=stream
         )
 
-        # An error answer (issue #105) and a complete answer end here; a started stream ends below
         if response.status_code >= 400 or not stream:
             with response:
                 if response.status_code >= 400:
@@ -2003,15 +1992,12 @@ def forward_request_to_llama_cpp_worker(request):
                 content = adapter.answer(content, model_name)
                 logger.debug("Llama.cpp answer to the client: %s", content)
 
-                # Return the complete response 
                 return content, response.status_code
 
         openai = protocol_of(request.path) == OPENAI
 
-        # The lines returned by llama.cpp
         def upstream_lines():
             for line in response.iter_lines():
-                # Updating expiration date for the model during token generation to prevent expiration
                 variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
                 line = line.decode("utf-8")
                 # llama-server ends a failed stream with the event data: {"error": {...}}. The text
@@ -2033,7 +2019,6 @@ def forward_request_to_llama_cpp_worker(request):
         def generate_and_release():
             try:
                 with response:
-                    # Return the lines to the client of the request
                     for line in adapter.stream(upstream_lines()):
                         logger.debug(f"Llama.cpp stream line to the client: {line}")
                         yield f"{line}\n"
@@ -2041,7 +2026,6 @@ def forward_request_to_llama_cpp_worker(request):
                 yield error_frame(str(e))
             except Exception:
                 logger.exception(f"The llama-server stream of model '{model_name}' failed")
-                # Fixed text: the exception text can hold server details (issue #160)
                 yield error_frame(UNEXPECTED_STREAM_ERROR_MESSAGE)
             finally:
                 variables.worker_manager_rkllm.end_request(model_name)
@@ -2051,7 +2035,7 @@ def forward_request_to_llama_cpp_worker(request):
                         mimetype="text/event-stream" if openai else "application/x-ndjson")
 
     except ApiError:
-        raise   # answered by handle_api_error
+        raise
     except Exception as e:
         logger.exception(f"Error routing to llama-server for model '{model_name}': {e}")
         raise ApiError(500, str(e)) from e
@@ -2060,16 +2044,13 @@ def forward_request_to_llama_cpp_worker(request):
             variables.worker_manager_rkllm.end_request(model_name)
 
 
-# Default route
 @app.route('/', methods=['GET'])
 def default_route():
     # Ollama answers GET / with this text and HEAD / with status 200 and no body
     # (server/routes.go); Flask adds HEAD to this GET route
     return Response("Ollama is running", status=200, mimetype="text/plain")
 
-# Launch function
 def main():
-    # Define the arguments for the launch function
     parser = argparse.ArgumentParser(description="RKLLM server initialization with configurable options.")
     parser.add_argument('--processor', type=str, help="Processor: rk3588/rk3576.")
     parser.add_argument('--port', type=str, help="Port for the server")
@@ -2078,25 +2059,20 @@ def main():
     parser.add_argument('--llamacpp', type=str, help="Path where llama-server executable exists")
     args = parser.parse_args()
 
-    # Load arguments into the config
     rkllama.config.load_args(args)
 
-    # Validate directories for running
     rkllama.config.validate()
     
-    # Set debug mode if specified in config - using the improved method
     global DEBUG_MODE
     DEBUG_MODE = rkllama.config.is_debug_mode()
     if DEBUG_MODE:
         logger.setLevel(logging.DEBUG)
         print_color("Debug mode enabled", "yellow")
         rkllama.config.display()
-        os.environ["RKLLAMA_DEBUG"] = "1"  # Explicitly set for subprocess consistency
+        os.environ["RKLLAMA_DEBUG"] = "1"
   
-    # Get port from config
     port = rkllama.config.get("server", "port", "8080")
 
-    # Check the processor
     processor = rkllama.config.get("platform", "processor", None)
     if not processor:
         print_color("Error: processor not configured", "red")
@@ -2108,18 +2084,14 @@ def main():
         if os.getuid() == 0:
             print_color(f"Setting the frequency for the {processor} platform...", "cyan")
             library_path = importlib.resources.files("rkllama.lib") / f"fix_freq_{processor}.sh"
-            #library_path = os.path.join(rkllama.config.get_path("lib"), f"fix_freq_{processor}.sh")
 
-            # Pass debug flag as parameter to the shell script
             debug_param = "1" if DEBUG_MODE else "0"
             command = f"bash {library_path} {debug_param}"
             subprocess.run(command, shell=True)
 
-    # Set the resource limits
     if os.getuid() == 0:
         resource.setrlimit(resource.RLIMIT_NOFILE, (102400, 102400))
 
-    # Start the API server with the chosen port
     print_color(f"Start the API at http://localhost:{port}", "blue")
 
     # rkllama's debug flag only raises log verbosity. Flask's own debug mode stays off: it adds the
