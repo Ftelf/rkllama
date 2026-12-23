@@ -1,11 +1,14 @@
 """Only a forked child inherits the SIGTERM handler of the server, so the test asks for the fork start
 method, which macOS does not use by default."""
+import gc
 import multiprocessing
 import queue
 import signal
 import sys
+import threading
 import time
 import types
+from multiprocessing import resource_sharer
 
 import pytest
 
@@ -84,6 +87,18 @@ def _slow_image_child(env, monkeypatch, ctx, loading):
     return env.worker_mod.run_image_generator, (("sd-model", "a cat", "512x512", 1, 1, 7.5), child_conn)
 
 
+def _wait_until_single_threaded():
+    """A fork while another thread is alive can deadlock the child. A connection that an earlier test
+    put on a queue leaves the resource sharer thread, and the feeder thread of a queue ends only after
+    the queue is garbage collected."""
+    gc.collect()
+    resource_sharer.stop(timeout=5)
+    deadline = time.monotonic() + 5
+    while others := [t.name for t in threading.enumerate() if t is not threading.main_thread()]:
+        assert time.monotonic() < deadline, f"threads of earlier tests are still alive: {others}"
+        time.sleep(0.01)
+
+
 @pytest.mark.parametrize("make_child", [_slow_rkllm_child, _slow_rknn_child, _slow_image_child],
                          ids=["rkllm-worker", "rknn-worker", "image-generator"])
 def test_terminated_child_does_not_unload_other_models(env, monkeypatch, make_child):
@@ -96,6 +111,7 @@ def test_terminated_child_does_not_unload_other_models(env, monkeypatch, make_ch
     loading = ctx.Event()
     target, args = make_child(env, monkeypatch, ctx, loading)
     child = ctx.Process(target=target, args=args)
+    _wait_until_single_threaded()
     child.start()
     assert loading.wait(10), "child never reached its slow load"
     child.terminate()
