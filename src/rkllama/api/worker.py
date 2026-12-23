@@ -319,155 +319,85 @@ def worker_error_message(message):
 
 
 def run_encoder(model_input):
-    """
-    Run the vision encoder to get the image embedding
-    Args:
-        model_input (tuple): (model_encoder_path, image_path)
-        rknn_pipe (Pipe): Pipe to return the image embedding
-    Returns:
-        np.ndarray: Image embedding
-    """
-
     from .rknnlite import run_vision_encoder
 
-    # Get the arguments for the call
     model_encoder_path, images_source, image_width, image_height = model_input
 
-    # Run the visionencder to get the image embedding
     image_embeddings = run_vision_encoder(model_encoder_path, images_source, image_width, image_height)
     
-    # Send the encoded image to the main process
     return image_embeddings
 
 
 
 def run_image_generator(model_input, child_conn):
-    """
-    Run the image generator model to get the image
-    Args:
-        model_input (tuple): (model_encoder_path, image_path)
-        child_conn (Pipe): Pipe to return the image embedding
-    Returns:
-        str: Image
-    """
-
-    # First, before anything writes: a stream inherited locked would hang this process (issue #41)
     _reopen_inherited_streams()
     _reset_inherited_signal_handlers()
 
     from .image_generator import generate_image
 
-    # Get the arguments for the call
     model_name, prompt, size, seed, num_inference_steps, guidance_scale = model_input
 
-    # Run the visionencder to get the image embedding
     image = generate_image(model_name, prompt, size, seed, num_inference_steps, guidance_scale)
     
-    # Send the encoded image to the main process
     child_conn.send(image)
 
-    # Close the pipe
     child_conn.close()
     
     
 
 def run_speech_generator(model_runtime, model_input):
-    """
-    Run tts generator model to get the audio
-    Args:
-        model_runtime (list): RUntime of the RKNN/ONNX models
-        model_input (tuple): (model_path,input,voice,response_format,stream_format,volume,length_scale,noise_scale,noise_w_scale,normalize_audio)
-    Returns:
-        str: Audio
-    """
-
     from .tts import generate_speech
 
-    # Get the arguments for the call
     model_path,input,voice,response_format,stream_format,speed = model_input
 
-    # Run the TTS
     audio = generate_speech(model_runtime, model_path,input,voice,response_format,stream_format,speed)
     
-    # Return the audio bytes to the main process
     return audio
 
 
 def run_transcription_generator(model_runtime, model_input):
-    """
-    Run stt generator model to get the transcription
-    Args:
-        model_runtime (list): RUntime of the RKNN/ONNX models
-        model_input (tuple): (model_stt_path,file,language)
-    Returns:
-        str: Transcription
-    """
-
     from .stt import generate_transcription
 
-    # Get the arguments for the call
     model_stt_path,file,language = model_input
 
-    # Run the stt
     text = generate_transcription(model_runtime,model_stt_path,file,language)
     
-    # Send the text transcription to the main process
     return text
 
 
 
 def run_translation_generator(model_runtime, model_input):
-    """
-    Run stt generator model to get the translation
-    Args:
-        model_runtime (list): RUntime of the RKNN/ONNX models
-        model_input (tuple): (model_stt_path,file,language
-    Returns:
-        str: Translation
-    """
-
     from .stt import generate_translation
 
-    # Get the arguments for the call
     model_stt_path,file,language = model_input
 
-    # Run the stt
     text = generate_translation(model_runtime, model_stt_path,file,language)
     
-    # Send the text translation to the main process
     return text
 
     
 
-# RKLLM Worker 
 def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, options=None, base_domain_id = 0):
-    # First, before anything writes: a stream inherited locked would hang this process (issue #41)
     _reopen_inherited_streams()
     _reset_inherited_signal_handlers()
 
-    # Die with the parent to prevent NPU memory leaks on parent crash
     _set_parent_death_signal()
 
-    # Initialize individual callback for each worker to prevent error from RKLLM
     from .callback import callback_impl, global_text, last_embeddings, global_metrics
     # callback.py rebinds split_byte_data (``global``), so it is reset on the module, not imported
     from . import callback as callback_module
     from .rkllm import RKLLM
 
-    # Connect the callback function between Python and C++ independently for each worker
     callback = LLMResultCallback_type(callback_impl)
 
-    # Define the model used by the worker
     try:
         model_rkllm = RKLLM(callback, model_path, model_dir, options, base_domain_id=base_domain_id)
     
-        # Announce the creation of the RKLLM model in memory
         result_queue.put(WORKER_TASK_FINISHED)
 
 
     except Exception as e:
         logger.error(f"Failed creating the worker for model '{name}': {str(e)}")
-        # Announce the creation of the RKLLM model failed
         result_queue.put(WORKER_TASK_ERROR)
         return
 
@@ -476,7 +406,6 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
     embedding_tokens = None
     embedding_run = None
 
-    # Loop to wait for tasks
     while True:
 
         # The model thread of the current task, if it starts one (checked by the error handler below)
@@ -488,26 +417,21 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
 
         try:
         
-            # Get the instruction to the worker
             child_conn, task, inference_mode, model_input_type, model_input, options, *rest =  task_queue.get()
             request_id = rest[0] if rest else None
 
             if task == WORKER_TASK_UNLOAD_MODEL:
                 logger.info(f"Unloading model {name}...")
-                # Unload the model
                 model_rkllm.release()
 
-                # Exit the loop of the worker to finish the process
                 break
             
             elif task == WORKER_TASK_ABORT_INFERENCE:
                 logger.info(f"Aborting inference for model {name}...")
-                # Abort the inference of the model
                 model_rkllm.abort()
 
             elif task == WORKER_TASK_CLEAR_CACHE:
                 logger.info(f"Clearing KV cache for model {name}...")
-                # CLear the cache of the model
                 model_rkllm.clear_cache()
 
             elif task == WORKER_TASK_INFERENCE:
@@ -542,19 +466,14 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 if last_embeddings:
                     logger.warning(f"Dropped {len(last_embeddings)} embedding vector(s) that an earlier run of model {name} left behind")
                     last_embeddings.clear()
-                # Run inference
                 thread_model = threading.Thread(target=model_rkllm.run, args=(inference_mode, model_input_type, model_input, options))
                 thread_model.start()
                 
-                # Looping until execution of the thread
                 thread_finished = False
-                # The requesting client closed its end: nobody reads this answer any more
                 client_gone = False
-                # The reader of this request asked to abort it (its own timeout)
                 aborted_run = False
                 while not thread_finished:
 
-                    # Only this request's reader can abort this run (issue #37)
                     requester_signal = _requester_signal(child_conn)
                     if requester_signal == REQUESTER_ABORTED:
                         aborted_run = True
@@ -574,11 +493,9 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                     if client_gone:
                         break
 
-                    # Update status of the thread
                     thread_model.join(timeout=0.001)
                     thread_finished = not thread_model.is_alive()
                     
-                    # Only sleep if no tokens were processed and thread is still alive
                     if not tokens_processed and not thread_finished:
                         time.sleep(0.001)
 
@@ -601,9 +518,7 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                     continue
 
                 if aborted_run:
-                    # Abort the current inference of the model and wait until it has ended
                     _stop_rkllm_run(model_rkllm, thread_model, name)
-                    # Empty stats
                     prompt_token_count=0
                     token_count=0
                     prompt_eval=0
@@ -621,16 +536,13 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                     run_open = False
                     continue
                 else:
-                    # Get the metricts of the inference
                     prompt_token_count = global_metrics[0]
                     token_count = global_metrics[1]
                     prompt_eval = global_metrics[2] * 1000000  if global_metrics[2] is not None else 0
                     eval = global_metrics[3] * 1000000 if global_metrics[3] is not None else 0
                 
-                # Send final signal of the inference
                 _safe_send(child_conn, (WORKER_TASK_FINISHED,prompt_token_count, token_count, prompt_eval, eval), f"inference result for model {name}")
 
-                # Close the connection
                 child_conn.close()
                 _log_request(request_id, f"run ended outcome={'aborted' if aborted_run else 'finished'} tokens={token_count}", name)
                 run_open = False
@@ -651,14 +563,11 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 if clear_result:
                     logger.warning(f"KV cache of model {name} not cleared before an embedding (rkllm_clear_kv_cache returned {clear_result}): the vector can depend on earlier requests")
                 embeddings_before = len(last_embeddings)
-                # Run inference
                 thread_model = threading.Thread(target=model_rkllm.run, args=(inference_mode, model_input_type, model_input, options))
                 thread_model.start()
 
-                # Looping until execution of the thread finished
                 thread_finished = False
                 while not thread_finished:
-                    # Update status of the thread
                     thread_model.join(timeout=0.005)
                     thread_finished = not thread_model.is_alive()
 
@@ -679,7 +588,6 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 requester_signal = _requester_signal(child_conn)
                 if requester_signal is None and produced:
                     try:
-                        # Send the embedding shapes of the input
                         child_conn.send(vector)
                     except (BrokenPipeError, OSError):
                         requester_signal = REQUESTER_GONE
@@ -706,20 +614,16 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
             
             elif task == WORKER_TASK_VISION_ENCODER:
                 logger.info(f"Running vision encoder for model {name}...")
-                # Run the vision encoder to get the image embedding
                 img_encoded = run_encoder(model_input)
 
-                # Send the encoded image 
                 child_conn.send(img_encoded)  
 
-                # Close the connection
                 child_conn.close()
 
             else:
                 child_conn.send(f"Unknown task: {task}")
                 child_conn.send(WORKER_TASK_FINISHED)
 
-                # Close the connection
                 child_conn.close()
 
         except Exception as e:
@@ -731,7 +635,6 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 _stop_rkllm_run(model_rkllm, thread_model, name)
             _safe_send(child_conn, WORKER_TASK_ERROR, f"error report for model {name}")
 
-            # Close the connection
             child_conn.close()
 
 
