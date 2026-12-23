@@ -751,13 +751,10 @@ def show_model_info():
         "general.base_model.0.name": f"{base_name} {parameter_size}",
         "general.base_model.0.organization": family.capitalize(),
         "general.basename": base_name,
-        "general.file_type": 15,
         "general.parameter_count": parameter_count,
-        "general.quantization_version": 2,
         "general.size_label": parameter_size,
         "general.tags": ["chat", "text-generation"],
-        "general.type": "model",
-        "tokenizer.ggml.pre": family
+        "general.type": "model"
     }
     
     if repo_url:
@@ -791,45 +788,8 @@ def show_model_info():
     else:
         model_info["general.languages"] = ["en"]
     
-    if family == "qwen2":
-        model_info.update({
-            "qwen2.attention.head_count": 16,
-            "qwen2.attention.head_count_kv": 2,
-            "qwen2.attention.layer_norm_rms_epsilon": 0.000001,
-            "qwen2.block_count": 36 if "3B" in parameter_size else 24,
-            "qwen2.context_length": 32768,
-            "qwen2.embedding_length": 2048 if "3B" in parameter_size else 1536,
-            "qwen2.feed_forward_length": 11008 if "3B" in parameter_size else 8192,
-            "qwen2.rope.freq_base": 1000000
-        })
-    elif family == "llama" or family == "llama2" or family == "llama3":
-        model_info.update({
-            f"{family}.attention.head_count": 32,
-            f"{family}.attention.head_count_kv": 4,
-            f"{family}.attention.layer_norm_rms_epsilon": 0.000001,
-            f"{family}.block_count": 32,
-            f"{family}.context_length": 4096,
-            f"{family}.embedding_length": 4096,
-            f"{family}.feed_forward_length": 11008,
-            f"{family}.rope.freq_base": 10000
-        })
-    elif family == "mistral":
-        model_info.update({
-            "mistral.attention.head_count": 32,
-            "mistral.attention.head_count_kv": 8,
-            "mistral.attention.layer_norm_rms_epsilon": 0.000001,
-            "mistral.block_count": 32,
-            "mistral.context_length": 8192,
-            "mistral.embedding_length": 4096,
-            "mistral.feed_forward_length": 14336
-        })
-    
-    if model_format == "gguf":
-        # llama-server sets the context length of a .gguf model, and rkllama does not know it
-        model_info.pop(f"{family}.context_length", None)
-    else:
-        # Also replaces the fixed value that some families have. The model loads with this length if the
-        # request that loads it has no num_ctx
+    # llama-server sets the context length of a .gguf model, and rkllama does not know it
+    if model_format == "rkllm":
         model_info[f"{family}.context_length"] = modelfile_context_length(model_name, rkllama.config.get_path("models"))
 
     modified_at = datetime.datetime.fromtimestamp(
