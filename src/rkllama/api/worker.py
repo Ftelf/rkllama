@@ -940,43 +940,37 @@ class TrackedConnection:
 
 
 class ModelSlotsBusy(RuntimeError):
-    """No model slot (NPU domain) freed up in time: every loaded model kept
-    running requests. Temporary; the client can retry later."""
+    """No NPU domain for an .rkllm or .gguf model became free in time, because each loaded model of
+    these types has running requests."""
 
 
 class WorkerManager:
     def __init__(self):
-        self.workers = {}  #  (name -> Worker)
+        self.workers = {}  # model name -> Worker
 
         # Two locks, always taken in this order: _load_lock, then _workers_cond.
         #
-        # _load_lock serializes the slow changes of the set of workers: loads, unloads,
-        # dropping dead workers. Flask serves requests on parallel threads, and a
-        # client often sends two requests at once (chat + title/tags task). Without
-        # it both see "not loaded", pick the same free NPU domain and either both
-        # fail (out of domain memory) or both load, and the second replaces the
-        # first in self.workers, leaving an untracked worker holding NPU memory.
-        # Re-entrant: a load unloads other models to make room (stop_worker).
+        # _load_lock serializes the slow changes of the set of workers: loads, unloads and the
+        # removal of dead workers. So parallel requests do not load a model that is already loaded,
+        # two .rkllm or .gguf loads do not take the same NPU domain, and no worker is replaced in
+        # self.workers while its process still holds NPU memory. The lock is re-entrant, because a
+        # load unloads other models to make room.
         #
-        # _workers_cond guards self.workers and self._busy and is held only for short
-        # bookkeeping, never while a process starts or stops: a request to a loaded
-        # model takes only this lock, so it never waits for another model's load or
-        # unload (issue #56). A load waiting for a free NPU domain sleeps on it, without
-        # _load_lock, until a request finishes or a model is unloaded.
+        # _workers_cond guards self.workers and self._busy. It is not held while a process starts or
+        # stops, so a request to a loaded model, which takes only this lock, does not wait for the
+        # load or unload of another model. Loads that wait for an NPU domain and unloads that wait
+        # for an idle model sleep on it, without _load_lock.
         self._load_lock = threading.RLock()
         self._workers_cond = threading.Condition()
-        # Counts the changes that can free an NPU domain (see _state_changed_locked),
-        # so a load that found every domain busy never misses one before it waits.
+        # Counts the calls of _state_changed_locked, so a load that found each domain busy does not
+        # miss a change that comes before its wait
         self._state_generation = 0
 
-        # Running requests per model (model name -> count). A model with a running
-        # request is not unloaded by the idle expiry or a memory eviction (_stop_if_idle)
-        # or a slot swap (_make_room_for); an API unload waits for it (unload_when_idle).
-        # Shutdown and the dead-worker reap do not check it.
+        # Model name -> number of running requests. The idle expiry, a memory eviction and a slot swap
+        # do not unload a busy model. An API unload waits for it, up to a limit (unload_when_idle).
+        # Shutdown and the removal of dead workers do not look at it.
         self._busy = {}
 
-        # How load_and_begin_request() loads a model that is not loaded: loader(model_name, options)
-        # returns None or an error message. The server registers load_model.
         self._model_loader = None
 
         _kill_orphaned_workers()
@@ -986,8 +980,8 @@ class WorkerManager:
             signal.signal(signal.SIGTERM, self._handle_shutdown_signal)
             signal.signal(signal.SIGINT, self._handle_shutdown_signal)
         except (ValueError, OSError):
-            # signal.signal only works in the main thread; Flask dev mode
-            # can spawn us in a secondary thread. Atexit still covers it.
+            # Not in the main thread. The atexit handler stops the workers at a normal exit, but it
+            # does not run on SIGTERM
             pass
 
         self.start_models_monitor()
@@ -1059,18 +1053,8 @@ class WorkerManager:
             process.join(timeout=timeout)
 
     def reap_dead_workers(self) -> None:
-        """
-        Remove worker entries whose subprocess has died unexpectedly.
-
-        A worker can die while the parent is alive (segfault in RKLLM C++,
-        kernel OOM, external SIGKILL). ``multiprocessing.Process.is_alive()``
-        returns False for such zombies. Without this reaper, ``self.workers``
-        would keep the stale entry forever, causing ``api/ps`` to lie and
-        preventing a fresh load of the same model.
-
-        Holds self._load_lock, so it never removes a worker that a concurrent
-        load registered in place of the dead one.
-        """
+        """Remove the workers whose process died while the server runs (a crash of the runtime, the
+        OOM killer)."""
         with self._load_lock:
             with self._workers_cond:
                 candidates = list(self.workers.items())
@@ -1079,11 +1063,10 @@ class WorkerManager:
                     self._drop_dead_worker_locked(model_name, worker)
 
     def _is_worker_dead(self, worker) -> bool:
-        """True if the worker's process was started and has exited, if a request
-        reader saw its pipe close without a result (TrackedConnection; the process
-        may not be reapable yet), or if the worker has no process at all: a GGUF
-        load whose every domain attempt returned -1 registers the worker with
-        process == -1 (no llama-server)."""
+        """True if the process of the worker exited, or if a request reader saw its pipe close
+        without a result (TrackedConnection), also when the process still looks alive. An int
+        process is the -1 of a .gguf load that did not fit the NPU domains. _create_worker does not
+        register such a worker, so the check is only a guard."""
         proc = worker.process
         if proc is None:
             return False
@@ -1094,15 +1077,13 @@ class WorkerManager:
         return not self.is_process_alive(proc) and self.get_process_exitcode(proc) is not None
 
     def _drop_dead_worker_locked(self, model_name, worker) -> None:
-        """Clean up a worker whose process died and remove its entry, but only if
-        that same worker object is still registered under model_name. Caller must
-        hold self._load_lock (no load can register a replacement meanwhile); the
-        waits run without self._workers_cond.
+        """Remove a dead worker, but only if this Worker object is still the one registered under
+        model_name. Caller must hold self._load_lock and not self._workers_cond, because this can
+        wait for the process.
 
-        A worker flagged by a request reader whose process is still running gets
-        DEAD_WORKER_EXIT_WAIT_SECONDS to exit. If it is still running then, it is
-        neither dropped nor killed (no orphaned process holding NPU memory): the
-        entry stays and the flag is cleared."""
+        A worker that a request reader flagged gets DEAD_WORKER_EXIT_WAIT_SECONDS to exit. If its
+        process still runs after that, the worker stays registered, because only a registered worker
+        can be unloaded later. The flag is cleared, so the next request does not wait again."""
         proc = worker.process
         if not isinstance(proc, int) and worker.pipe_closed_without_result and self.is_process_alive(proc):
             self.join_process(proc, timeout=DEAD_WORKER_EXIT_WAIT_SECONDS)
@@ -1140,13 +1121,10 @@ class WorkerManager:
                 self._state_changed_locked()
 
     def unload_expired_models(self) -> int | None:
-        """
-        Unload/stop workers for expired models. A model with a running request is
-        never expired: its idle time counts from the end of its last request
-        (end_request refreshes expires_at).
-        """
-        # Snapshot the expired idle models (worker objects, so a replaced entry is told apart)
-        # under the same lock that guards the entries and the busy counts
+        """Unload the models that were idle for too long. The idle time starts at the end of the last
+        request, because end_request renews expires_at, or at the start of the load if no request
+        came since."""
+        # Worker objects and not only names, to notice an entry that was replaced since
         with self._workers_cond:
             now = datetime.now()
             expired_models = [
@@ -1157,13 +1135,11 @@ class WorkerManager:
         for model_name, worker in expired_models:
             logger.info(f"Detected expired model: {model_name}")
             try:
-                # Skipped if it became busy, was refreshed or was replaced since the snapshot
+                # Does nothing if the worker became busy, was used or was replaced since the snapshot
                 self._stop_if_idle(model_name, reason="idle", expected=worker, only_if=self._is_expired)
             except Exception as e:
                 logger.error(f"Failed to stop expired worker {model_name}: {e}")
-                # Ensure the worker entry is cleaned up even if the stop raised, so we don't
-                # leak dictionary entries for dead processes. Only the entry that was
-                # snapshotted: a new worker loaded under the same name meanwhile stays (issue #85).
+                # Only the worker of the snapshot: a new worker of the same model stays
                 with self._workers_cond:
                     removed = self.workers.get(model_name) is worker
                     if removed:
@@ -1214,16 +1190,8 @@ class WorkerManager:
 
 
     def free_base_domain_ids(self, highest_first=False) -> list:
-        """
-        Returns the NPU domain ids in 1..max_number_models_loaded_in_memory that no
-        loaded worker uses (domain 0 is RKNN's), lowest first or highest first.
-
-        Args:
-            highest_first (bool): If true, list the ids from the highest to the lowest.
-
-        Returns:
-            list: The free domain ids; empty if all are taken.
-        """
+        """The NPU domains from 1 to max_number_models_loaded_in_memory that no worker uses. Domain 0
+        belongs to the RKNN models."""
         used_base_domain_ids = [domain for model in self.workers.keys() for domain in self.workers[model].worker_model_info.base_domain_id]
 
         max_domain_id = int(rkllama.config.get("model", "max_number_models_loaded_in_memory"))
@@ -1241,13 +1209,12 @@ class WorkerManager:
 
 
     def tokenizer(self, model_name, load):
-        """The tokenizer of the loaded model `model_name`, calling `load()` only the
-        first time for its current Worker (issue #67). Two first requests for the same
-        model load it once (the worker's tokenizer_lock); no manager lock is held
-        during the load, so it never blocks loads, unloads or other models. A load that
-        raises is not cached. If no worker is registered (the model was unloaded after
-        the request's busy mark: only shutdown, the dead-worker reap and an API unload that hit
-        its max_seconds_waiting_worker_response deadline ignore the busy count), `load()` runs uncached."""
+        """The tokenizer of a loaded model. ``load()`` runs once for each Worker object, also with
+        parallel first requests, and an exception is not cached. No manager lock is held during
+        ``load()``, so requests to other loaded models do not wait for it.
+
+        If the model was unloaded in spite of the busy mark of the request (see self._busy),
+        ``load()`` runs without a cache."""
         with self._workers_cond:
             worker = self.workers.get(model_name)
         if worker is None:
@@ -1258,8 +1225,8 @@ class WorkerManager:
             return worker.tokenizer
 
     def loaded_context_length(self, model_name):
-        """Context length the loaded RKLLM model was initialized with, or None
-        (not loaded, or not an RKLLM model)."""
+        """The context length that a loaded .rkllm model was initialized with. None if the model is
+        not loaded or is not an .rkllm model."""
         worker = self.workers.get(model_name)
         return worker.worker_model_info.num_ctx if worker else None
 
@@ -1268,21 +1235,14 @@ class WorkerManager:
 
 
     def add_worker(self, model_name, model_path, model_dir, options=None, loaded_by=None) -> bool:
-        """
-        Add a process worker to run inferences call from a specific model
+        """Load a model. Returns True if it is loaded, also by a parallel call, and False if the load
+        failed. Raises ModelSlotsBusy if busy models hold each NPU domain for
+        max_seconds_waiting_worker_response.
 
         Args:
-            model_name (str): model name to load in memory
-            model_path (str): file of the model to load (the .rkllm or .gguf file); None for RKNN models
-            model_dir (str): directory of the model in the models path
-            options (dict): model options (num_ctx, sampling parameters, ...); only the .rkllm worker reads them
-            loaded_by (str): identifier of the client/process that triggered the load
-
-        Returns:
-            bool: True if the model is loaded (by this call or a concurrent one), False if the load failed.
-            Raises ModelSlotsBusy if every NPU domain stays held by busy models for
-            max_seconds_waiting_worker_response.
-        """
+            model_path (str): The .rkllm or .gguf file, None for an RKNN model
+            options (dict): Only the .rkllm worker reads them
+            loaded_by (str): The client that caused the load"""
         deadline = time.monotonic() + self._domain_wait_timeout()
         while True:
             with self._load_lock:
@@ -1290,20 +1250,19 @@ class WorkerManager:
                     if model_name in self.workers:
                         return True
                 if is_rkllm_model(model_name) or is_gguf_model(model_name):
-                    # The available domain ids for the RKLLM/GGUF process (unloads an idle model if all are taken)
                     base_domain_ids, generation = self._make_room_for(model_name)
                 else:
-                    # RKNNLite library doesnt allow to specify base domain id
+                    # All RKNN models share domain 0
                     base_domain_ids, generation = [0], None
                 if base_domain_ids:
                     return self._create_worker(model_name, base_domain_ids, model_path, model_dir, options, loaded_by)
-            # Every domain is held by a busy model: wait without the load lock, so unloads,
-            # the dead-worker reaper and loads of RKNN models can run meanwhile
+            # Wait without the load lock, so unloads, the removal of dead workers and loads of RKNN
+            # models can run
             self._wait_for_free_domain(model_name, generation, deadline)
 
     def _state_changed_locked(self) -> None:
-        """Record a change that can free an NPU domain (a request ended, a worker was
-        registered or removed) and wake loads waiting for one. Caller must hold
+        """Wake the loads that wait for an NPU domain and the unloads that wait for an idle model.
+        Call it when a request ended, or when a worker was registered or removed. Caller must hold
         self._workers_cond."""
         self._state_generation += 1
         self._workers_cond.notify_all()
