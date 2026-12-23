@@ -197,6 +197,9 @@ def load_model(model_name, huggingface_path=None, From=None, request_options=Non
         if not os.path.exists(os.path.join(model_dir, "Modelfile")) and (huggingface_path is None and From is None):
             return None, f"Modelfile not found in '{model_name}' directory."
         elif huggingface_path is not None and From is not None:
+            outside = os.path.isabs(From) or ".." in From.split("/")
+            if outside or not From.endswith(".rkllm") or not os.path.isfile(os.path.join(model_dir, From)):
+                return None, f"No .rkllm file '{From}' in '{model_name}' directory."
             create_modelfile(huggingface_path=huggingface_path, From=From, model_name=model_name)
             time.sleep(0.1)
         
@@ -379,6 +382,15 @@ def load_model_route():
     if ("from" in data) != ("huggingface_path" in data):
         missing = "huggingface_path" if "from" in data else "from"
         return jsonify({"error": f"Missing '{missing}': send both 'from' and 'huggingface_path', or neither."}), 400
+
+    # Both null counts as neither
+    if data.get("from") is not None or data.get("huggingface_path") is not None:
+        for key in ("from", "huggingface_path"):
+            value = data[key]
+            # The Modelfile gets the value between double quotes on one line
+            if (not isinstance(value, str) or not value.strip() or not value.isprintable()
+                    or '"' in value or "\\" in value):
+                return jsonify({"error": f"Invalid '{key}': send a text on one line without a double quote or a backslash."}), 400
 
     if variables.worker_manager_rkllm.exists_model_loaded(model_name):    
         return jsonify({"error": "A model is already loaded. Nothing to do."}), 200
