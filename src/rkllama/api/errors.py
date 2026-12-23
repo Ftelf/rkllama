@@ -35,12 +35,10 @@ class ApiError(Exception):
 
 
 def protocol_of(path):
-    """The protocol of a request path: OPENAI for ``/v1/...``, else OLLAMA."""
     return OPENAI if path.startswith("/v1/") else OLLAMA
 
 
 def error_body(protocol, err):
-    """The error body of ``err`` (an ApiError) in the shape of ``protocol``."""
     if protocol == OPENAI:
         return {"error": {"message": err.message, "type": err.type, "param": err.param, "code": err.code}}
     return {"error": err.message}

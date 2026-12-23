@@ -24,14 +24,13 @@ import time
 
 logger = logging.getLogger("rkllama.request")
 
-# The outcomes of a request, as written in the end line
 FINISHED = "finished"
-TOKEN_LIMIT = "token limit"      # the answer was cut by max_new_tokens
-CLIENT_GONE = "client gone"      # the client closed its connection before the answer was complete
+TOKEN_LIMIT = "token limit"
+CLIENT_GONE = "client gone"
 ABORTED = "aborted"              # the worker reported empty stats although this request did not time out
 TIMED_OUT = "timed out"          # no worker answer within max_seconds_waiting_worker_response
 WORKER_DEAD = "worker dead"      # the worker process exited or closed the pipe without a result
-ERROR = "error"                  # anything else that failed
+ERROR = "error"
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -87,7 +86,6 @@ class RequestTrace:
         self.api = api
         # Tokens of the answer: the worker's count when it finished, else the tokens seen so far
         self.tokens = None
-        # The end line's fields after tokens, see set_stats
         self.speed = ""
         self.outcome = None
         # Set by a handler that returns a streamed answer: the stream's generator ends the trace
@@ -128,7 +126,6 @@ class RequestTrace:
 
 
 class NullTrace:
-    """A trace that logs nothing: for handler methods called without one."""
     id = None
     tokens = None
     outcome = None
@@ -156,7 +153,6 @@ def traced_stream(trace, stream):
     try:
         yield from stream
     except GeneratorExit:
-        # Closed from outside while the answer was running (or between two chunks)
         trace.set_outcome(CLIENT_GONE)
         raise
     finally:
