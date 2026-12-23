@@ -318,8 +318,20 @@ def worker_error_message(message):
     return None
 
 
+class _KeepLogLevelNames:
+    """Put this around the first import of rknnlite in a process. That import replaces the level name
+    tables of ``logging`` with tables that know only C, E, W, I and D (rknn-toolkit-lite2 2.3.2)."""
+
+    def __enter__(self):
+        self.tables = logging._levelToName, logging._nameToLevel
+
+    def __exit__(self, *exc_info):
+        logging._levelToName, logging._nameToLevel = self.tables
+
+
 def run_encoder(model_input):
-    from .rknnlite import run_vision_encoder
+    with _KeepLogLevelNames():
+        from .rknnlite import run_vision_encoder
 
     model_encoder_path, images_source, image_width, image_height = model_input
 
@@ -333,7 +345,8 @@ def run_image_generator(model_input, child_conn):
     _reopen_inherited_streams()
     _reset_inherited_signal_handlers()
 
-    from .image_generator import generate_image
+    with _KeepLogLevelNames():
+        from .image_generator import generate_image
 
     model_name, prompt, size, seed, num_inference_steps, guidance_scale = model_input
 
@@ -721,12 +734,14 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
     _set_parent_death_signal()
 
     try:
-        # The audio models import torch, and that import calls setLevel('WARNING'). It must run before
-        # rknnlite: after rknnlite is in use, the level name WARNING is missing in this process, and
-        # the import raises ValueError (seen on RK3588 with rknn-toolkit-lite2 2.3.2 and torch 2.8.0).
+        # The audio models import torch, and that import calls setLevel('WARNING'). Inside this block,
+        # the call raises ValueError after the import of rknnlite (seen on RK3588 with
+        # rknn-toolkit-lite2 2.3.2 and torch 2.8.0). So the audio package comes first: its first module,
+        # whisper, imports torch before rknnlite.
         # A failed import here ends the load at once with WORKER_TASK_ERROR.
-        from .models import audio  # noqa: F401
-        from rknnlite.api.rknn_lite import RKNNLite
+        with _KeepLogLevelNames():
+            from .models import audio  # noqa: F401
+            from rknnlite.api.rknn_lite import RKNNLite
         import onnxruntime
 
         rknn_onnx_models_path = get_rknn_onnx_files_from_model(model_dir)
