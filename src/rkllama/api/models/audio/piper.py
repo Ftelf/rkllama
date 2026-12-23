@@ -31,7 +31,8 @@ class PhonemeAlignment:
     num_samples: int
 
 class PiperVoiceRKNN(PiperVoice):
-    """A voice for Piper."""
+    """PiperVoice of piper-tts with the encoder in ONNX on the CPU (session) and the decoder on the
+    NPU (session_rknn). model_path is the model folder."""
 
     session: onnxruntime.InferenceSession
 
@@ -61,15 +62,9 @@ class PiperVoiceRKNN(PiperVoice):
         use_cuda: bool = False,
         espeak_data_dir: Union[str, Path] = ESPEAK_DATA_DIR,
     ) -> "PiperVoiceRKNN":
-        """
-        Load an ONNX model and config.
-        :param model_runtime = Models ONNX /RKNN runtime
-        :param model_path: Path to ONNX voice model.
-        :param config_path: Path to JSON voice config (defaults to model_path + ".json").
-        :param use_cuda: True if CUDA (GPU) should be used instead of CPU.
-        :param espeak_data_dir: Path to espeak-ng data dir (defaults to internal data).
-        :return: Voice object.
-        """
+        """Returns the voice of the model folder model_path. model_runtime maps the path of each model
+        file to its loaded model. config_path and use_cuda have no effect: the configuration is the
+        first .json file of the folder."""
 
         if config_path is None:
             config_path = f"{model_path}.json"
@@ -96,17 +91,9 @@ class PiperVoiceRKNN(PiperVoice):
         set_wav_format: bool = True,
         include_alignments: bool = False,
     ) -> Optional[list[PhonemeAlignment]]:
-        """
-        Synthesize and write WAV audio from text.
-
-        :param text: Text to synthesize.
-        :param wav_file: WAV file writer.
-        :param syn_config: Synthesis configuration.
-        :param set_wav_format: True if the WAV format should be set automatically.
-        :param include_alignments: If True and the model supports it, return phoneme/audio alignments.
-
-        :return: Phoneme/audio alignments if include_alignments is True, otherwise None.
-        """
+        """Write the speech of the text to wav_file, sentence by sentence. With set_wav_format=False
+        the caller must set the format of wav_file. include_alignments must be False: AudioChunk of
+        piper-tts 1.3.0 has no phoneme_alignments, so True raises AttributeError."""
 
         alignments: list[PhonemeAlignment] = []
         first_chunk = True
@@ -137,18 +124,10 @@ class PiperVoiceRKNN(PiperVoice):
         syn_config: Optional[SynthesisConfig] = None,
         include_alignments: bool = False,
     ) -> Union[np.ndarray, Tuple[np.ndarray, Optional[np.ndarray]]]:
-        """
-        Synthesize raw audio from phoneme ids.
-
-        :param phoneme_ids: List of phoneme ids.
-        :param syn_config: Synthesis configuration.
-        :param include_alignments: Return samples per phoneme id if True.
-        :return: Audio float numpy array from voice model (unnormalized, in range [-1, 1]).
-
-        If include_alignments is True and the voice model supports it, the return
-        value will be a tuple instead with (audio, phoneme_id_samples) where
-        phoneme_id_samples contains the number of audio samples per phoneme id.
-        """
+        """PiperVoice.phoneme_ids_to_audio of piper-tts with the model in two parts: the output of the
+        encoder goes to the decoder in chunks of the fixed input length of the decoder. Returns the
+        audio as a float array that is not normalized. With include_alignments=True and a decoder with
+        one output, the result is (audio, None)."""
 
         if syn_config is None:
             syn_config = _DEFAULT_SYNTHESIS_CONFIG
@@ -195,14 +174,14 @@ class PiperVoiceRKNN(PiperVoice):
             args,
         )
     
-        g = None # In case of Multispeaker Voice
+        g = None # The speaker embedding, only for a voice with more than one speaker
         if speaker_id is not None:
             z, y_mask, g = encoder_output
         else:
             z, y_mask = encoder_output
 
         
-        # Get the input time expected by the RKNN model for chunk processing
+        # The fixed number of frames that the decoder takes
         static_input_value_rknn = self.session_rknn.rknn_runtime.get_tensor_attr(0).dims[2]
    
 
@@ -253,9 +232,9 @@ class PiperVoiceRKNN(PiperVoice):
 
 
     def fix_rknn_output(self, result, sz, static_t):
-        """
-        Remove the generated silence sound because the final padding zeros in the input of the decoder 
-        """
+        """Cut the audio of the zero padding: keep sz / static_t of the samples, where sz is the
+        number of real frames and static_t the number with the padding. Returns a list with only the
+        first output."""
         tensor = result[0]
         orig_shape = tensor.shape
 
@@ -270,13 +249,8 @@ class PiperVoiceRKNN(PiperVoice):
 
 
     def chunk_tensor(self, t, chunk_size=55, overlap=10):
-        """
-        Split a tensor (1, C, T) in chunks with overlapping.
-        
-        - t: numpy array shape (1, C, T)
-        - chunk_size: fixed size required by decoder RKNN
-        - overlap: Overlap between chunks
-        """
+        """Split t, shape (1, C, T), along T. Returns the chunks and their (start, end) ranges. Chunks
+        at the end can be shorter than chunk_size."""
         assert t.ndim == 3, "Tensor must be (1, C, T)"
 
         _, C, T = t.shape
@@ -301,10 +275,9 @@ class PiperVoiceRKNN(PiperVoice):
         
 
     def generate_speech(self, input,voice = None,response_format= None,stream_format= None,speed = None) -> tuple[bytes, str]:
-        """
-        Returns:
-            Return the bytes from a generated speech
-        """
+        """Returns the audio bytes and their media type. response_format is required, although its
+        default is None. speed replaces the length_scale of the voice with 1 / speed. An unknown voice
+        gives the default speaker without a message. stream_format is not used."""
 
         temp_output_path = f"{self.model_path}/{uuid.uuid4()}.wav"
 
@@ -323,12 +296,8 @@ class PiperVoiceRKNN(PiperVoice):
             
 
 def convert_wav_to_bytes(wav_path: str, output_format: str) -> tuple[bytes, str]:
-    """
-    Returns:
-        wav_bytes     : Original WAV buffer
-        media_type    : MIME type of converted audio
-        audio_bytes   : Converted audio buffer
-    """
+    """Returns the audio bytes and their media type, and deletes wav_path. Raises ValueError for an
+    unknown format, and then wav_path stays. pydub runs ffmpeg for each format except wav and pcm."""
 
     output_format = output_format.lower()
     supported = {"mp3", "opus", "aac", "flac", "pcm", "wav"}
@@ -369,16 +338,9 @@ def convert_wav_to_bytes(wav_path: str, output_format: str) -> tuple[bytes, str]
 
 
 def find_model_files(dir_path: str) -> Tuple[str, str, str]:
-    """
-    Find exactly one .onnx, .rknn and .json file in a piper model directory.
-
-    Returns:
-        (onnx_path, rknn_path, json_path)
-
-    Raises:
-        FileNotFoundError: if a required file type is missing
-        ValueError: if more than one file of a type is found
-    """
+    """The paths of the first .onnx, .rknn and .json file in the order of os.listdir, which is
+    arbitrary. A path is None if there is no such file. Raises NotADirectoryError if dir_path is
+    missing."""
 
     if not os.path.isdir(dir_path):
         raise NotADirectoryError(f"Not a directory: {dir_path}")

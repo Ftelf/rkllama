@@ -17,6 +17,10 @@ import time
 logger = logging.getLogger("rkllama.audio.mms_tts")
 
 class MMSTTSModelRKNN:
+    """MMS-TTS with the encoder and the decoder on the NPU. pad_or_trim, preprocess_input and
+    middle_process follow rknn_model_zoo, examples/mms_tts/python/mms_tts.py. model_runtime maps the
+    path of each model file to its loaded model."""
+
     def __init__(
         self,
         model_runtime: dict,
@@ -37,12 +41,8 @@ class MMSTTSModelRKNN:
 
 
     def read_json_file(self, file_path):
-        """
-        Reads and parses a JSON file safely.
-        
-        :param file_path: Path to the JSON file
-        :return: Parsed Python object (dict, list, etc.) or None if error
-        """
+        """Returns None if the file cannot be read or is not JSON. The reason goes to stdout, not to
+        the log."""
         if not os.path.isfile(file_path):
             print(f"Error: File '{file_path}' not found.")
             return None
@@ -60,16 +60,9 @@ class MMSTTSModelRKNN:
 
 
     def find_model_files(self, dir_path: str) -> Tuple[str, str, str]:
-        """
-        Find exactly one .rknn for encoder, one .rknn for decoder and a vocab file for mms_tts model.
-
-        Returns:
-            (rknn_path, rknn_path, configurvocabation file path)
-
-        Raises:
-            FileNotFoundError: if a required file type is missing
-            ValueError: if more than one file of a type is found
-        """
+        """The paths of the encoder, the decoder and the vocabulary. The path of a model is None if
+        its folder has no .rknn file. The vocabulary file is not checked. Raises NotADirectoryError if
+        dir_path or the folder of a model is missing."""
 
         if not os.path.isdir(dir_path):
             raise NotADirectoryError(f"Not a directory: {dir_path}")
@@ -84,9 +77,8 @@ class MMSTTSModelRKNN:
         return ( encoder_rknn, decoder_rknn, vocab)
     
     def get_rknn_model_path(self, dir_path) -> str:
-        """
-        Return the RKNN filename path in a directory
-        """
+        """The first .rknn file of the folder in the order of os.listdir, which is arbitrary, or None.
+        Raises NotADirectoryError if the folder is missing."""
 
         if not os.path.isdir(dir_path):
             raise NotADirectoryError(f"Not a directory: {dir_path}")
@@ -107,10 +99,8 @@ class MMSTTSModelRKNN:
         return model_rknn
 
     def load_inputs_outputs_from_rknn_models(self):
-        """
-        Load the inputs and outputs from the RKNN models loaded into memory in the expected order by the model (REQUIRED)
-
-        """
+        """Set max_length, the number of token ids that the encoder takes, and the tensor names of the
+        decoder."""
 
         encoder_runtime = self.encoder_rknn.rknn_runtime
         n_input_encoder, n_output_encoder = encoder_runtime.get_in_out_num()
@@ -151,6 +141,8 @@ class MMSTTSModelRKNN:
         return token_id, attention_mask
 
     def preprocess_input(self, text):
+        """Characters that are not in the vocabulary, and the ids after max_length, are dropped
+        without a message. Each character needs two ids."""
         text = list(text.lower())
         input_id = []
         for token in text:
@@ -169,6 +161,9 @@ class MMSTTSModelRKNN:
         return input_ids_array, attention_mask_array
 
     def middle_process(self, log_duration, input_padding_mask):
+        """Returns the attention, the padding mask of the output and the predicted number of output
+        frames. The two arrays hold max_length * 2 frames. If more are predicted, the end of the
+        speech is cut without a message."""
         log_duration = torch.tensor(log_duration)
         input_padding_mask = torch.tensor(input_padding_mask)
         
@@ -201,6 +196,8 @@ class MMSTTSModelRKNN:
         return attn, output_padding_mask, predicted_lengths_max_real
 
     def generate_speech(self, input,voice = None,response_format = None,stream_format = None,speed = None) -> tuple[bytes, str]:
+        """Returns WAV bytes and their media type. Only input has an effect: voice, response_format,
+        stream_format and speed are not used."""
     
         input_ids_array, attention_mask_array = self.preprocess_input(input)
 
@@ -215,18 +212,16 @@ class MMSTTSModelRKNN:
         logger.debug(f"Decoder time: {(time.time() - decoder_start):.2f}s")
 
         temp_output_path = f"{self.model_path}/{uuid.uuid4()}.wav"
+        # 256 audio samples for each output frame: the product of the default upsample_rates in
+        # VitsConfig of transformers
         sf.write(file=temp_output_path, data=np.array(waveform[0][:predicted_lengths_max_real * 256]), samplerate=16000)
 
         return convert_wav_to_bytes(temp_output_path, "wav") 
 
 
 def convert_wav_to_bytes(wav_path: str, output_format: str) -> tuple[bytes, str]:
-    """
-    Returns:
-        wav_bytes     : Original WAV buffer
-        media_type    : MIME type of converted audio
-        audio_bytes   : Converted audio buffer
-    """
+    """Returns the audio bytes and their media type, and deletes wav_path. Raises ValueError for an
+    unknown format, and then wav_path stays. pydub runs ffmpeg for each format except wav and pcm."""
 
     output_format = output_format.lower()
     supported = {"mp3", "opus", "aac", "flac", "pcm", "wav"}

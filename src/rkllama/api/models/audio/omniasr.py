@@ -9,10 +9,14 @@ import soxr
 
 logger = logging.getLogger("rkllama.audio.omniasr")
 
-SAMPLE_RATE = 16000 # Allowed by the original model OmniASR
+SAMPLE_RATE = 16000 # The sample rate that the model takes
 BLANK_ID = 0
 
 class OmniCtcSTTModelRKNN:
+    """omniASR CTC on the NPU. load_tokens, load_audio_from_bytes and ctc_decode follow
+    scripts/omnilingual-asr/test.py of sherpa-onnx. model_runtime maps the path of each model file to
+    its loaded model."""
+
     def __init__(
         self,
         model_runtime: dict,
@@ -26,6 +30,8 @@ class OmniCtcSTTModelRKNN:
         self.tokens = self.load_tokens(tokens_file)
 
     def __call__(self, x: np.ndarray, chunk_len: int):
+        """Returns the logits of x, without the frames of the zero padding. chunk_len is the input
+        length of the model in samples."""
         
         logger.debug(f"Original input shape received: {x.shape}")
         padded_x = np.zeros((x.shape[0], chunk_len), dtype=np.float32)
@@ -42,9 +48,8 @@ class OmniCtcSTTModelRKNN:
 
 
     def trim_rknn_asr_output(self, result, real_input_len, static_input_len):
-        """
-        Trim the original RKNN output in the required one without extra tokens: np.ndarray shape (1, T, vocab)
-        """
+        """Cut the frames of the zero padding: returns the first real_input_len / static_input_len of
+        the frames. The shape of result is (1, frames, vocabulary)."""
         B, T, V = result.shape
 
         T_real = int(round(T * real_input_len / static_input_len))
@@ -53,13 +58,7 @@ class OmniCtcSTTModelRKNN:
 
 
     def load_tokens(self, tokens_file_path):
-        """
-        Load ll the tokens for the model tokenizer
-        
-        Argss:
-        
-            tokens_file_path (str): Tokens file
-        """
+        """Returns a dict from id to token. A line with only an id is the space token."""
         id2token = dict()
         with open(tokens_file_path, encoding="utf-8") as f:
             for line in f:
@@ -73,14 +72,8 @@ class OmniCtcSTTModelRKNN:
     
 
     def load_audio_from_bytes(self, data: bytes) -> np.ndarray:
-        """
-        Load an audio from bytes
-        
-        Args:
-            data (str): Bytes of the audio file
-        Returns:
-            np.ndarray: Audio in this format
-        """
+        """Returns the first channel at SAMPLE_RATE, normalized with its mean and variance. The other
+        channels are not used."""
         audio, sr = sf.read(io.BytesIO(data), dtype="float32")
         logger.debug(f"Original SR from audio file: {sr}")
 
@@ -98,13 +91,10 @@ class OmniCtcSTTModelRKNN:
         return audio
 
     def get_best_chunk_size_for_input(self, samples):
-        """
-        Return the bestchunk size for most efficiency by RKNN dynamic input
-        
-        Args:
-            samples: Samples of the audio to transcription
-        """
-        # Define the list of allowed sized used in convertion of ONNX to RKNN model
+        """The chunk length in seconds: the smallest input length of the model that holds all samples,
+        or 10 if they are longer than each input length."""
+        # The input lengths of the model in seconds, from dynamic_input of its RKNN conversion
+        # (export_rknn.py of danielferr85/omniASR-ctc-rknn on Hugging Face)
         allowed_chunk_sizes = [5, 10, 20, 30, 40]
 
         for size in allowed_chunk_sizes:
@@ -115,15 +105,9 @@ class OmniCtcSTTModelRKNN:
     
 
     def split_audio(self, samples, overlap_sec=1.0):
-        """
-        Split the samples in chunks for processing
-        
-        Args:
-            samples: Audio samples
-            overlap_sec (flotat): Second to overlap between chunks
-        Returns:
-           Array: Array of audio chunks
-        """
+        """Returns the list of chunks and the input length of the model in samples. A chunk can be
+        shorter than that length. A chunk starts every (input length - overlap) samples, so the last
+        one can hold only samples that the chunk before it holds too."""
         
         chunk_sec = self.get_best_chunk_size_for_input(samples)
         logger.debug(f"chunk_sec: {chunk_sec}")
@@ -145,10 +129,7 @@ class OmniCtcSTTModelRKNN:
 
 
     def ctc_decode(self, ids):
-        """
-        Apply the CTC component of the model
-        
-        """
+        """Merge equal neighbors, then drop the blanks. Returns a list of ids."""
         out = []
         prev = -1
         for i in ids:
@@ -159,16 +140,10 @@ class OmniCtcSTTModelRKNN:
 
 
     def find_model_files(self, dir_path: str) -> Tuple[str, str]:
-        """
-        Find exactly one .rknn and .txt file in a omniasr model directory.
-
-        Returns:
-            (rknn_path, txt_path)
-
-        Raises:
-            FileNotFoundError: if a required file type is missing
-            ValueError: if more than one file of a type is found
-        """
+        """The paths of the first .rknn file and the first .txt file in the order of os.listdir, which
+        is arbitrary. A path is None if there is no such file. The name omniasr.txt is not checked, so
+        another .txt file in the folder can be taken as the token file. Raises NotADirectoryError if
+        dir_path is missing."""
 
         if not os.path.isdir(dir_path):
             raise NotADirectoryError(f"Not a directory: {dir_path}")
@@ -199,15 +174,7 @@ class OmniCtcSTTModelRKNN:
 
 
     def get_transcription(self,audio_bytes,language) -> str:
-        """
-        Generate a transcription
-        
-        file (file): Audio file to trancribe
-        language: Language of the text
-
-        Returns:
-            str: Transcription text
-        """
+        """Returns the text. audio_bytes is the content of an audio file. language has no effect."""
         
         samples = self.load_audio_from_bytes(audio_bytes)
 
@@ -222,7 +189,7 @@ class OmniCtcSTTModelRKNN:
 
             decoded = self.ctc_decode(ids)
 
-            # Remove duplicates between chunks
+            # The chunks overlap, so tokens can come twice. This removes at most one of them
             if all_ids and decoded and all_ids[-1] == decoded[0]:
                 decoded = decoded[1:]
 
