@@ -61,8 +61,8 @@ def worker_timeout_error(model_name, timeout):
 
 
 def rknn_task_result(model_name, run):
-    """Call ``run``, which raises like WorkerManager._run_rknn_task, and raise its failures as
-    ApiError: a timeout as worker_timeout_error, the others as a 500."""
+    """Call ``run``, which raises like WorkerManager._run_rknn_task or run_rknn_process, and raise its
+    failures as ApiError: a timeout as worker_timeout_error, the others as a 500."""
     try:
         return run()
     except TimeoutError as e:
@@ -1569,7 +1569,8 @@ class GenerateImageEndpointHandler(EndpointHandler):
         
         model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
 
-        image_list = variables.worker_manager_rkllm.generate_image(model_name, model_dir, prompt, size, num_images, seed, num_inference_steps, guidance_scale)
+        image_list = rknn_task_result(model_name, lambda: variables.worker_manager_rkllm.generate_image(
+            model_name, model_dir, prompt, size, num_images, seed, num_inference_steps, guidance_scale))
         
         metrics = cls.calculate_durations(start_time, prompt_eval_time)
         
