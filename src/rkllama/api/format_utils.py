@@ -945,11 +945,6 @@ def openai_embeddings_to_ollama(answer: dict, model: str, legacy: bool) -> dict:
 
 
 def openai_stream_chunk_to_ollama(chunk: dict) -> dict:
-    """
-    Convert a single OpenAI streaming chunk
-    into Ollama streaming format.
-    """
-
     created = chunk.get("created", int(time.time()))
 
     choice = chunk.get("choices", [{}])[0]
@@ -958,15 +953,7 @@ def openai_stream_chunk_to_ollama(chunk: dict) -> dict:
 
     finish_reason = choice.get("finish_reason")
 
-    # ============================================================
-    # CONTENT
-    # ============================================================
-
     content = delta.get("content", "")
-
-    # ============================================================
-    # ROLE
-    # ============================================================
 
     role = delta.get("role", "assistant")
 
@@ -982,10 +969,6 @@ def openai_stream_chunk_to_ollama(chunk: dict) -> dict:
         },
         "done": finish_reason is not None
     }
-
-    # ============================================================
-    # TOOL CALLS
-    # ============================================================
 
     if delta.get("tool_calls"):
 
@@ -1011,10 +994,6 @@ def openai_stream_chunk_to_ollama(chunk: dict) -> dict:
             })
 
         ollama_chunk["message"]["tool_calls"] = tool_calls
-
-    # ============================================================
-    # FINISH REASON
-    # ============================================================
 
     if finish_reason:
         ollama_chunk["done_reason"] = finish_reason
@@ -1067,8 +1046,6 @@ class ThinkingParser:
         self.acc += content
         thinking_parts = []
         remaining_parts = []
-        # One call can pass through several states: loop, so that a caller never waits for
-        # text that is already unambiguous
         keep_looping = True
         while keep_looping:
             thinking, remaining, keep_looping = self._eat()
@@ -1082,7 +1059,6 @@ class ThinkingParser:
             trimmed = self.acc.lstrip(GO_SPACE)
             if trimmed.startswith(THINK_OPENING_TAG):
                 after = trimmed[len(THINK_OPENING_TAG):].lstrip(GO_SPACE)
-                # after can hold more than thinking: keep parsing it instead of returning it here
                 self.acc = after
                 self.state = self.THINKING_STARTED_EATING_WHITESPACE if after == "" else self.THINKING
                 return "", "", True
@@ -1113,7 +1089,6 @@ class ThinkingParser:
                 return thinking, remaining, False
             overlap = _think_overlap(acc, THINK_CLOSING_TAG)
             if overlap > 0:
-                # a candidate closing tag: held back until the next text settles it
                 self.acc = acc[len(acc) - overlap:]
                 return acc[:len(acc) - overlap], "", False
             self.acc = ""
@@ -1128,7 +1103,6 @@ class ThinkingParser:
             acc = self.acc
             self.acc = ""
             return "", acc, False
-        # A bug in this class, never the model's text: parser.go panics here too
         raise RuntimeError(f"unknown think-tag parser state: {self.state!r}")
 
 
@@ -1146,11 +1120,6 @@ def new_thinking_parser(enable_thinking, prompt_text):
 
 
 def strtobool (val):
-    """Convert a string representation of truth to true (1) or false (0).
-    True values are 'y', 'yes', 't', 'true', 'on', and '1'; false values
-    are 'n', 'no', 'f', 'false', 'off', and '0'.  Raises ValueError if
-    'val' is anything else.
-    """
     val = val.lower()
     if val in ('y', 'yes', 't', 'true', 'on', '1'):
         return True
@@ -1159,7 +1128,6 @@ def strtobool (val):
     else:
         raise ValueError("invalid truth value %r" % (val,))
     
-################################## Tool Calls #####################################
 def RawJSONDecoder(index):
     class _RawJSONDecoder(json.JSONDecoder):
         end = None
@@ -1227,17 +1195,14 @@ def get_tool_calls_generic(response):
 
     logger.debug(f"Searching tools with generic method: get_tool_calls_generic")
 
-    # Get all the json objects
     json_tool_list = list(extract_json_tools_from_text(response))
 
-    # Set the required keys in json object to identify tool calls
-    required_keys_for_tools_option1 = set(["name", "arguments"]) # Other like Qwen
-    required_keys_for_tools_option2 = set(["name", "parameters"]) # Llama default chat template
+    required_keys_for_tools_option1 = set(["name", "arguments"])
+    required_keys_for_tools_option2 = set(["name", "parameters"])
      
     tool_calls = []
     tool_calls += [{ "function": tool } for tool in json_tool_list if required_keys_for_tools_option1.issubset(tool.keys()) or required_keys_for_tools_option2.issubset(tool.keys())]
 
-    # Rename the key "parameters" for "arguments" for standard
     tool_calls_renamed = []
     for tool in tool_calls:
       if "parameters" in tool["function"]:
@@ -1492,8 +1457,6 @@ def extract_tool_calls(response, tools=None):
             block_calls = [call] if call else []
             used_xml = used_xml or bool(call)
         else:
-            # JSON form; words around the JSON are allowed, e.g.
-            # <tool_call> Output : {"name": <function_name>, "arguments": <dictionary_of_argument_name_value>} </tool_call>
             block_calls = get_tool_calls_generic(inner)
         if block_calls:
             tool_calls += block_calls
@@ -1502,14 +1465,12 @@ def extract_tool_calls(response, tools=None):
     kept_text.append(response[last_end:])
 
     if not tool_calls and not _XML_TOOL_CALL_RE.search(response):
-        # No standard format tool call found. Search for more generic way
         tool_calls = get_tool_calls_generic(response)
 
     return tool_calls, "".join(kept_text).strip(), used_xml
 
 
 def get_tool_calls(response, tools=None):
-    """ Get all the tool calls indicated by the LLM in the response """
     tool_calls, _, _ = extract_tool_calls(response, tools)
     return tool_calls
 
