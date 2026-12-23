@@ -57,15 +57,13 @@ variables.worker_manager_rkllm = WorkerManager()
 
 
 def _model_dir(model_name):
-    """The directory of ``model_name`` inside the models dir. A name that is not a single
-    directory name directly inside it (not a string, "", ".", "..", or any "/" left after the
-    namespace strip) answers 400 before any filesystem access (issue #122): delete, create,
-    pull and load would otherwise act on a path outside the models dir. A NUL byte cannot be
-    part of a path; the filesystem call would raise ValueError, a 500 (issue #128). A name longer
-    than 255 bytes in the filesystem encoding (the common NAME_MAX), or one that cannot be encoded
-    (a lone surrogate), is a 400 as well: the filesystem call would raise OSError or
-    UnicodeEncodeError (issue #137). Ollama model names are [namespace/]model[:tag] (docs/specs
-    ollama docs/api.md "Model names")."""
+    """The directory of a model in the models directory. Raises ApiError 400, before any filesystem
+    access, if the name is not one directory name, so a model name cannot lead out of the models
+    directory. A namespace is refused too: remove it first (_request_model_name). The check reads
+    only the name, so the model directory can be a symlink to another place.
+
+    A NUL byte, more than 255 bytes (NAME_MAX on Linux) and text that os.fsencode cannot encode are
+    refused, because some filesystem calls raise an exception on them."""
     if (not isinstance(model_name, str) or model_name in ("", ".", "..") or "/" in model_name
             or "\0" in model_name):
         raise ApiError(400, "Invalid model name", type="invalid_request_error", param="model")
@@ -79,10 +77,9 @@ def _model_dir(model_name):
 
 
 def _model_or_name(data):
-    """The model of an /api/create or /api/delete body: ``model`` (Ollama's CreateRequest and
-    DeleteRequest require it, docs/specs ollama docs/openapi.yaml), falling back to the legacy
-    ``name`` these routes read before (issue #121). A missing, null, empty or non-string value
-    answers 400 before the namespace strip, which would crash on it."""
+    """The model name of a request body: `model`, or `name` (deprecated in Ollama api/types.go,
+    CreateRequest, ShowRequest and DeleteRequest) if `model` is missing or null. Raises ApiError 400
+    if the result is not a string or is empty."""
     model = data.get('model')
     if model is None:
         model = data.get('name')
@@ -92,10 +89,12 @@ def _model_or_name(data):
 
 
 def _request_model_name(name):
-    """The model name of a request with its optional namespace stripped ([namespace/]model).
-    Both parts must be single directory names, or the request answers 400 before any
-    filesystem access (issue #123): loads, /api/show and the .gguf check, which takes the
-    name as sent, would otherwise read outside the models dir. Same check as _model_dir."""
+    """The model name of a request without its optional namespace (Ollama docs/api.md, "Model names").
+    Raises ApiError 400 if the name is not a string, if the namespace is empty, "." or "..", or if
+    _model_dir refuses the model.
+
+    The namespace is checked although it is removed, because the chat, generate and embed routes call
+    is_gguf_model with the name as sent, and it looks for that path in the models directory."""
     if not isinstance(name, str):
         raise ApiError(400, "Invalid model name", type="invalid_request_error", param="model")
     namespace, sep, model = name.partition("/")
@@ -108,9 +107,8 @@ def _request_model_name(name):
 
 
 def _modelfile_value(modelfile_lines, key):
-    """The value of the last ``key=`` line of a Modelfile, or None when there is no such line.
-    The last duplicate counts and a value that is empty, only whitespace or an empty pair of
-    quotes is empty, as in load_model, which reads the Modelfile with python-dotenv (issue #147)."""
+    """The value of the last `key=` line of a Modelfile without its quotes, or None if there is no
+    such line. The last line counts, as in load_model, which reads the Modelfile with python-dotenv."""
     lines = [line for line in modelfile_lines if line.startswith(key + '=')]
     if not lines:
         return None
@@ -134,9 +132,10 @@ def _default_system(model_name):
 
 
 def _join_system(contents):
-    """One system prompt from several, because a chat template can refuse a system message that is
-    not the first message (Qwen3.5 does). Empty prompts do not count, but if all are empty, the last one is
-    returned. A single prompt keeps its form, for example a list of text parts."""
+    """Join the system prompts of a chat to one, because a chat template can refuse a system message
+    that is not the first message (Qwen3.5 does). Prompts without text are left out. If only one has
+    text, it keeps its form, for example a list of text parts. If none has text, the last one is
+    returned."""
     def texts(content):
         if isinstance(content, list):
             return [part["text"] for part in content if isinstance(part, dict) and part.get("text")]
@@ -246,9 +245,9 @@ def load_model(model_name, huggingface_path=None, system="", From=None, request_
 variables.worker_manager_rkllm.set_model_loader(lambda model_name, options: load_model(model_name, request_options=options)[1])
 
 def unload_model(model_name):
-    # Relese the model from memory, after its running requests finish (or when they exceed
-    # max_seconds_waiting_worker_response: then they are aborted). Callers must not hold a
-    # busy mark of their own on this model.
+    """Unload a model after its running requests end, or after a time limit
+    (WorkerManager.unload_when_idle). Caller must hold no busy mark on this model, because the wait
+    includes it."""
     variables.worker_manager_rkllm.unload_when_idle(model_name, reason="api")
 
 
@@ -455,7 +454,7 @@ def get_current_models():
                             os.path.getmtime(os.path.join(subdir_path, file))
                         ).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
                         "size": size,
-                        "digest": "",               # Ollama field (not used but included for compatibility)
+                        "digest": "",  # Ollama always sends it (api/types.go, ProcessModelResponse)
                         "details": {
                             "format": "rkllm" if file.endswith(".rkllm") else "gguf",
                             "family": "llama",
@@ -491,8 +490,8 @@ def get_current_models():
                     "loaded_by": getattr(worker_model_info, 'loaded_by', 'unknown')
                     }
         if model_info["context_length"] is None:
-            # Only an RKLLM load knows its context; GGUF and RKNN leave the field out
-            # instead of null (Ollama types it as an integer, not required; issue #59)
+            # Known only for .rkllm models. The other models leave the field out, because null is not
+            # an integer (Ollama docs/openapi.yaml, Ps)
             del model_info["context_length"]
         models_running.append(model_info)
 
@@ -511,7 +510,8 @@ def _openai_models():
         subdir_path = os.path.join(models_dir, subdir)
         if os.path.isdir(subdir_path):
             for file in os.listdir(subdir_path):
-                if file.endswith(".rkllm") or file.endswith(".rknn") or file.endswith(".gguf") or file in ("unet","whisper.ini","mms_tts.json","omniasr.txt", "piper.json") : # Include Stable Diffusion models and other rknn models
+                # A Stable Diffusion model has its .rknn files in subfolders. One of them is "unet"
+                if file.endswith(".rkllm") or file.endswith(".rknn") or file.endswith(".gguf") or file in ("unet","whisper.ini","mms_tts.json","omniasr.txt", "piper.json") :
                     models.append({
                         "id": subdir,      
                         "object": "model",      
@@ -563,7 +563,7 @@ def list_ollama_models():
                             os.path.getmtime(os.path.join(subdir_path, file))
                         ).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
                         "size": size,
-                        "digest": "",               # Ollama field (not used but included for compatibility)
+                        "digest": "",  # Ollama always sends it (api/types.go, ListModelResponse)
                         "details": {
                             "format": "rkllm" if file.endswith(".rkllm") else "gguf" ,
                             "family": "llama",
