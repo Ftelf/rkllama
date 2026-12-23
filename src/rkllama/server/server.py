@@ -1732,9 +1732,9 @@ def _generate_to_openai_chat(data):
 
 
 def _embed_text(data):
-    # As Ollama: /api/embed and /v1/embeddings read only "input", a text or a list of texts, no token
-    # ids (issue #83).
-    # Unlike Ollama, no objects with text, image or audio
+    """The `input` of an embed request: a text, a list of texts, or None if it is missing or null.
+    Raises ApiError 400 for any other value, also for token ids (Ollama server/routes.go,
+    EmbedHandler). Ollama also accepts objects with text, image or audio, rkllama does not."""
     text = data.get("input")
     texts = text if isinstance(text, list) else [text]
     if text is not None and not all(isinstance(item, str) for item in texts):
@@ -1743,7 +1743,8 @@ def _embed_text(data):
 
 
 def _is_raw(data):
-    # As Ollama (api/types.go, GenerateRequest.Raw is a bool): missing and null are false
+    """The `raw` of a generate request, False if it is missing or null. Raises ApiError 400 for a wrong
+    type (Ollama api/types.go, GenerateRequest)."""
     raw = data.get("raw")
     if raw is not None and not isinstance(raw, bool):
         raise ApiError(400, "raw must be a boolean", type="invalid_request_error", param="raw")
@@ -1751,7 +1752,9 @@ def _is_raw(data):
 
 
 def _prompt_text(data):
-    # As Ollama: the prompt of /api/generate, /v1/completions and the legacy /api/embeddings is one text
+    """The `prompt` of a request, None if it is missing or null. Raises ApiError 400 if it is not one
+    text (Ollama api/types.go, GenerateRequest and EmbeddingRequest; openai/openai.go,
+    CompletionRequest)."""
     text = data.get("prompt")
     if text is not None and not isinstance(text, str):
         raise ApiError(400, "prompt must be a string", type="invalid_request_error", param="prompt")
@@ -1759,7 +1762,8 @@ def _prompt_text(data):
 
 
 def _embed_dimensions(data):
-    # As Ollama (api/types.go, EmbedRequest.Dimensions is an int): missing and null are 0, the full vector
+    """The `dimensions` of an embed request, 0 (the full vector) if it is missing or null. Raises
+    ApiError 400 if it is not an integer (Ollama api/types.go, EmbedRequest)."""
     dimensions = data.get("dimensions")
     if dimensions is None:
         return 0
@@ -1769,7 +1773,9 @@ def _embed_dimensions(data):
 
 
 def _embed_encoding_format(data):
-    # As Ollama (middleware/openai.go, EmbeddingsMiddleware): any letter case, and "" is the default
+    """The `encoding_format` of a /v1/embeddings request: "float" or "base64". Missing, null and ""
+    are "float", and the letter case does not matter. Raises ApiError 400 for any other value (Ollama
+    middleware/openai.go, EmbeddingsMiddleware)."""
     encoding_format = data.get("encoding_format")
     if encoding_format is None:
         return "float"
@@ -1799,28 +1805,32 @@ def _openai_to_ollama_stream(lines, reshape=lambda chunk: chunk):
 
 @dataclass(frozen=True)
 class GgufAdapter:
-    """How one route talks to the OpenAI endpoints of llama-server. The defaults pass
-    every body and line through, as /v1 needs it. Errors of llama-server never reach an adapter:
-    the proxy answers them."""
+    """How one route uses the OpenAI endpoints of llama-server. The defaults pass bodies, answers and
+    lines through, for the /v1 routes. The proxy itself answers an HTTP error of llama-server and an
+    error event in a stream, so an adapter does not handle them."""
     upstream_path: str
-    # Client body -> llama-server body. Runs before the model loads, so it can raise a 400
+    # Client body -> llama-server body. The proxy then replaces `model` with the name of the .gguf file
     request: Callable = lambda data: data
-    # (llama-server JSON, model name) -> client JSON
+    # (llama-server JSON, model name) -> client JSON, for an answer that is not a stream
     answer: Callable = lambda content, model_name: content
-    # llama-server lines -> client lines, both without the newline. Called once per stream.
-    # None: the route ignores "stream", and request must drop it from the body
+    # llama-server lines -> client lines, both without the newline. Called once per stream, so it can
+    # keep the state of one stream. None: the route ignores `stream`, and `request` must drop it
     stream: Optional[Callable] = lambda lines: lines
-    # Client body -> whether the request has no text and only loads the model. Runs before the model
-    # loads, so it can raise a 400. request does not run for such a body
+    # Client body -> whether the request only loads the model, because it has no prompt, messages or
+    # input. It then does not go to llama-server. A `keep_alive` of zero unloads the model instead, on
+    # /api/generate and /api/chat (Ollama server/routes.go, GenerateHandler, ChatHandler, EmbedHandler
+    # and EmbeddingsHandler). Runs before the load, so it can raise an ApiError 400 for a wrong type.
+    # The default sends an empty request to llama-server too
     is_empty: Callable = lambda data: False
-    # (model name, client body) -> client answer for such a request
+    # (model name, client body with `model` already replaced) -> client answer to such a request after
+    # the load
     empty: Optional[Callable] = None
 
 
 def _completions_is_empty(data):
     if not _has_no_prompt(data):
         return False
-    # Answers 400 before the load. llama-server checks the field of a request that it gets
+    # Only for its ApiError 400, because _completions_load_answer runs after the load
     _include_usage(data)
     return True
 
@@ -1832,8 +1842,8 @@ def _completions_load_answer(model_name, data):
     return answer if stream else answer[0]
 
 
-# The key is the path of the client request. The converters stand inside a def or a lambda, so their
-# names are looked up per call: the tests replace them in this module after the import
+# The converters of format_utils.py stand inside a def or a lambda, so that a test can replace them in
+# this module after the import
 GGUF_ADAPTERS = {
     "/api/chat": GgufAdapter(
         "/v1/chat/completions",
@@ -1878,8 +1888,9 @@ GGUF_ADAPTERS = {
 
 
 def _llama_server_error_message(text):
-    """The message of a llama-server error, ``{"error": {"message": ...}}`` or ``{"error": "..."}``.
-    An error without a message: the text itself. None: the text is not such an error."""
+    """The message of an error of llama-server: `error.message`, or `error` if that is a string. If
+    neither gives a message, the whole text. None if the text is not a JSON object with an `error`
+    that is set."""
     try:
         body = json.loads(text)
     except ValueError:
@@ -1892,9 +1903,9 @@ def _llama_server_error_message(text):
 
 
 def _llama_server_api_error(response, model_name):
-    """The ApiError for an HTTP error answer of llama-server, with its status. The type is that of
-    Ollama for the status (docs/specs/ollama-v0.40.21/openai/openai.go, NewError). The client gets
-    only the message, so the log keeps the whole body."""
+    """The ApiError for an HTTP error answer of llama-server, with the same status. The type is that of
+    Ollama for this status (openai/openai.go, NewError). Logs the whole body, because the client gets
+    only the message."""
     status = response.status_code
     body = response.content.decode("utf-8", errors="replace")
     logger.error(f"llama-server answered HTTP {status} for model '{model_name}': {body}")
@@ -1904,17 +1915,12 @@ def _llama_server_api_error(response, model_name):
 
 
 class LlamaServerStreamError(Exception):
-    """llama-server ended a running stream with an error, whose message this is."""
+    """An error event of llama-server in a running stream. The text is the message of the event."""
 
 
 def forward_request_to_llama_cpp_worker(request):
-    """
-    Route to llama.cpp worker for inference for GGUF models
-
-    Args:
-        request (flask.Request): Client request; its path selects the adapter in GGUF_ADAPTERS
-    """
-
+    """Answer a request for a .gguf model through its llama-server, and load the model first if needed.
+    The caller has checked that the body is a JSON object with a valid model name."""
     if not rkllama.config.get_path("llamacpp"):
         logger.exception("llama-server bin directory not exists defined")
         raise ApiError(404, "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server",
@@ -1937,25 +1943,20 @@ def forward_request_to_llama_cpp_worker(request):
     gguf_full_path = Path(get_gguf_model_path(model_name))
     data['model'] =  gguf_full_path.name
 
-    # Load the model if needed and keep it busy until the proxied response is done, in one
-    # step, so a load of another model cannot unload it before or during the answer. A failed
-    # load raises ApiError (answered by handle_api_error) and marks nothing busy, so it stays
-    # outside the try below
     from rkllama.api.server_utils import load_and_begin_request_or_error, UNEXPECTED_STREAM_ERROR_MESSAGE
     from rkllama.api.format_utils import ollama_stream_error_to_openai, OPENAI_STREAM_DONE
+    # Outside the try: if this call raises, there is no busy mark for the finally to release. Nothing
+    # between this call and the try may raise, because the busy mark would stay
     load_and_begin_request_or_error(model_name)
     released_by_stream = False
 
-    # Everything after the busy mark sits inside the try, so the finally releases it
-    # on every path (issue #57)
     try:
-        # The model can be unloaded right after the busy mark (shutdown, the dead-worker reap and
-        # an API unload that waited max_seconds_waiting_worker_response ignore the busy count)
+        # None if the model was unloaded since the busy mark. The shutdown, the removal of a dead
+        # worker and an API unload past its time limit also remove a busy model
         worker = variables.worker_manager_rkllm.workers.get(model_name)
         if worker is None:
             raise ApiError(500, f"Model '{model_name}' is not loaded (it may have been unloaded meanwhile). Try again.")
 
-        # As Ollama: a request without text only loads the model
         if empty:
             return adapter.empty(model_name, data), 200
 
@@ -1970,8 +1971,8 @@ def forward_request_to_llama_cpp_worker(request):
             "Accept": "text/event-stream",
         }
      
-        # Make the call to llama-server. Also for a stream it runs before the Response exists, so
-        # an error up to here answers its HTTP status and not an empty 200 stream (issue #73)
+        # Also for a stream, the call runs before the Response exists. So a failed connection or an
+        # error answer of llama-server gets an HTTP error status, not a stream with status 200
         response = requests.post(
             proxy_route_url,
             json=data,
@@ -2001,7 +2002,7 @@ def forward_request_to_llama_cpp_worker(request):
                 variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
                 line = line.decode("utf-8")
                 # llama-server ends a failed stream with the event data: {"error": {...}}. The text
-                # test skips the JSON parsing of nearly all other lines
+                # test saves the JSON parsing of a line that cannot be this event
                 if line.startswith("data:") and '"error"' in line:
                     message = _llama_server_error_message(line[len("data:"):].strip())
                     if message is not None:
@@ -2010,7 +2011,8 @@ def forward_request_to_llama_cpp_worker(request):
                 yield line
 
         def error_frame(message):
-            # As Ollama: an error line on /api, an error event and [DONE] on /v1 (writeMidStreamError)
+            # An error line on /api (Ollama docs/api/errors.mdx, "Errors that occur while streaming"),
+            # an error event and [DONE] on /v1 (Ollama middleware/openai.go, writeMidStreamError)
             error = {"error": message}
             if openai:
                 return f"data: {json.dumps(ollama_stream_error_to_openai(error))}\n\n{OPENAI_STREAM_DONE}"
@@ -2046,8 +2048,7 @@ def forward_request_to_llama_cpp_worker(request):
 
 @app.route('/', methods=['GET'])
 def default_route():
-    # Ollama answers GET / with this text and HEAD / with status 200 and no body
-    # (server/routes.go); Flask adds HEAD to this GET route
+    # The text of Ollama for this path (server/routes.go, GenerateRoutes)
     return Response("Ollama is running", status=200, mimetype="text/plain")
 
 def main():
@@ -2094,9 +2095,9 @@ def main():
 
     print_color(f"Start the API at http://localhost:{port}", "blue")
 
-    # rkllama's debug flag only raises log verbosity. Flask's own debug mode stays off: it adds the
-    # Werkzeug interactive debugger (runs code for anyone holding the PIN printed in the log) and
-    # the auto-reloader (a second server process with its own WorkerManager) to an API without auth.
+    # Not debug=DEBUG_MODE: Flask's debug mode adds the interactive debugger of Werkzeug, which can run
+    # code in the server process, to an API without authentication. It also adds the reloader, which
+    # starts a second server process with its own WorkerManager
     app.run(host=rkllama.config.get("server", "host", "0.0.0.0"), port=int(port), threaded=True, debug=False)
 
 if __name__ == "__main__":
