@@ -366,8 +366,6 @@ class RequestWrapper:
 
 
 class EndpointHandler:
-    """Base class for endpoint handlers with common functionality"""
-
     @staticmethod
     def prompt_context_error(prompt_tokens, options, loaded_context_length=None):
         """Return an error message if the tokenized prompt does not fit the context length
@@ -406,7 +404,6 @@ class EndpointHandler:
     def prepare_prompt(model_name, messages, system="", tools=None, enable_thinking=False, images= None):
         """Prepare prompt with proper system handling"""
 
-        # Get the tokenizer configured for the model (locally or remote)
         tokenizer = EndpointHandler.get_tokenizer(model_name)
         # Without a template it is None: apply_chat_template below then raises an error that says so
         template = tokenizer.chat_template
@@ -418,7 +415,6 @@ class EndpointHandler:
         else:
             prompt_messages = messages
         
-        # Tokenize the <image> required token by rkllm
         if images:
             prompt_messages = EndpointHandler.add_image_tag_to_last_user_message(prompt_messages,len(images))
 
@@ -431,21 +427,17 @@ class EndpointHandler:
                            and not message.get("reasoning_content") else message
                            for message in prompt_messages]
 
-        # Apply the template to the message without tokenize for debuging
         final_prompt = tokenizer.apply_chat_template(prompt_messages, tools=tools, tokenize=False, add_generation_prompt=True, enable_thinking=enable_thinking)
         logger.debug(f"Chat Template generated:\n{final_prompt}")
 
-        # Tokenize the prompt
         tokenized = tokenizer(
             final_prompt,
             add_special_tokens=False,
         )["input_ids"]
 
-        # Get the prompt file for the chat session
         prompt_cache_file = EndpointHandler.build_prompt_chat_session_file_id(prompt_messages)
         logger.debug(f"Prompt Cache File expected for the model {model_name} in this session:\n{prompt_cache_file}")
 
-        # Return the tokens
         return tokenized, prompt_cache_file, final_prompt
     
     @staticmethod
@@ -465,41 +457,31 @@ class EndpointHandler:
             if msg.get("role") == "user":
                 msg["content"] = f"{'<image>'*num_images}{msg['content']}"
                 return messages
-        return messages  # no user message found
+        return messages
 
     @staticmethod
     def get_tokenizer(model_name):
-        """Get the tokenizer for the model, loaded once per loaded model and reused
-        (WorkerManager.tokenizer, issue #67)"""
         return variables.worker_manager_rkllm.tokenizer(
             model_name, lambda: EndpointHandler.load_tokenizer(model_name))
 
     @staticmethod
     def load_tokenizer(model_name):
-        """Load the tokenizer for the model. First try to get from local filesystem and then from HF"""
-
-        # Construct the path for the local tokenizer
         local_tokenizer_path = os.path.join(rkllama.config.get_path("models"),model_name, "tokenizer")
         
         if not os.path.isdir(local_tokenizer_path):
             logger.debug("Local Tokenizer doesn't exists!")
 
-            # Get model specific tokenizer from Huggin Face specified in Modelfile
             model_in_hf = get_property_modelfile(model_name, "HUGGINGFACE_PATH", rkllama.config.get_path("models")).replace('"', '').replace("'", "")
             logger.info(f"Download the tokenizer only one time from Hugging face repo: {model_in_hf}")
             
-            # Get the tokenizer configured for the model
             tokenizer = AutoTokenizer.from_pretrained(model_in_hf, trust_remote_code=True)
 
-            # Save to the disk the local tokenizer for future use
             tokenizer.save_pretrained(local_tokenizer_path)
 
         else:     
             logger.debug("Local Tokenizer found! Using it...")
-            # Get the local tokenizer for the model
             tokenizer = AutoTokenizer.from_pretrained(local_tokenizer_path, trust_remote_code=True)    
 
-        # Return the tokenizer
         return tokenizer
 
 
@@ -540,7 +522,6 @@ class EndpointHandler:
         if not messages:
             raise ValueError("messages list cannot be empty")
 
-        # Build deterministic base string using up to the first two messages
         parts = []
         for msg in messages[:2]:
             role = msg.get("role", "")
@@ -550,25 +531,18 @@ class EndpointHandler:
 
         base_string = "|".join(parts)
 
-        # Compute SHA256 hash
         digest = hashlib.sha256(base_string.encode("utf-8")).digest()
 
-        # Convert to URL-safe base64 (safe for filenames)
         short_hash = base64.urlsafe_b64encode(digest).decode("utf-8").rstrip("=")
 
-        # Truncate to desired length
         short_hash = short_hash[:hash_len]
 
-        # Message count padded to 3 digits
         message_count = f"{len(messages):03d}"
 
-        # Return the generated prompt cache file name
         return f"{short_hash}_{message_count}"
     
 
 class ChatEndpointHandler(EndpointHandler):
-    """Handler for /api/chat endpoint requests"""
-    
     @staticmethod
     def format_streaming_chunk(model_name, token, is_final=False, metrics=None, format_data=None, tool_calls=None, thinking=None):
         """Format a streaming chunk for chat endpoint. ``thinking`` is the thinking text of the
@@ -645,7 +619,6 @@ class ChatEndpointHandler(EndpointHandler):
         an empty list does not, because the route takes a system message out of the list."""
         trace = _trace if _trace is not None else NULL_TRACE
 
-        # As Ollama's ChatHandler: a request without messages only loads the model (issue #84)
         if messages is None:
             trace.tokens = 0
             trace.set_outcome(FINISHED)
@@ -660,11 +633,9 @@ class ChatEndpointHandler(EndpointHandler):
                         break
         
         
-        # If Multimodal request, do not use tokenizer
         final_prompt = None
         prompt_cache_file = None
         if not images:    
-            # Create the final prompt for token input requests
             final_prompt, prompt_cache_file, prompt_text = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images)
 
             # Reject an over-long prompt before the response starts: a client gets an HTTP error it
@@ -680,22 +651,17 @@ class ChatEndpointHandler(EndpointHandler):
             if DEBUG_MODE:
                 logger.debug(f"Multimodal request detected. Skipping tokenization.")
             
-            # Create the final prompt for text only requests
             _ , prompt_cache_file , final_prompt = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images)
             prompt_text = final_prompt
         
-        # Ollama request handling 
         if stream:
             ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
                                       format_spec, tools, enable_thinking, images, prompt_cache_file, options, trace, prompt_text=prompt_text)
-            # Return Ollama streaming response, or the (response, status) tuple of a client
-            # that left before the stream started
             return ollama_chunk
         else:
             ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
                                      format_spec, tools, enable_thinking,images, prompt_cache_file, options, trace, prompt_text=prompt_text)
 
-            # Return Ollama response
             return ollama_response, code
 
             
@@ -709,21 +675,13 @@ class ChatEndpointHandler(EndpointHandler):
         with the opening think tag decides how the answer is split (new_thinking_parser)."""
         trace = _trace if _trace is not None else NULL_TRACE
 
-        # Check if multimodal or text only
         if not images:
-            # Send the task of inference to the model
             parent_pipe = variables.worker_manager_rkllm.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
         else:
-            # Send the task of multimodal inference to the model
             parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
         
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
-        # Wait for the worker's first message before the response starts (issue #47): a timeout
-        # now can still answer an HTTP error, which every client shows. Once the stream has started,
-        # a timeout can only end it with an error line. The response headers went out with the first
-        # token before too, so clients see no change in timing. A client that leaves during the
-        # wait is noticed here (issue #31).
         request_start = time.time()
         first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace, prompt_tokens_of(final_prompt, images))
         if early_response is not None:
@@ -745,13 +703,10 @@ class ChatEndpointHandler(EndpointHandler):
             
             thread_finished = False
 
-            # Tool calls detection
             max_token_to_wait_for_tool_call = 100 if tools else 1 # Max tokens to wait for tool call definition
             tool_calls = False
-            tag_index = None # Index in response_tokens of the token that holds the <tool_call> tag
+            tag_index = None
             
-            # Thinking: Ollama's think-tag parser splits the text of each token into thinking and answer
-            # (None with thinking off: the token is passed on as it is)
             think_parser = new_thinking_parser(enable_thinking, prompt_text)
             response_tokens = [] # What goes to the client: one or two (thinking, answer) pairs for each token that gave text
             final_response_tokens = [] # The answer text of those pairs
@@ -771,14 +726,12 @@ class ChatEndpointHandler(EndpointHandler):
             while not thread_finished or not final_sent:
                 if pending:
                     token = pending.pop()
-                elif parent_pipe.poll(timeout):  # Timeout in seconds
+                elif parent_pipe.poll(timeout):
                     token = EndpointHandler.receive_worker_message(parent_pipe)
 
-                    # Updating expiration date for the model during token generation to prevent expiration
                     variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
 
                 else:
-                    # Abort the current inference
                     parent_pipe.request_abort()
                     trace.set_outcome(TIMED_OUT)
                     logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
@@ -793,26 +746,22 @@ class ChatEndpointHandler(EndpointHandler):
                     yield f"{json.dumps({'error': worker_timeout_message(model_name, timeout)})}\n"
                     return
 
-                # Worker reported an error (e.g. prompt longer than the context): end the stream with it
                 worker_error = worker_error_message(token)
                 if worker_error is not None:
                     trace.set_outcome(WORKER_DEAD if getattr(parent_pipe, "worker_gone", False) else ERROR)
                     logger.error(f"Inference failed for model {model_name}: {worker_error}")
                     parent_pipe.close()
-                    yield from flush(upto=tag_index)  # the held tokens first, as on a timeout (issue #100)
+                    yield from flush(upto=tag_index)
                     yield f"{json.dumps({'error': worker_error})}\n"
                     return
 
-                # Checking if finished inference
                 if isinstance(token, tuple):      
                     thread_finished = True
-                    # Get the stats from the inference
                     _, prompt_token_count, token_count, prompt_eval, eval = token
                     trace.set_stats(prompt_token_count, token_count, prompt_eval, eval)
                     outcome = outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval)
                     trace.set_outcome(outcome)
 
-                    # CLose the parent pipe
                     parent_pipe.close()
             
                 if not thread_finished:
@@ -862,7 +811,6 @@ class ChatEndpointHandler(EndpointHandler):
                 if thread_finished and not final_sent:
                     final_sent = True
 
-                    # Final check for tool calls in the complete response
                     if tools:
                         json_tool_calls = get_tool_calls("".join(final_response_tokens), tools)
                         
@@ -871,13 +819,10 @@ class ChatEndpointHandler(EndpointHandler):
                             if not tool_calls and json_tool_calls:
                                 tool_calls = True
 
-                    # A <tool_call> tag was seen, so the answer was held back, but no call could be parsed
-                    # from it: send the answer as text instead of an empty tool_calls list without content
                     if tools and tool_calls and not json_tool_calls:
                         logger.info(f"Streamed answer of model {model_name} has a <tool_call> tag but no parsable call; sending it as text")
                         tool_calls = False
                         yield from flush()
-                    # If tool calls detected, send them as final response
                     elif tools and tool_calls:
                         chunk_tool_call = cls.format_streaming_chunk(model_name=model_name, token=json_tool_calls, tool_calls=tool_calls)
                         yield f"{json.dumps(chunk_tool_call)}\n"
@@ -907,7 +852,6 @@ class ChatEndpointHandler(EndpointHandler):
                     final_chunk = cls.format_streaming_chunk(model_name=model_name, token="", is_final=True, metrics=metrics, format_data=format_data,tool_calls=tool_calls)
                     yield f"{json.dumps(final_chunk)}\n"
                     
-        # The generator ends the trace: when the answer is over, or when the server closes it because the client left
         trace.owned_by_stream = True
         return Response(traced_stream(trace, guarded_stream(abort_on_close(generate(), parent_pipe, model_name, trace), model_name, trace)), content_type='application/x-ndjson')
     
@@ -928,31 +872,25 @@ class ChatEndpointHandler(EndpointHandler):
         eval = None
         
         count = 0
-        complete_text = ""  # the answer (with thinking on: without the thinking)
+        complete_text = ""
         thinking_text = ""
-        # Ollama's think-tag parser splits the text into thinking and answer (None with thinking off)
         think_parser = new_thinking_parser(enable_thinking, prompt_text)
     
-        # Check if multimodal or text only
         if not images:
-            # Send the task of inference to the model
             parent_pipe = variables.worker_manager_rkllm.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
         else:
-            # Send the task of multimodal inference to the model
             parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
 
-        # Get timeout
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
         while not thread_finished:
-            waited = wait_for_worker_message(parent_pipe, timeout, check_ready=True)  # Timeout in seconds
+            waited = wait_for_worker_message(parent_pipe, timeout, check_ready=True)
             if waited == WAIT_CLIENT_GONE:
                 raise client_left_nonstream_error(parent_pipe, model_name, trace, count, start_time,
                                                   prompt_tokens_of(final_prompt, images))
             if waited == WAIT_MESSAGE:
                 token = EndpointHandler.receive_worker_message(parent_pipe)
             else:
-                # Abort the current inference
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)
                 trace.tokens = count  # answer tokens read before the timeout, never the timeout itself (issue #44)
@@ -960,7 +898,6 @@ class ChatEndpointHandler(EndpointHandler):
                 parent_pipe.close()
                 raise worker_timeout_error(model_name, timeout)
  
-            # Worker reported an error (e.g. prompt longer than the context)
             worker_error = worker_error_message(token)
             if worker_error is not None:
                 trace.set_outcome(WORKER_DEAD if getattr(parent_pipe, "worker_gone", False) else ERROR)
@@ -968,19 +905,15 @@ class ChatEndpointHandler(EndpointHandler):
                 parent_pipe.close()
                 raise ApiError(500, worker_error)
 
-            # Checking if finished inference
             if isinstance(token, tuple):    
                 thread_finished = True
-                # Get the stats from the inference
                 _, prompt_token_count, token_count, prompt_eval, eval = token
                 trace.set_stats(prompt_token_count, token_count, prompt_eval, eval)
                 outcome = outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval)
                 trace.set_outcome(outcome)
 
-                # Close the parent pipe
                 parent_pipe.close()
 
-                # Exit the loop    
                 continue
             
             count += 1
