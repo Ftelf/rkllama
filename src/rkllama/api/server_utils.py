@@ -978,8 +978,8 @@ class ChatEndpointHandler(EndpointHandler):
 class GenerateEndpointHandler(EndpointHandler):
     @staticmethod
     def format_streaming_chunk(model_name, token, is_final=False, metrics=None, format_data=None, thinking=None):
-        """Format a streaming chunk for generate endpoint. ``thinking`` is the thinking text of the
-        chunk; the field is left out when it is empty (Ollama api/types.go, GenerateResponse.Thinking omitempty)"""
+        """``thinking`` is left out if it is empty (Ollama api/types.go, GenerateResponse.Thinking,
+        omitempty)."""
         chunk = {
             "model": model_name,
             "created_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
@@ -1006,8 +1006,8 @@ class GenerateEndpointHandler(EndpointHandler):
     
     @staticmethod
     def format_complete_response(model_name, complete_text, metrics, format_data=None, thinking=None):
-        """Format a complete non-streaming response for generate endpoint. ``thinking`` is the
-        thinking text of the answer, left out when empty (Ollama api/types.go, GenerateResponse.Thinking omitempty)"""
+        """``thinking`` is left out if it is empty (Ollama api/types.go, GenerateResponse.Thinking,
+        omitempty)."""
         response = {
             "model": model_name,
             "created_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
@@ -1030,11 +1030,11 @@ class GenerateEndpointHandler(EndpointHandler):
     @classmethod
     @_with_loaded_model("generate")
     def handle_request(cls, model_name, prompt, system="", stream=True, format_spec=None, options=None,enable_thinking=False, images=None, raw=False, _trace=None):
-        """Process a generate request with proper format handling. Answers in Ollama's format; the route
-        converts a /v1 answer (format_utils.openai_answer). ``raw``: the model gets the prompt as it is."""
+        """If ``prompt`` is empty or None, only load the model (Ollama server/routes.go,
+        GenerateHandler). With ``raw``, the prompt gets no chat template (Ollama docs/api.md, "Request
+        (Raw Mode)") and no format instruction."""
         trace = _trace if _trace is not None else NULL_TRACE
 
-        # As Ollama's GenerateHandler: a request without prompt only loads the model (issue #84)
         if not prompt:
             trace.tokens = 0
             trace.set_outcome(FINISHED)
@@ -1061,9 +1061,7 @@ class GenerateEndpointHandler(EndpointHandler):
             else:
                 final_prompt, _, prompt_text = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
 
-            # Reject an over-long prompt before the response starts: a client gets an HTTP error it
-            # can show, while an error line inside an already started 200 stream is dropped by some
-            # clients (Open WebUI shows an empty answer)
+            # Before the response starts, so the client gets an HTTP 400
             context_error = cls.prompt_context_error(final_prompt, options,
                                                      variables.worker_manager_rkllm.loaded_context_length(model_name))
             if context_error:
@@ -1073,15 +1071,18 @@ class GenerateEndpointHandler(EndpointHandler):
             if DEBUG_MODE:
                 logger.debug(f"Multimodal request detected. Skipping tokenization.")
 
+            # The runtime gets a prompt with images as text. Neither this handler nor RKLLM.run
+            # compares its length with the context length
             if raw:
                 final_prompt = prompt
             else:
                 _ , _, final_prompt = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
             prompt_text = final_prompt
             
+        # No prompt cache file (None), because a generate request is not a turn of a chat
         if stream:
             ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
-                                       format_spec, enable_thinking, images, None, options, trace, prompt_text=prompt_text) # No cache for generation (it is not a chat conversation)
+                                       format_spec, enable_thinking, images, None, options, trace, prompt_text=prompt_text)
             return ollama_chunk
         else:
             ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
@@ -1092,11 +1093,13 @@ class GenerateEndpointHandler(EndpointHandler):
     
     @classmethod
     def handle_streaming(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text):
-        """Handle streaming generate response. Returns the stream, or a (response, status) tuple
-        if the client left before the stream started; raises the worker timeout error
-        (ApiError) if the worker sent nothing before the stream started. ``prompt_text`` is the
-        rendered chat prompt or the raw prompt (for a text-only request final_prompt holds its tokens; with images
-        final_prompt is this same text), as in the chat handler."""
+        """Returns the streamed Response, or a (response, status) tuple if the client left before the
+        first message of the worker. Raises the worker timeout error if that message does not come in
+        time.
+
+        ``prompt_text`` is the rendered prompt or the raw prompt. ``final_prompt`` holds its tokens, or
+        the same text for a request with images. With thinking on, the end of ``prompt_text`` decides
+        whether the answer starts as thinking (new_thinking_parser)."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         if not images:
@@ -1142,9 +1145,8 @@ class GenerateEndpointHandler(EndpointHandler):
                     trace.set_outcome(TIMED_OUT)
                     logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                     parent_pipe.close()
-                    # The stream has started (status 200 is sent): end it with an error line and no final
-                    # chunk, so the client cannot take it for a finished answer (Ollama errors.mdx,
-                    # "Errors that occur while streaming")
+                    # The status 200 can no longer change, so the stream ends with an error line and no
+                    # final chunk (Ollama docs/api/errors.mdx, "Errors that occur while streaming")
                     yield f"{json.dumps({'error': worker_timeout_message(model_name, timeout)})}\n"
                     return
                
@@ -1175,8 +1177,9 @@ class GenerateEndpointHandler(EndpointHandler):
 
                     thinking_text = ""
                     if think_parser is not None:
-                        # A chunk goes out for every token, also while the parser holds its text back
-                        # (Ollama server/routes.go GenerateHandler; the chat handler skips those)
+                        # Each token gives a chunk, also if the parser returns no text for it (Ollama
+                        # server/routes.go, GenerateHandler, thinkTagParser). The chat handler sends no
+                        # chunk then
                         thinking_text, token = think_parser.add_content(token)
 
                     complete_text += token
@@ -1217,9 +1220,9 @@ class GenerateEndpointHandler(EndpointHandler):
     
     @classmethod
     def handle_complete(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text, raw=False):
-        """Handle complete generate response. A worker timeout raises the worker timeout
-        error (issue #46), never the timeout text as the model's answer. ``prompt_text`` is the
-        rendered chat prompt or the raw prompt, as in handle_streaming."""
+        """Returns (response, 200) for a complete answer. A worker error, a worker timeout and a client
+        that left raise ApiError, and the text so far is dropped. ``final_prompt`` and ``prompt_text``:
+        see handle_streaming."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         start_time = time.time()
@@ -1252,7 +1255,7 @@ class GenerateEndpointHandler(EndpointHandler):
             else:
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)
-                trace.tokens = count  # answer tokens read before the timeout, never the timeout itself (issue #44)
+                trace.tokens = count  # If no token came, the end line shows 0 and not "-" (not known)
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                 parent_pipe.close()
                 raise worker_timeout_error(model_name, timeout)
@@ -1368,7 +1371,7 @@ class GenerateEndpointHandler(EndpointHandler):
 
         response = cls.format_complete_response(model_name, complete_text, metrics, format_data, thinking=thinking_text)
         if raw:
-            del response["context"]     # as Ollama's raw mode (docs/api.md)
+            del response["context"]  # Ollama docs/api.md, "Request (Raw Mode)"
         
         if DEBUG_MODE and format_data:
             logger.debug(f"Created formatted response with JSON content")
@@ -1405,18 +1408,20 @@ class EmbedEndpointHandler(EndpointHandler):
     
     @classmethod
     def handle_complete(cls, model_name, input_text, options, _trace=None, truncate=True, dimensions=0):
-        """Handle complete embedding response. A timeout on any input fails the whole
-        request with the worker timeout error (issue #43): no empty or partial list of
-        vectors, and the inputs after it are not sent. The same holds for an input that is
-        too long with truncate off, for a worker error (issue #48), and for more
-        ``dimensions`` than the vector has (issue #113). Each failure is raised as ApiError.
+        """Returns (response, 200) with one vector for each text. ``input_text`` is one text or a list
+        of texts, which run one after the other. If one text fails, the whole request fails: the
+        vectors so far are dropped, and the later texts do not run. A text that is too long with
+        ``truncate`` off, a worker error, a worker timeout and ``dimensions`` above the length of the
+        vector raise ApiError.
 
         ``dimensions`` above 0 and below the length of the vector cuts each vector to its first
-        ``dimensions`` values and scales the result to an L2 norm of 1. Any other accepted value
-        keeps the full vector unscaled."""
+        ``dimensions`` values and scales the result to an L2 norm of 1 (Ollama server/routes.go,
+        EmbedHandler). Any other accepted value keeps the full vector. Unlike EmbedHandler, this method
+        does not scale a full vector and does not check the sizes that the model was trained for."""
         trace = _trace if _trace is not None else NULL_TRACE
 
-        # As Ollama's EmbedHandler: a request without text only loads the model (issue #89)
+        # Without text, only load the model (Ollama server/routes.go, EmbedHandler and
+        # EmbeddingsHandler)
         if not input_text:
             trace.tokens = 0
             trace.set_outcome(FINISHED)
@@ -1433,8 +1438,8 @@ class EmbedEndpointHandler(EndpointHandler):
         else:
             all_inputs.append(input_text)   
 
-        # Fit every input to the context before the first one is sent (issue #48): an input the
-        # runtime rejects must never get a vector, and truncate off fails the whole request
+        # Before the first run, so a text that is too long with truncate off fails the request without
+        # a run
         context_length = variables.worker_manager_rkllm.loaded_context_length(model_name)
         tokenizer = None
         if context_length is not None:
@@ -1469,7 +1474,9 @@ class EmbedEndpointHandler(EndpointHandler):
             else:
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)
-                trace.tokens = total_tokens  # input tokens of the entries embedded before the timeout, never the timeout itself (issue #44)
+                # The input tokens of the texts before this one. If the first text timed out, the end
+                # line shows 0 and not "-" (not known)
+                trace.tokens = total_tokens
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                 parent_pipe.close()
                 raise worker_timeout_error(model_name, timeout)
@@ -1483,8 +1490,6 @@ class EmbedEndpointHandler(EndpointHandler):
                 raise ApiError(500, worker_error)
 
             embedding = last_embeddings["embedding"].tolist()
-            # As Ollama's EmbedHandler, but without its check of the sizes a model was trained for, and a full
-            # vector stays unscaled (issue #113)
             if dimensions > len(embedding):
                 too_many = f"dimensions {dimensions} exceeds embedding length {len(embedding)}"
                 trace.set_outcome(ERROR)
@@ -1492,7 +1497,7 @@ class EmbedEndpointHandler(EndpointHandler):
                 raise ApiError(400, too_many, type="invalid_request_error", param="dimensions")
             if 0 < dimensions < len(embedding):
                 embedding = embedding[:dimensions]
-                # The floor is that of Ollama's normalize (server/routes.go)
+                # Ollama server/routes.go, normalize, has the same floor 1e-12
                 norm = max(sum(value * value for value in embedding) ** 0.5, 1e-12)
                 embedding = [value / norm for value in embedding]
 
