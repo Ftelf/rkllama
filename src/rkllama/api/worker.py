@@ -1268,8 +1268,7 @@ class WorkerManager:
         self._workers_cond.notify_all()
 
     def begin_request(self, model_name) -> bool:
-        """Mark a model busy for one request. Returns False if it is not loaded
-        (e.g. unloaded for another model just before this request started)."""
+        """Mark a model busy for one request. Returns False if the model is not loaded."""
         with self._workers_cond:
             if model_name not in self.workers:
                 return False
@@ -1277,27 +1276,18 @@ class WorkerManager:
             return True
 
     def set_model_loader(self, loader) -> None:
-        """Register how load_and_begin_request() loads a model: loader(model_name, options)
-        returns None on success or an error message."""
+        """Register how load_and_begin_request() loads a model: loader(model_name, options) returns
+        None on success or an error message."""
         self._model_loader = loader
 
     def load_and_begin_request(self, model_name, options=None, request_id=None):
-        """Mark a model busy for one request, loading it first if it is not loaded.
+        """Mark a model busy for one request, and load it first if it is not loaded or if its process
+        died. Returns None if the caller must call end_request, or an error message if the model is
+        not marked busy. Raises ModelSlotsBusy like add_worker.
 
-        A loaded model is marked busy under self._workers_cond only, so the request
-        never waits for another model's load or unload (issue #56). A model that is
-        not loaded is marked busy BEFORE its load: a slot swap never unloads a busy
-        model, so a concurrent load of another model cannot unload the fresh model
-        before this request uses it. A model that is not loaded, or was unloaded for
-        another one, is loaded here.
-
-        Returns None (the caller must end_request) or an error message (the
-        model is not marked busy). Raises ModelSlotsBusy if no model slot
-        frees up within max_seconds_waiting_worker_response.
-
-        A model whose worker process died (crash, OOM kill) is loaded again
-        instead of queueing the request to the dead worker.
-        """
+        The busy mark comes before the load, so a parallel load of another model cannot unload the
+        new model before this request uses it. For a loaded model, this call takes only
+        self._workers_cond, so it does not wait for the load or unload of another model."""
         with self._workers_cond:
             worker = self.workers.get(model_name)
             dead = worker is not None and self._is_worker_dead(worker)
@@ -1329,29 +1319,28 @@ class WorkerManager:
                 self.end_request(model_name)
 
     def end_request(self, model_name) -> None:
-        """Undo one begin_request, restart the model's idle clock (Ollama: keep_alive counts
-        from the end of the request) and wake loads and unloads waiting for an idle model."""
+        """Undo one begin_request, restart the idle time of the model (Ollama docs/api.md, keep_alive:
+        it counts from the end of the request) and wake the loads and unloads that wait."""
         with self._workers_cond:
             count = self._busy.get(model_name, 0) - 1
             if count > 0:
                 self._busy[model_name] = count
             else:
                 self._busy.pop(model_name, None)
-            # Under the same hold as the decrement, so the idle expiry never sees the
-            # model idle with the expiry date of before the request
+            # In the same hold of the lock as the count, so the idle expiry does not see an idle model
+            # with the old expiry date
             self.update_expiration_date_for_model(model_name)
             self._state_changed_locked()
 
     def is_busy(self, model_name) -> bool:
-        """True while the model has at least one running request."""
         return self._busy.get(model_name, 0) > 0
 
     def _domain_wait_timeout(self) -> int:
         return int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
     def _least_recently_used_idle_llm(self):
-        """Name of the least recently used RKLLM/GGUF worker without running requests, or None.
-        Only these hold NPU domains >= 1 (RKNN models share domain 0)."""
+        """Name of the least recently used .rkllm or .gguf model without a running request, or None.
+        RKNN models are left out, because they hold only domain 0."""
         candidates = [
             worker.worker_model_info for name, worker in self.workers.items()
             if any(domain != 0 for domain in worker.worker_model_info.base_domain_id) and not self.is_busy(name)
@@ -1361,17 +1350,14 @@ class WorkerManager:
         return min(candidates, key=attrgetter('last_call')).model
 
     def _make_room_for(self, model_name):
-        """Return (free NPU domains, None) for a new RKLLM/GGUF worker. When all
-        max_number_models_loaded_in_memory domains are taken, unload the least
-        recently used idle model. If every loaded model is busy, return (None,
-        generation): the caller waits for a change after that generation
-        (_wait_for_free_domain). Caller must hold self._load_lock, not
-        self._workers_cond.
+        """Find NPU domains for a new .rkllm or .gguf worker. If all are taken, unload the least
+        recently used idle model of these types. Returns (free domains, None), or (None, generation)
+        if all models of these types are busy: the caller waits for a change after that generation
+        (_wait_for_free_domain). Caller must hold self._load_lock and not self._workers_cond.
 
-        The idle victim is chosen and removed from self.workers in one hold of
-        self._workers_cond, so a request cannot mark it busy in between; its process
-        is stopped after that, still under self._load_lock, so no load reuses its
-        domain before it has exited."""
+        The victim is chosen and removed from self.workers under one hold of self._workers_cond, so
+        no request can mark it busy in between. Its process stops after that, still under
+        self._load_lock, so no load takes its domain during the stop."""
         while True:
             with self._workers_cond:
                 free_domains = self.free_base_domain_ids(highest_first=True)
@@ -1385,9 +1371,9 @@ class WorkerManager:
             self._stop_worker_locked(victim, reason="slot", worker=victim_worker)
 
     def _wait_for_free_domain(self, model_name, generation, deadline) -> None:
-        """Sleep until a request ends or a model is registered or unloaded after
-        `generation`, at most until `deadline`. Raises ModelSlotsBusy once the deadline
-        has passed. Caller must hold neither lock."""
+        """Sleep until something changed after `generation` (_state_changed_locked), at most until
+        `deadline`. Raises ModelSlotsBusy if the deadline has already passed. Caller must hold
+        neither lock."""
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             limit = rkllama.config.get("model", "max_number_models_loaded_in_memory")
@@ -1401,14 +1387,13 @@ class WorkerManager:
                 self._workers_cond.wait(timeout=remaining)
 
     def _create_worker(self, model_name, base_domain_ids, model_path, model_dir, options, loaded_by) -> bool:
-        """Create and register the worker for a model on base_domain_ids. Caller must
-        hold self._load_lock, not self._workers_cond: the process starts without it."""
+        """Start and register the worker of a model. Returns False if the load failed. Caller must hold
+        self._load_lock and not self._workers_cond, because the start can take long."""
         worker_model = Worker(model_name,base_domain_ids[0],loaded_by=loaded_by)
 
         if not self.is_memory_available_for_model(worker_model.worker_model_info.size):
             self.unload_oldest_models_from_memory(worker_model.worker_model_info.size)
 
-        # Ensure free space in first base domain (0) for rknn load (only 4GB allowed by rknn)
         if not is_rkllm_model(model_name) and not is_gguf_model(model_name) and not self.is_memory_available_for_rknn_model(worker_model.worker_model_info.size):
             self.unload_oldest_rknn_models_from_memory(worker_model.worker_model_info.size)
 
@@ -1424,12 +1409,9 @@ class WorkerManager:
             return True
 
     def unload_oldest_rknn_models_from_memory(self, memory_required):
-        """
-        Unload the oldest idle RKNN models from memory (a model with a running request
-        stays; if only busy ones remain, nothing is unloaded and the load goes on)
-        Args:
-            memory_required (int) -> Size of memory need by the model to load
-        """
+        """Unload idle RKNN models, least recently used first, until memory_required bytes fit into
+        the budget of domain 0. Busy models stay, so it can end without enough memory. The load goes
+        on in that case."""
         with self._workers_cond:
             worker_rknn_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if self._is_rknn_worker(self.workers[model].worker_model_info) and not self.is_busy(model)]
 
@@ -1439,19 +1421,15 @@ class WorkerManager:
                 logger.info(f"RKNN model {worker_rknn_model_info.model} is busy or already unloaded: not unloaded for memory")
                 continue
 
-            # Wait a second to refresh memory system
             time.sleep(1)
 
             if self.is_memory_available_for_rknn_model(memory_required):
                 break
 
     def unload_oldest_models_from_memory(self, memory_required):
-        """
-        Unload the oldest idle models from memory (a model with a running request stays;
-        if only busy ones remain, nothing is unloaded and the load goes on)
-        Args:
-            memory_required (int) -> Size of memory need by the model to load
-        """
+        """Unload idle models, least recently used first, until memory_required bytes fit into the RAM
+        with the margin of is_memory_available_for_model. Busy models stay, so it can end without
+        enough memory. The caller goes on in that case."""
         with self._workers_cond:
             worker_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if not self.is_busy(model) ]
 
@@ -1461,7 +1439,7 @@ class WorkerManager:
                 logger.info(f"Model {worker_model_info.model} is busy or already unloaded: not unloaded for memory")
                 continue
 
-            # Wait a second to refresh memory system
+            # The next check reads the available RAM of the system: give it time to change
             time.sleep(1)
 
             if self.is_memory_available_for_model(memory_required):
@@ -1469,9 +1447,7 @@ class WorkerManager:
 
 
     def unload_all_rknn_models_from_memory(self):
-        """
-        Unload all the idle rknn models from memory (a model with a running request stays)
-        """
+        """Unload all idle RKNN models. Busy ones stay."""
 
         with self._workers_cond:
             rknn_worker_models = [ model for model in self.workers.keys() if self._is_rknn_worker(self.workers[model].worker_model_info) and not self.is_busy(model) ]
@@ -1483,32 +1459,25 @@ class WorkerManager:
                 logger.info(f"RKNN model {model_name} is busy or already unloaded: not unloaded for memory")
                 continue
 
-            # Wait a second to refresh memory system
             time.sleep(1)
 
 
     def is_memory_available_for_model(self, model_size) -> bool:
-        # "available" (MemAvailable) already includes "free" (MemFree) plus reclaimable cache;
-        # adding "free" again overstated the RAM by MemFree and delayed eviction (OOM risk without swap)
+        # "available" already contains the free memory
         return psutil.virtual_memory().available > (model_size * 1.20)
     
 
     @staticmethod
     def _is_rknn_worker(worker_model_info) -> bool:
-        """True for a worker whose only NPU domain is 0, where all RKNN models share one 4 GB budget.
-        RKLLM and GGUF workers hold domains 1 and up (free_base_domain_ids), so they neither
-        use that budget nor are victims of its evictions (issue #95). A worker stored with
-        another shape of domain list would not count as RKNN."""
+        """True for a worker on NPU domain 0, which all RKNN models share. The .rkllm and .gguf workers
+        get domains from 1 up (free_base_domain_ids), so the size of their model does not count
+        against domain 0."""
         return worker_model_info.base_domain_id == [0]
 
 
     def is_memory_available_for_rknn_model(self, model_size) -> bool:
-        """
-        Check if exist memory available for RKNN model load
-        Args:
-            model_size (int) -> Size of the RKNN model to load
-        """
-
+        """True if a model of model_size bytes fits next to the loaded RKNN models into NPU domain 0.
+        The check assumes that the domain has 4 GB."""
         rknn_worker_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if self._is_rknn_worker(self.workers[model].worker_model_info) ]
 
         current_used_memory_by_rknn = 0
@@ -1523,15 +1492,8 @@ class WorkerManager:
 
 
     def send_task(self, model_name, task):
-        """
-        Send a task to execute for the RKLLM model
-        Args:
-            model_name (str): Worker name to send the task.
-            task (tuple (name_task,args)): Task to send to the worker 
-
-        Returns:
-            Connection: pipe connection to receive the response.
-        """
+        """Send a task to the worker of a model. Returns the pipe for the answer, or None if the model
+        is not loaded."""
         worker = self.workers.get(model_name)
         if worker is not None:
             return self._send_task_to(worker, model_name, task)
@@ -1539,9 +1501,9 @@ class WorkerManager:
         return None
 
     def _send_task_to(self, worker, model_name, task, request_id=None):
-        """send_task to this worker object (not looked up again by model name).
-        An RKLLM task of a request carries the request id as the optional last element
-        of the tuple (run_rkllm_worker); RKNN workers get no id."""
+        """Send a task to this Worker object and return the pipe for the answer. Pass a request_id only
+        for an .rkllm worker: run_rkllm_worker takes it as an optional last element of the task
+        tuple, and the tuple of run_rknn_worker has a fixed length."""
         parent_conn, child_conn = Pipe()
 
         worker.task_queue.put((child_conn,) + task + ((request_id,) if request_id is not None else ()))
@@ -1553,16 +1515,17 @@ class WorkerManager:
 
     
     def _send_tracked_task(self, model_name, task, before_send=None, request_id=None):
-        """send_task for a request whose result the caller reads from the returned
-        pipe: the model stays busy until that pipe is closed. ``before_send`` runs
-        first inside the busy window (e.g. the vision encoder of a multimodal
-        request). Raises RuntimeError if the model is not loaded."""
+        """Send a task and return its pipe as a TrackedConnection. The model is busy until that pipe
+        is closed. Raises RuntimeError if the model is not loaded.
+
+        ``before_send`` runs first, with the model already busy. If ``task`` is callable, it builds
+        the task from the result of ``before_send``."""
         if not self.begin_request(model_name):
             raise RuntimeError(f"Model '{model_name}' is not loaded (it may have been unloaded for another model). Try again.")
         try:
             prepared = before_send() if before_send is not None else None
-            # The task goes to this worker object, and the reader watches its process even if the
-            # model's entry is unloaded or replaced later
+            # The reader watches the process of the Worker object that got the task, also if the model
+            # is unloaded or loaded again later
             worker = self.workers.get(model_name)
             if worker is None:
                 raise RuntimeError(f"Model '{model_name}' is not loaded. Try again.")
