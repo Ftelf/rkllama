@@ -34,14 +34,12 @@ logging.basicConfig(
 )
 logger = logging.getLogger("rkllama.server_utils")
 
-# HTTP status of a request whose worker did not answer within max_seconds_waiting_worker_response
-# (issue #43): the server acts as a gateway to the model's worker, and a timeout is told apart from
-# a crash (500). The same status is meant for every endpoint that times out.
+# The server is a gateway to the worker of the model, so worker_timeout_error has 504 and not 500, the
+# status of a failed worker
 WORKER_TIMEOUT_STATUS = 504
 
-# HTTP status of a request whose client closed its connection before the answer was complete
-# (issue #92), as the stream that ends before its first token already answers. The client is gone,
-# so nobody reads the answer.
+# Ollama server/routes.go, scheduleError: the status of a canceled request. Only a client that shut
+# down its sending side and still reads can see it (_peer_closed)
 CLIENT_GONE_STATUS = 499
 
 
@@ -52,21 +50,19 @@ def worker_timeout_message(model_name, timeout):
 
 
 def worker_timeout_error(model_name, timeout):
-    """The error for a worker that did not answer in time, for the caller to raise: status
-    WORKER_TIMEOUT_STATUS, OpenAI type ``api_error`` and code ``timeout`` (issue #69:
-    the server's error handler picks the body shape).
+    """Returns the error, and the caller raises it.
 
-    ``x-should-retry: false`` stops the automatic retries of the OpenAI SDKs (they retry
-    every 5xx): the timed-out run goes on on the NPU, because rkllm_abort cannot cut a
-    prefill short, so a retry would only wait behind it and likely time out again."""
+    ``x-should-retry: false`` stops the automatic retries of the OpenAI Python SDK, which retries each
+    5xx (openai-python 3.76.1, _base_client.py, _should_retry). The worker can still be busy with the
+    run after the timeout, so a retry waits behind it: with RKLLM runtime 1.3.1 on RK3588,
+    rkllm_abort does not cut a prefill short."""
     return ApiError(WORKER_TIMEOUT_STATUS, worker_timeout_message(model_name, timeout),
                     code="timeout", headers={"x-should-retry": "false"})
 
 
 def rknn_task_result(model_name, run):
-    """The answer of an RKNN worker task (speech, transcription, translation), with its
-    failures as typed errors (issue #25): a timeout is the worker timeout error (504), and a
-    worker error, a worker that exited or a model that is not loaded is a 500."""
+    """Call ``run``, which raises like WorkerManager._run_rknn_task, and raise its failures as
+    ApiError: a timeout as worker_timeout_error, the others as a 500."""
     try:
         return run()
     except TimeoutError as e:
@@ -75,38 +71,30 @@ def rknn_task_result(model_name, run):
         raise ApiError(500, str(e)) from e
 
 
-# The error line of a stream that failed in rkllama's own code. Fixed text: the exception
-# text can hold server paths (issue #160); the traceback goes to the server log.
+# A fixed text, because the text of the exception can hold server paths
 UNEXPECTED_STREAM_ERROR_MESSAGE = "Internal server error; details are in the rkllama server log"
 
 
 def guarded_stream(stream, model_name, trace):
-    """Yield the chunks of ``stream``. An unexpected exception ends the stream with one
-    ``{"error": ...}`` line instead of a cut connection (issue #232; Ollama v0.40.21
-    docs/api/errors.mdx, "Errors that occur while streaming"). On /v1 the converter turns
-    that line into an error frame, as for a worker error.
-
-    A client that leaves closes the stream with GeneratorExit, which is no Exception:
-    it passes through, and traced_stream logs it as client gone."""
+    """Yield the chunks of ``stream``. An exception ends the stream with one error line and not with a
+    cut connection (Ollama docs/api/errors.mdx, "Errors that occur while streaming")."""
     try:
         yield from stream
     except Exception:
         logger.exception(f"request {trace.id} streamed answer of model {model_name} failed")
-        # Replaces an outcome set before the failure (e.g. finished, set before the final chunk):
-        # the client got an error line, so the request failed
+        # A plain assignment, because the run can already have an outcome, for example finished
         trace.outcome = ERROR
         yield f"{json.dumps({'error': UNEXPECTED_STREAM_ERROR_MESSAGE})}\n"
 
 
 def abort_on_close(stream, parent_pipe, model_name, trace):
-    """Yield the chunks of ``stream``; when it ends with the request pipe still open (the server
-    closed it because the client left, or rkllama's own code raised), abort the run on that
-    pipe and close it (issue #98), as Ollama cancels a run whose client disconnected. A finished
-    answer, a worker error and a timeout have closed the pipe already.
+    """Yield the chunks of ``stream``. If it ends with the request pipe still open, abort the run and
+    close the pipe. The pipe is still open if the server closed the stream because the client left, or
+    if rkllama's own code raised. A finished answer, a worker error and a timeout close it earlier.
 
-    Sits inside guarded_stream, so the run is aborted before the guard's error line. The cleanup
-    never raises: an exception during the client's close would make the guard yield, and the
-    close would fail with "generator ignored GeneratorExit"."""
+    guarded_stream wraps this generator, so the abort comes before the error line. The cleanup must
+    not raise: guarded_stream would yield the error line into a stream that the server closes, and
+    Python raises RuntimeError for that."""
     try:
         yield from stream
     finally:
@@ -120,20 +108,19 @@ def abort_on_close(stream, parent_pipe, model_name, trace):
             logger.exception(f"request {trace.id} could not abort the run of model {model_name} on its pipe")
 
 
-# Tokens of an embedding's input that are kept free for the prompt template the RKLLM runtime adds
-# around text input (RKLLM_INPUT_PROMPT, rkllm_set_chat_template): the input is counted with the
-# HF tokenizer, the runtime counts the input with its template (issue #48). Not measured yet on the
-# board; chosen large enough for the Qwen3.5 template (about 15 tokens).
+# Tokens kept free for the prompt template that the RKLLM runtime adds to a text input (rkllm.h,
+# rkllm_set_chat_template). The token count of the HF tokenizer does not include it. Measured on
+# RK3588 with RKLLM runtime 1.3.1: 12 tokens for Qwen3.5-2B. Other models are not measured
 EMBED_TEMPLATE_MARGIN = 64
 
 
-# While a request waits for a worker message, how often the client socket is checked (issues #31, #92)
+# The longest time in seconds between two checks of the client socket in wait_for_worker_message
 FIRST_MESSAGE_POLL_SLICE = 0.25
 
 
 def _client_socket():
-    """The client connection of the current request, or None (no request context, or a
-    server that does not expose it: only werkzeug's server sets ``werkzeug.socket``)."""
+    """The client connection of the current request. None outside a request, or if the WSGI server does
+    not set ``werkzeug.socket``. The werkzeug server sets it."""
     try:
         from flask import has_request_context, request
     except ImportError:
@@ -144,9 +131,8 @@ def _client_socket():
 
 
 def _peer_closed(sock):
-    """True when the client has closed its end: a non-blocking peek reads EOF. Pending
-    bytes (a pipelined request) are not consumed and do not count. A client that only
-    shut down its sending side looks closed too (known false positive)."""
+    """True if the client closed its end. A client that only shut down its sending side and still reads
+    also gives True. Pending bytes are not consumed, and they hide a close behind them."""
     try:
         return sock.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
     except (BlockingIOError, InterruptedError):
@@ -163,17 +149,15 @@ WAIT_CLIENT_GONE = "client gone"
 
 
 def wait_for_worker_message(parent_pipe, timeout, check_ready=False):
-    """Wait up to ``timeout`` seconds for one worker message, and return WAIT_MESSAGE,
-    WAIT_TIMEOUT or WAIT_CLIENT_GONE (issues #31, #92). The client socket is checked every
-    FIRST_MESSAGE_POLL_SLICE seconds of the wait; the caller aborts and closes the pipe on
-    WAIT_CLIENT_GONE and on WAIT_TIMEOUT. Without a client socket: one poll, as before.
+    """Wait up to ``timeout`` seconds for one worker message. Returns WAIT_MESSAGE, WAIT_TIMEOUT or
+    WAIT_CLIENT_GONE. For the last two, the caller must abort the run and close the pipe. A dead worker
+    or a closed pipe also gives WAIT_MESSAGE. recv() then raises EOFError after the last message that
+    the worker sent.
 
-    A message that is ready at once ends the wait without a check, unless ``check_ready``:
-    a non-stream request reads a message per token, and tokens come faster than the slice,
-    so only a check on each message sees a drop in the middle of its answer. With ``check_ready``
-    the client drop wins over a message that is ready at the same time: if the worker's error or
-    its death is pending and the client has left, the request ends as client gone, and the
-    worker's error text is not read or logged (the worker's exit is still logged by the pipe)."""
+    Without ``check_ready``, a ready message ends the wait with no check of the client socket. A
+    non-stream request reads one message per token, and these can come faster than
+    FIRST_MESSAGE_POLL_SLICE, so it needs ``check_ready`` to see a client that left. The client that
+    left then wins over a ready message: an error message of the worker is not read and not logged."""
     client = _client_socket()
     if client is None:
         return WAIT_MESSAGE if parent_pipe.poll(timeout) else WAIT_TIMEOUT
@@ -193,26 +177,23 @@ def wait_for_worker_message(parent_pipe, timeout, check_ready=False):
 
 PREFILL_DROP_UNLOAD_REASON = "prefill drop"
 
-# The prefill drop of the current request (issue #87): _with_loaded_model sets a fresh dict for each
-# request, note_prefill_drop fills it. A context variable, so the requests on other Flask threads
-# never see it.
+# The prefill drop of the current request: _with_loaded_model sets an empty dict, note_prefill_drop
+# fills it. A context variable, because parallel requests run in threads of one process
 _prefill_drop = contextvars.ContextVar("prefill_drop", default=None)
 
 
 def prompt_tokens_of(final_prompt, images):
-    """The token count of a chat or generate prompt, for note_prefill_drop: a text-only request
-    sends the HF tokens of its rendered template or raw prompt, so their count. A request
-    with images sends text, whose token count is not known here: None."""
+    """The token count of a chat or generate prompt, for note_prefill_drop. None for a request with
+    images, because its final_prompt is a text and not a list of tokens."""
     return None if images else len(final_prompt)
 
 
 def note_prefill_drop(parent_pipe, prompt_tokens):
-    """At a client drop before the first answer token: ask ``_with_loaded_model`` to kill the worker
-    the request went to, when the prompt has at least ``prefill_drop_kill_min_tokens`` tokens (0
-    turns it off), issue #87. rkllm_abort cannot cut a running prefill short, so without the kill
-    the worker stays busy with a prompt nobody reads. ``prompt_tokens`` is the token count of the
-    rendered prompt, or None when it is not known (a request with images): then it never kills.
-    Called outside _with_loaded_model it records nothing."""
+    """For a client that left before the first answer token: ask _with_loaded_model to kill the worker
+    of the request, if the prompt has at least ``prefill_drop_kill_min_tokens`` tokens (0 turns it
+    off). With RKLLM runtime 1.3.1 on RK3588, rkllm_abort does not cut a prefill short, so the abort
+    alone does not free the worker before the prefill ends. If ``prompt_tokens`` is None (not known),
+    or outside _with_loaded_model, nothing is killed."""
     min_tokens = int(rkllama.config.get("model", "prefill_drop_kill_min_tokens"))
     record = _prefill_drop.get()
     if record is not None and min_tokens > 0 and prompt_tokens is not None and prompt_tokens >= min_tokens:
@@ -220,10 +201,9 @@ def note_prefill_drop(parent_pipe, prompt_tokens):
 
 
 def _kill_worker_after_prefill_drop(manager, model_name, trace, record):
-    """The kill note_prefill_drop asked for, once the request has released its busy marks. The
-    worker is stopped without a graceful wait, and only if no other request runs or waits on the
-    model and the model still runs on the worker the dropped request went to (_stop_if_idle). The
-    next request loads the model again. One line after the decision: killed or not killed."""
+    """Do the kill that note_prefill_drop asked for. The request must hold no busy mark, also not that
+    of its pipe, because _stop_if_idle does not stop a busy model. ``expected`` protects a worker that
+    was loaded after the drop."""
     killed = manager._stop_if_idle(model_name, reason=PREFILL_DROP_UNLOAD_REASON, expected=record["worker"], timeout=0)
     drop = (f"request {trace.id}: the client of model {model_name} left before the first token of a prompt of "
             f"{record['prompt_tokens']} tokens (prefill_drop_kill_min_tokens={record['min_tokens']})")
@@ -235,14 +215,8 @@ def _kill_worker_after_prefill_drop(manager, model_name, trace, record):
 
 
 def client_left_nonstream_error(parent_pipe, model_name, trace, tokens_read, started, prompt_tokens=None):
-    """End a non-stream request whose client closed its connection while the worker was
-    still answering (issue #92): abort it on its own pipe, so the worker stops decoding it,
-    and close the pipe. Returns the ApiError for the caller to raise: status
-    CLIENT_GONE_STATUS, in the error shape of the request's protocol like the worker
-    timeout error. The decorator ``_with_loaded_model`` ends the trace with the outcome set
-    here and releases the model's busy mark. ``started`` is the time.time() the request began.
-    A drop before the first answer token can kill the worker (note_prefill_drop, issue #87);
-    ``prompt_tokens`` is the token count of the prompt, None when unknown."""
+    """End a non-stream request whose client left: abort its run, set the outcome and close the pipe.
+    Returns the error, and the caller raises it. ``started`` is a value of time.time()."""
     parent_pipe.request_abort()
     trace.set_outcome(CLIENT_GONE)
     trace.tokens = tokens_read
@@ -255,14 +229,10 @@ def client_left_nonstream_error(parent_pipe, model_name, trace, tokens_read, sta
 
 
 def wait_for_first_message(parent_pipe, model_name, trace, prompt_tokens=None):
-    """Wait for the worker's first message of a stream, before the response starts (issue #47).
-    Returns (first_message, None), or (None, response) when the client left during the wait
-    (issue #31); raises the worker timeout error (ApiError) when the worker did not answer in
-    time. The client socket is checked every FIRST_MESSAGE_POLL_SLICE seconds; on a drop
-    the request is aborted on its own pipe, so the worker skips it if it is still queued.
-    A running prefill still finishes on the NPU (rkllm_abort cannot cut it), unless the drop
-    kills the worker (note_prefill_drop, issue #87; ``prompt_tokens`` is the token count of the
-    prompt, None when unknown). Without a client socket: one poll, as before."""
+    """Wait for the first message of a streamed answer. The response has not started yet, so a timeout
+    can still answer its HTTP status. Returns (first message, None), or (None, answer) if the client
+    left. Raises the worker timeout error. In the last two cases, the run is aborted and the pipe
+    closed."""
     timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
     started = time.monotonic()
     waited = wait_for_worker_message(parent_pipe, timeout)
@@ -295,15 +265,13 @@ def embed_too_long_message(n_tokens, fit, context_length):
 
 
 def fit_embed_input(text, tokenizer, context_length, truncate):
-    """Fit one embedding input to the context, as Ollama's embed API does (docs/specs ollama
-    docs/api.md, "Generate Embeddings", ``truncate``: "truncates the end of each input to fit
-    within context length. Returns error if false and context length is exceeded. Defaults to
-    true"). Returns ``(text, None)`` or ``(None, error message)``.
+    """Fit one embedding input to the context length (Ollama docs/api.md, "Generate Embeddings",
+    ``truncate``). Returns (text, None), or (None, error message) if the input is too long and
+    ``truncate`` is false.
 
-    An input that fits is returned unchanged, so its vector does not change. A longer one is cut
-    to its first ``context_length - EMBED_TEMPLATE_MARGIN`` tokens and stays text (the runtime then
-    adds its template as for any input). Without a tokenizer or a known context length the input
-    is returned unchanged; the worker then reports a runtime rejection as an error."""
+    A cut input is decoded to text again, so the runtime adds its prompt template as for an uncut
+    input. Without a tokenizer or a context length, the text is returned with no check. If the
+    runtime then rejects it, the worker reports an error."""
     if tokenizer is None or context_length is None or not isinstance(text, str):
         return text, None
     ids = tokenizer.encode(text, add_special_tokens=False)
@@ -317,10 +285,10 @@ def fit_embed_input(text, tokenizer, context_length, truncate):
 
 
 def load_and_begin_request_or_error(model_name, options=None, request_id=None):
-    """WorkerManager.load_and_begin_request as an HTTP outcome: returns None when the model
-    is loaded and marked busy (the caller must end_request), else raises ApiError:
-    503 if no model slot freed up in time, 500 if the load failed. Nothing is marked
-    busy when it raises."""
+    """WorkerManager.load_and_begin_request with two failures as ApiError: 503 if no NPU domain became
+    free in time, 500 if the loader returned an error. An exception of the loader passes through. If it
+    returns, the model is marked busy and the caller must call end_request. If it raises, the model is
+    not marked busy."""
     try:
         error = variables.worker_manager_rkllm.load_and_begin_request(model_name, options, request_id=request_id)
     except ModelSlotsBusy as e:
@@ -331,32 +299,26 @@ def load_and_begin_request_or_error(model_name, options=None, request_id=None):
 
 
 def _with_loaded_model(endpoint):
-    """Load the model if needed and keep it marked busy for the whole request,
-    prompt preparation (tokenization) included, so a concurrent load of another
-    model cannot unload it to free an NPU domain before its task reaches the
-    worker. A model that is not loaded, or was unloaded for another one, is loaded
-    here (WorkerManager.load_and_begin_request); a failure raises ApiError (503 / 500)
-    and the model is not released, because it was never marked busy.
-    The worker pipe holds its own busy mark until it is closed, which covers
-    streamed responses that outlive this call.
+    """Load the model if needed, and keep it marked busy until the handler and ``convert`` are done. A
+    failed load raises like load_and_begin_request_or_error. The busy mark also covers the time before
+    the task is sent, for example the tokenization, so the load of another model cannot unload the
+    model in that time. The request pipe holds a busy mark of its own, which covers a stream that
+    outlives the handler.
 
-    Also owns the request's trace (request_log.RequestTrace, ``endpoint`` is its
-    label): the start line first, the end line when the handler is done or raised
-    (an ApiError of the handler included: the server's error handler answers it). A
-    streamed answer outlives this call, so its generator ends the trace instead.
-    The trace's api label is the keyword ``api`` the route passes (errors.OLLAMA, the
-    default, or errors.OPENAI); it is taken out here and never reaches the handler,
-    which answers in Ollama's format only: the route converts a /v1 answer (issue #71) and the
-    answer of the legacy /api/embeddings (issue #89).
-    The route passes that conversion as the keyword ``convert`` (taken out here too, None for
-    none); it runs on the handler's answer before the trace ends, so a conversion that raises
-    ends the trace as an error (over the handler's outcome) and its time is in the end line's
-    duration.
+    Also logs the start line of the request (RequestTrace, with ``endpoint`` as the label), and the end
+    line when the load raises ApiError or when the handler returns or raises. For a streamed answer,
+    traced_stream logs the end line.
 
-    A client that left before the first answer token of a long prompt (note_prefill_drop,
-    issue #87) gets its worker killed here, once: after end_request, so the request's own busy
-    mark is gone (its pipe was closed at the drop), and after the end line, so the kill is not in
-    the request's duration. One place for stream and non-stream, chat and generate, /api and /v1."""
+    The wrapper takes two more keyword arguments from the route. The handler does not get them, because
+    it answers only in Ollama's format:
+    - api: errors.OLLAMA (default) or errors.OPENAI, for the start line
+    - convert: converts the answer of the handler for /v1 or the legacy /api/embeddings. It runs
+      before the end line, so that line shows a failed conversion as an error and includes its time.
+      For a stream, it only wraps the generator
+
+    The kill after a prefill drop (note_prefill_drop) comes last: after end_request, because
+    _stop_if_idle does not stop a busy model, and after the end line, so the duration of the request
+    does not include the kill."""
     def decorator(handle_request):
         @functools.wraps(handle_request)
         def wrapper(cls, model_name, *args, **kwargs):
@@ -378,7 +340,7 @@ def _with_loaded_model(endpoint):
                         try:
                             result = convert(result)
                         except BaseException:
-                            # The handler's outcome (finished) is not what the client gets: it gets the error
+                            # A plain assignment, because the handler can already have set an outcome
                             trace.outcome = ERROR
                             raise
                 except BaseException:
