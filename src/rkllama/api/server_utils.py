@@ -976,8 +976,6 @@ class ChatEndpointHandler(EndpointHandler):
 
 
 class GenerateEndpointHandler(EndpointHandler):
-    """Handler for /api/generate endpoint requests"""
-    
     @staticmethod
     def format_streaming_chunk(model_name, token, is_final=False, metrics=None, format_data=None, thinking=None):
         """Format a streaming chunk for generate endpoint. ``thinking`` is the thinking text of the
@@ -1056,10 +1054,8 @@ class GenerateEndpointHandler(EndpointHandler):
                 messages[0]["content"] += format_instruction
 
         
-        # If Multimodal request, do not use tokenizer
         final_prompt = None
         if not images:    
-            # Create the final prompts for token input requests
             if raw:
                 final_prompt, prompt_text = cls.raw_prompt_tokens(model_name, prompt), prompt
             else:
@@ -1077,25 +1073,20 @@ class GenerateEndpointHandler(EndpointHandler):
             if DEBUG_MODE:
                 logger.debug(f"Multimodal request detected. Skipping tokenization.")
 
-            # Create the final prompt for text only requests
             if raw:
                 final_prompt = prompt
             else:
                 _ , _, final_prompt = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
             prompt_text = final_prompt
             
-        # Ollama request handling 
         if stream:
             ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
                                        format_spec, enable_thinking, images, None, options, trace, prompt_text=prompt_text) # No cache for generation (it is not a chat conversation)
-            # Return Ollama streaming response, or the (response, status) tuple of a client
-            # that left before the stream started
             return ollama_chunk
         else:
             ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
-                                      format_spec, enable_thinking, images, None, options, trace, prompt_text=prompt_text, raw=raw) # No cache for generation (it is not a chat conversation)
+                                      format_spec, enable_thinking, images, None, options, trace, prompt_text=prompt_text, raw=raw)
 
-            # Return Ollama response
             return ollama_response, code
         
     
@@ -1108,21 +1099,13 @@ class GenerateEndpointHandler(EndpointHandler):
         final_prompt is this same text), as in the chat handler."""
         trace = _trace if _trace is not None else NULL_TRACE
 
-        # Check if multimodal or text only
         if not images:
-            # Send the task of inference to the model
             parent_pipe = variables.worker_manager_rkllm.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
         else:
-            # Send the task of multimodal inference to the model
             parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
         
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
-        # Wait for the worker's first message before the response starts (issue #47): a timeout
-        # now can still answer an HTTP error, which every client shows. Once the stream has started,
-        # a timeout can only end it with an error line. The response headers went out with the first
-        # token before too, so clients see no change in timing. A client that leaves during the
-        # wait is noticed here (issue #31).
         request_start = time.time()
         first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace, prompt_tokens_of(final_prompt, images))
         if early_response is not None:
@@ -1144,21 +1127,17 @@ class GenerateEndpointHandler(EndpointHandler):
 
             thread_finished = False
 
-            # Ollama's think-tag parser splits the text of each token into thinking and answer
-            # (None with thinking off: the token is passed on as it is)
             think_parser = new_thinking_parser(enable_thinking, prompt_text)
   
             while not thread_finished or not final_sent:
                 if pending:
                     token = pending.pop()
-                elif parent_pipe.poll(timeout):  # Timeout in seconds
+                elif parent_pipe.poll(timeout):
                     token = EndpointHandler.receive_worker_message(parent_pipe)
 
-                    # Updating expiration date for the model during token generation to prevent expiration
                     variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
 
                 else:
-                    # Abort the current inference
                     parent_pipe.request_abort()
                     trace.set_outcome(TIMED_OUT)
                     logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
@@ -1169,7 +1148,6 @@ class GenerateEndpointHandler(EndpointHandler):
                     yield f"{json.dumps({'error': worker_timeout_message(model_name, timeout)})}\n"
                     return
                
-                # Worker reported an error (e.g. prompt longer than the context): end the stream with it
                 worker_error = worker_error_message(token)
                 if worker_error is not None:
                     trace.set_outcome(WORKER_DEAD if getattr(parent_pipe, "worker_gone", False) else ERROR)
@@ -1178,16 +1156,13 @@ class GenerateEndpointHandler(EndpointHandler):
                     yield f"{json.dumps({'error': worker_error})}\n"
                     return
 
-                # Checking if finished inference
                 if isinstance(token, tuple):      
                     thread_finished = True
-                    # Get the stats from the inference
                     _, prompt_token_count, token_count, prompt_eval, eval = token
                     trace.set_stats(prompt_token_count, token_count, prompt_eval, eval)
                     outcome = outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval)
                     trace.set_outcome(outcome)
 
-                    # Close the parent pipe
                     parent_pipe.close()
                 
                 if not thread_finished:
@@ -1237,7 +1212,6 @@ class GenerateEndpointHandler(EndpointHandler):
                     yield f"{json.dumps(final_chunk)}\n"
                 
                     
-        # The generator ends the trace: when the answer is over, or when the server closes it because the client left
         trace.owned_by_stream = True
         return Response(traced_stream(trace, guarded_stream(abort_on_close(generate(), parent_pipe, model_name, trace), model_name, trace)), content_type='application/x-ndjson')
     
@@ -1257,31 +1231,25 @@ class GenerateEndpointHandler(EndpointHandler):
         eval = None
         
         count = 0
-        complete_text = ""  # the answer (with thinking on: without the thinking)
+        complete_text = ""
         thinking_text = ""
-        # Ollama's think-tag parser splits the text into thinking and answer (None with thinking off)
         think_parser = new_thinking_parser(enable_thinking, prompt_text)
         
-        # Check if multimodal or text only
         if not images:
-            # Send the task of inference to the model
             parent_pipe = variables.worker_manager_rkllm.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
         else:
-            # Send the task of multimodal inference to the model
             parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
         
-        # Get timeout 
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
         while not thread_finished:
-            waited = wait_for_worker_message(parent_pipe, timeout, check_ready=True)  # Timeout in seconds
+            waited = wait_for_worker_message(parent_pipe, timeout, check_ready=True)
             if waited == WAIT_CLIENT_GONE:
                 raise client_left_nonstream_error(parent_pipe, model_name, trace, count, start_time,
                                                   prompt_tokens_of(final_prompt, images))
             if waited == WAIT_MESSAGE:
                 token = EndpointHandler.receive_worker_message(parent_pipe)
             else:
-                # Abort the current inference
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)
                 trace.tokens = count  # answer tokens read before the timeout, never the timeout itself (issue #44)
@@ -1289,7 +1257,6 @@ class GenerateEndpointHandler(EndpointHandler):
                 parent_pipe.close()
                 raise worker_timeout_error(model_name, timeout)
 
-            # Worker reported an error (e.g. prompt longer than the context)
             worker_error = worker_error_message(token)
             if worker_error is not None:
                 trace.set_outcome(WORKER_DEAD if getattr(parent_pipe, "worker_gone", False) else ERROR)
@@ -1297,19 +1264,15 @@ class GenerateEndpointHandler(EndpointHandler):
                 parent_pipe.close()
                 raise ApiError(500, worker_error)
 
-            # Checking if finished inference
             if isinstance(token, tuple):  
                 thread_finished = True
-                # Get the stats from the inference
                 _, prompt_token_count, token_count, prompt_eval, eval = token
                 trace.set_stats(prompt_token_count, token_count, prompt_eval, eval)
                 outcome = outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval)
                 trace.set_outcome(outcome)
 
-                # Close the parent pipe
                 parent_pipe.close()
                 
-                # Exit the loop
                 continue
             
             count += 1
@@ -1415,11 +1378,8 @@ class GenerateEndpointHandler(EndpointHandler):
 
 
 class EmbedEndpointHandler(EndpointHandler):
-    """Handler for /api/embed endpoint requests"""
-    
     @staticmethod
     def format_complete_response(model_name, complete_embedding, metrics, format_data=None):
-        """Format a complete non-streaming response for generate endpoint"""
         response = {
             "model": model_name,
             "embeddings": complete_embedding,
@@ -1433,18 +1393,13 @@ class EmbedEndpointHandler(EndpointHandler):
     @classmethod
     @_with_loaded_model("embed")
     def handle_request(cls, model_name, input_text, truncate=True, keep_alive=None, options=None, dimensions=0, _trace=None):
-        """Process a generate request with proper format handling. Answers in the format of
-        /api/embed; the route converts the answer for /v1 (format_utils.handle_ollama_embedding_response)
-        and for the legacy /api/embeddings (to_legacy in server.py)."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         if DEBUG_MODE:
             logger.debug(f"EmbedEndpointHandler: processing request for {model_name}")
 
-        # Ollama request handling
         ollama_response, code =  cls.handle_complete(model_name, input_text, options, trace, truncate, dimensions)
 
-        # Return Ollama response
         return ollama_response, code
     
     
@@ -1470,11 +1425,9 @@ class EmbedEndpointHandler(EndpointHandler):
         start_time = time.time()
         prompt_eval_time = None
         
-        # Define a list of inputs to manage request for input text and list of inputs texts to embedd
         all_inputs = []
         all_embeddings = []
 
-        # Check the type of input
         if isinstance(input_text, list):
             all_inputs.extend(input_text)
         else:
@@ -1499,27 +1452,21 @@ class EmbedEndpointHandler(EndpointHandler):
             fitted_inputs.append(text)
         all_inputs = fitted_inputs
 
-        # Initialize metricts
         total_tokens=0
 
-        # Loop over each input
         for input in all_inputs:
             
-            # Send the task of embedding to the model
             parent_pipe = variables.worker_manager_rkllm.embedding(model_name, input, None, options, request_id=trace.id)
 
-            # Get timeout
             timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
-            # Wait for the last_embedding hidden layer return
-            if parent_pipe.poll(timeout):  # Timeout in seconds
+            if parent_pipe.poll(timeout):
                 try:
                     last_embeddings = parent_pipe.recv()
                 except (EOFError, OSError) as e:
                     trace.set_outcome(WORKER_DEAD)
                     raise ApiError(500, str(e)) from e
             else:
-                # Abort the current inference
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)
                 trace.tokens = total_tokens  # input tokens of the entries embedded before the timeout, never the timeout itself (issue #44)
@@ -1527,10 +1474,8 @@ class EmbedEndpointHandler(EndpointHandler):
                 parent_pipe.close()
                 raise worker_timeout_error(model_name, timeout)
 
-            # Close the parent pipe
             parent_pipe.close()
 
-            # The worker produced no vector for this input (issue #48): fail the whole request
             worker_error = worker_error_message(last_embeddings)
             if worker_error is not None:
                 trace.set_outcome(ERROR)
@@ -1551,41 +1496,29 @@ class EmbedEndpointHandler(EndpointHandler):
                 norm = max(sum(value * value for value in embedding) ** 0.5, 1e-12)
                 embedding = [value / norm for value in embedding]
 
-            # Add the embedding to the list of result
             all_embeddings.append(embedding)
         
-            # Increase the number of tokens
             total_tokens= total_tokens + last_embeddings["num_tokens"]
             
         trace.tokens = total_tokens
         trace.set_outcome(FINISHED)
 
-        # Calculate metrics
         metrics = cls.calculate_durations(start_time, prompt_eval_time)
         metrics["prompt_tokens"] = total_tokens
             
-        # Format response
         response = cls.format_complete_response(model_name, all_embeddings, metrics, None)
         
-        # Return response
         return jsonify(response), 200
     
 
 class GenerateImageEndpointHandler(EndpointHandler):
-    """Handler for v1/images/generations endpoint requests"""
-    
     @staticmethod
     def format_complete_response(image_list, model_name, model_dir, output_format, response_format, metrics):
-        """Format a complete non-streaming response for generate endpoint"""
-
-        # Construct the default base64 response format
         data = [{"b64_json": get_base64_image_from_pil(img, output_format)} for img in image_list]
 
         if response_format == "url":
-            # Construct the output dir for images
             output_dir = f"{model_dir}/images"
 
-            # Construct the url response format
             data = [{"url": get_url_image_from_pil(img, model_name, output_dir, output_format)} for img in image_list]
 
         response = {
@@ -1606,63 +1539,42 @@ class GenerateImageEndpointHandler(EndpointHandler):
     
     @classmethod
     def handle_request(cls,  model_name, prompt, stream, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale):
-        """Process a generate request with proper format handling"""
-
         if DEBUG_MODE:
             logger.debug(f"GenerateImageEndpointHandler: processing request for {model_name}")
         
-        # Check if streaming or not
         if not stream:
-            # Ollama request handling 
             ollama_response, code =  cls.handle_complete(model_name, prompt, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale)
         
-            # Return Ollama response
             return ollama_response, code
         else:
-            # Streaming not supported for image generation
             return Response("Streaming not supported yet for image generation", status=400)
         
     
     @classmethod
     def handle_complete(cls, model_name, prompt, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale):
-        """Handle complete generate image response"""
-
-
         start_time = time.time()
         prompt_eval_time = None
         
-        # Use config for models path
         model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
 
-        # Send the task of generate image to the model
         image_list = variables.worker_manager_rkllm.generate_image(model_name, model_dir, prompt, size, num_images, seed, num_inference_steps, guidance_scale)
         
-        # Calculate metrics
         metrics = cls.calculate_durations(start_time, prompt_eval_time)
         
-        # Format response
         response = cls.format_complete_response(image_list, model_name, model_dir, output_format, response_format, metrics)
 
-        # Return response
         return jsonify(response), 200
     
 
 
 class GenerateSpeechEndpointHandler(EndpointHandler):
-    """Handler for v1/audio/speech endpoint requests"""
-    
     @staticmethod
     def format_complete_response(audio, model_name, model_dir, output_format, response_format, metrics):
-        """Format a complete non-streaming response for generate endpoint"""
-
-        # Construct the default base64 response format
         data = [{"b64_json": get_base64_image_from_pil(img, output_format)} for img in image_list]
 
         if response_format == "url":
-            # Construct the output dir for images
             output_dir = f"{model_dir}/images"
 
-            # Construct the url response format
             data = [{"url": get_url_image_from_pil(img, model_name, output_dir, output_format)} for img in image_list]
 
         response = {
@@ -1683,62 +1595,45 @@ class GenerateSpeechEndpointHandler(EndpointHandler):
     
     @classmethod
     def handle_request(cls, model_name,input,voice,response_format,stream_format,speed):
-        """Process a generate request with proper format handling"""
-        
-        def stream_bytes(data: bytes, chunk_size: int = 1024): # 1024 CHunk sizes
+        def stream_bytes(data: bytes, chunk_size: int = 1024):
             for i in range(0, len(data), chunk_size):
                 yield data[i:i + chunk_size]
 
         if DEBUG_MODE:
             logger.debug(f"GenerateSpeechEndpointHandler: processing request for {model_name}")
         
-        # Check if streaming or not
         if stream_format == "sse":
 
-            # Streaming not supported yet for audio generation
             return Response("Streaming not supported yet for audio generation", status=400)
         
 
         else:
-            # Audio output 
             audio_bytes, media_type =  cls.handle_complete(model_name,input,voice,response_format,stream_format,speed)
         
-            # COnstruct the response
             response = Response(
                 response=stream_bytes(audio_bytes),
                 mimetype=media_type
             )
 
-            # Set the headers
             response.headers["Content-Length"] = str(len(audio_bytes))
             response.headers["Accept-Ranges"] = "bytes"
             
-            # Return response
             return response
     
     @classmethod
     def handle_complete(cls, model_name,input,voice,response_format,stream_format,speed):
-        """Handle complete generate speech response"""
-
-        # Use config for models path
         model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
 
-        # Send the task of generate speech to the model
         audio = rknn_task_result(model_name, lambda: variables.worker_manager_rkllm.generate_speech(
             model_name, model_dir, input,voice,response_format,stream_format,speed))
         
-        # Return the audio
         return audio
     
 
 
 class GenerateTranscriptionsEndpointHandler(EndpointHandler):
-    """Handler for v1/audio/transcriptions endpoint requests"""
-    
     @staticmethod
     def format_complete_response(text, response_format):
-        """Format a complete non-streaming response for generate endpoint"""
-
         response ={
             "text": text,
             "usage": {
@@ -1757,47 +1652,32 @@ class GenerateTranscriptionsEndpointHandler(EndpointHandler):
     
     @classmethod
     def handle_request(cls, model_name,file, language, response_format, stream):
-        """Process a generate request with proper format handling"""
-        
         if DEBUG_MODE:
             logger.debug(f"GenerateTranscriptionsEndpointHandler: processing request for {model_name}")
         
-        # Check if streaming or not
         if stream:
 
-            # Streaming not supported yet for audio generation
             return Response("Streaming not supported yet for audio transcription", status=400)
         
 
         else:
-            # Transcription output 
             transcription_text =  cls.handle_complete(model_name,file, language, response_format)
         
-            # Return response
             return cls.format_complete_response(transcription_text, response_format)
     
     @classmethod
     def handle_complete(cls, model_name,file, language, response_format):
-        """Handle complete generate transcription response"""
-
-        # Use config for models path
         model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
 
-        # Send the task of generate transcription to the model
         transcription_text = rknn_task_result(model_name, lambda: variables.worker_manager_rkllm.generate_transcription(
             model_name, model_dir, file, language, response_format))
 
-        # Return the transcription text
         return transcription_text
     
 
 class GenerateTranslationsEndpointHandler(EndpointHandler):
-    """Handler for v1/audio/translations endpoint requests"""
-    
     @staticmethod
     def format_complete_response(text, response_format):
-        """Format a complete non-streaming response for generate endpoint"""
-
         response ={
             "text": text,
         }
@@ -1806,27 +1686,18 @@ class GenerateTranslationsEndpointHandler(EndpointHandler):
     
     @classmethod
     def handle_request(cls, model_name,file, language, response_format):
-        """Process a generate request with proper format handling"""
-        
         if DEBUG_MODE:
             logger.debug(f"GenerateTranslationsEndpointHandler: processing request for {model_name}")
         
-        # Translation output 
         translation_text =  cls.handle_complete(model_name,file, language, response_format)
     
-        # Return response
         return cls.format_complete_response(translation_text, response_format)
     
     @classmethod
     def handle_complete(cls, model_name,file, language, response_format):
-        """Handle complete generate translation response"""
-
-        # Use config for models path
         model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
 
-        # Send the task of generate translation to the model
         translation_text = rknn_task_result(model_name, lambda: variables.worker_manager_rkllm.generate_translation(
             model_name, model_dir, file, language, response_format))
         
-        # Return the translation text
         return translation_text
