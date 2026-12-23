@@ -21,37 +21,27 @@ from multiprocessing.connection import wait
 
 PR_SET_PDEATHSIG = 1
 
-# How long _kill_orphaned_workers waits for the killed orphans to exit. The reap runs at
-# the import of server.py, shortly before the server binds. Without the wait, a restarted
-# server failed with "Address already in use" (rk-sbox record C-178). The cause is probably
-# that the orphan, forked from the old server, still holds the inherited listening socket
-# until its last thread exits (board data, rk-sbox C-178 and C-179, fit this; not proven).
-# Measured on RK3588: 0.9 s for a 2B worker, about 2.1 s for a 4B worker. 15 s leaves room
-# for larger models.
+# Limit of the wait for killed orphans in _kill_orphaned_workers. Measured on RK3588: 0.9 s for
+# a 2B worker, 2.1 s for a 4B worker.
 ORPHAN_EXIT_WAIT_SECONDS = 15
 
 
 def _set_parent_death_signal():
-    """No-op: PR_SET_PDEATHSIG is bound to the forking *thread*, not the
-    process (see ``man 2 prctl``). Flask runs with ``threaded=True``, so
-    enabling it kills the worker as soon as its request-thread exits
-    (upstream issue ``#117``, commit ``3b99350``). Orphan cleanup is handled by
-    ``_kill_orphaned_workers``.
-    """
+    """Does nothing, on purpose. The kernel ties PR_SET_PDEATHSIG to the thread that forked the
+    worker, not to its process (man 2 prctl). That thread is usually a Flask request thread, so
+    the worker would get the signal at the end of the request that loaded it."""
     return
 
 
 def _kill_orphaned_workers():
-    """Find and kill any rkllama_server worker processes orphaned by a
-    previous run (adopted by init, PID 1).
+    """Kill the workers that a server left behind when it ended without a shutdown (SIGKILL,
+    crash). They keep their NPU memory and the listening socket that they inherited. The caller
+    runs before the server binds, so this function waits until they are gone, at most
+    ORPHAN_EXIT_WAIT_SECONDS.
 
-    Only matches processes whose cmdline contains ``rkllama_server``, so
-    unrelated python processes are left alone. Called once at parent
-    startup. Returns only when the killed orphans are gone or
-    ORPHAN_EXIT_WAIT_SECONDS has passed, so that the orphans are gone
-    before the server binds (they probably still hold the old listening
-    socket they inherited).
-    """
+    The match is each process with parent PID 1 and ``rkllama_server`` in its command line. It
+    does not check that the process is a worker or that its server is gone, and it does not find
+    the ``llama-server`` of a .gguf model."""
     my_pid = os.getpid()
     killed = []
     for proc in psutil.process_iter(["pid", "ppid", "cmdline"]):
@@ -95,10 +85,10 @@ logger = logging.getLogger("rkllama.worker")
 
 
 def _log_request(request_id, what, model_name):
-    """A line of the request lifecycle (issue #29) in the worker or manager log, tagged with the
-    id of the request. A worker handles one task at a time, so the worker lines between
-    ``run started`` and ``run ended`` of an id belong to that request. No id (a task that
-    does not come from a request): nothing is logged."""
+    """Log a step in the life of a request. Without a ``request_id`` nothing is logged: RKNN tasks
+    and the vision encoder task have none, although they come from requests. An RKLLM worker runs
+    one task at a time, so its lines between ``run started`` and ``run ended`` belong to that
+    request, also those without an id."""
     if request_id is not None:
         logger.info("request %s %s model=%s", request_id, what, clean(model_name))
 
@@ -109,8 +99,7 @@ WORKER_TASK_VISION_ENCODER = "VISION_ENCODER"
 WORKER_TASK_FINISHED = "<RKLLM_TASK_FINISHED>"
 WORKER_TASK_ERROR = "<RKLLM_TASK_ERROR>"
 WORKER_TASK_ABORT_INFERENCE = "ABORT"
-# Sent by a request's reader on its own request pipe (TrackedConnection.request_abort): abort
-# the task of this request and of no other (issue #37)
+# Sent on the pipe of a request, not on the task queue: aborts the task of that request only
 WORKER_TASK_ABORT_REQUEST = "ABORT_REQUEST"
 WORKER_TASK_CLEAR_CACHE = "CLEAR_CACHE"
 WORKER_TASK_GENERATE_IMAGE = "GENERATE_IMAGE"
@@ -119,15 +108,14 @@ WORKER_TASK_GENERATE_TRANSCRIPTION = "GENERATE_TRANSCRIPTION"
 WORKER_TASK_GENERATE_TRANSLATION = "GENERATE_TRANSLATION"
 
 
-# The stream objects a forked worker replaced (issue #41). Kept alive on purpose: finalizing
-# one flushes it, and that waits on the very lock it may have inherited locked.
+# The replaced streams of a forked worker, kept alive on purpose: the finalizer of a stream
+# flushes it, and that waits for the lock that the stream can have inherited locked.
 _inherited_streams = []
 
 
 def _fresh_text_stream(old):
-    """A new text stream on the file descriptor of ``old`` with its settings, or None if
-    ``old`` has no file descriptor (e.g. a StringIO). The descriptor stays open when the
-    new stream is closed: it still belongs to ``old``."""
+    """A new text stream with the settings of ``old`` on the same file descriptor, or None if
+    ``old`` has none (a StringIO). Closing the new stream leaves the descriptor open."""
     try:
         fd = old.fileno()
     except (AttributeError, OSError, ValueError):
@@ -141,24 +129,19 @@ def _fresh_text_stream(old):
 
 
 def _reopen_inherited_streams():
-    """Give a forked worker its own stdout, stderr and log handler streams (issue #41).
+    """Give a forked worker its own stdout, stderr and log handler streams.
 
-    Workers are forked from the multi-threaded server. A stream that another server
-    thread was writing at the moment of the fork (a log line of a parallel request)
-    stays locked in the child forever: its buffer lock belongs to a thread that does
-    not exist there. ``logging`` re-creates its handler locks after a fork, but not
-    the locks of the streams below them. The worker then hangs in its first log line
-    (or ``print``) and never takes a task again; on RK3588 py-spy showed it waiting in
-    ``StreamHandler.emit`` -> ``stream.write``.
+    The server is multi-threaded. If another thread writes to a stream at the moment of the
+    fork, the buffer lock of that stream stays locked in the child forever, because the thread
+    that holds it does not exist there. ``logging`` renews the locks of its handlers after a
+    fork, but not the locks of their streams. The worker then hangs without a message in its
+    first log line or ``print``.
 
-    New stream objects on the same file descriptors (log files: reopened by name in
-    append mode) have fresh locks. The old objects are never flushed or closed (that
-    would wait on their lock) and are kept alive in ``_inherited_streams``.
+    A new stream uses the file descriptor of the old one, but a log file is opened again by
+    name. The old streams are not flushed or closed, because that waits for their lock.
 
-    Call it first in a forked process, before anything writes. No-op unless running
-    as a multiprocessing child, so calling a worker function in-process (tests) never
-    changes the caller's streams.
-    """
+    Call it first in a forked process, before anything writes. In a process that is not a
+    multiprocessing child (tests) it does nothing."""
     if parent_process() is None:
         return
     new_streams = {}
@@ -196,19 +179,15 @@ def _reopen_inherited_streams():
 
 
 def _reset_inherited_signal_handlers():
-    """Restore default signal handling in a forked child process.
+    """Replace the SIGTERM and SIGINT handlers that a worker inherits from WorkerManager.
 
-    Workers are forked from the server process and inherit the SIGTERM/SIGINT
-    handler that WorkerManager installs there. When the parent terminate()s a
-    child (failed model load, finished image generation), that inherited
-    handler would run stop_all() on the child's stale copy of the workers dict
-    and send ABORT/UNLOAD to the shared task queues of every other loaded
-    model. A child must just die on SIGTERM. SIGINT is ignored: on Ctrl+C the
-    parent stops the workers itself through the normal unload path.
+    The inherited handler runs stop_all() on the child's copy of the workers dict. That sends
+    ABORT and UNLOAD to the shared task queues of the other loaded models. The parent sends
+    SIGTERM to a child after a failed model load or an image generation, and the child must
+    only exit. SIGINT is ignored, because Ctrl+C also reaches the child, and the parent stops
+    its workers itself.
 
-    No-op unless running as a multiprocessing child, so calling a worker
-    function in-process (tests) never changes the caller's signal handling.
-    """
+    In a process that is not a multiprocessing child (tests) it does nothing."""
     if parent_process() is None:
         return
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
@@ -216,12 +195,8 @@ def _reset_inherited_signal_handlers():
 
 
 def _safe_send(conn, value, context):
-    """Send a worker's abort/error-report signal without crashing the
-    worker process if the requesting client already gave up and closed
-    its end (e.g. after its own read timeout). That peer can disappear
-    at any point once the client stops waiting, and every task's abort
-    or exception path funnels its outcome through one of these sends.
-    """
+    """Send the last message of a task. The reader can close its end at any time, for example
+    after its own timeout, and that must not end the worker process."""
     try:
         conn.send(value)
     except (BrokenPipeError, OSError):
@@ -229,11 +204,8 @@ def _safe_send(conn, value, context):
 
 
 def _send_to_client(conn, value, name):
-    """Send one message of a running answer. Returns False instead of raising
-    when the requesting client already closed its end (e.g. a "stop" click in
-    a chat UI), so the worker can stop the run rather than fail the task while
-    the model thread keeps running (issue #24).
-    """
+    """Send one message of a running answer. Returns False if the reader closed its end: the
+    caller must then stop the run, because the model thread can still run without a reader."""
     try:
         conn.send(value)
         return True
@@ -247,14 +219,13 @@ REQUESTER_GONE = "gone"
 
 
 def _requester_signal(conn):
-    """What the reader of this task signalled on its request pipe, without blocking:
-    REQUESTER_ABORTED (it sent WORKER_TASK_ABORT_REQUEST), REQUESTER_GONE (its end is
-    closed) or None. The abort travels on the request's own pipe, so it reaches only
-    this request's task, whether that task is running or still queued (issue #37).
+    """What the reader of a task signalled on the pipe of its request, without blocking:
+    REQUESTER_ABORTED (it sent WORKER_TASK_ABORT_REQUEST), REQUESTER_GONE (its end is closed)
+    or None.
 
-    EOF is only a hint: a worker forked while this request was open holds a copy of the
-    reader's end, so a closed reader does not always show as EOF. A reader that wants
-    its run stopped sends the abort message first."""
+    A closed reader does not always show as REQUESTER_GONE: a worker that was forked while the
+    request was open holds a copy of the reader's end. A reader that wants to stop its run must
+    send the abort message."""
     if conn is None:
         return None
     try:
@@ -270,9 +241,8 @@ def _requester_signal(conn):
 
 
 def _skip_task(conn, request_id, requester_signal, name, final_message=None):
-    """Do not run a task whose reader aborted it or left while it was still queued: the
-    run would only make the requests behind it wait (issue #37). ``final_message`` is
-    what an aborted run of this task type would report."""
+    """End a queued task without a run, because its reader aborted it or left.
+    ``final_message`` is what an aborted run of this task type reports."""
     outcome = "aborted" if requester_signal == REQUESTER_ABORTED else "client gone"
     logger.info(f"Skipping a queued task of model {name}: its request was {outcome} before the task started")
     if requester_signal == REQUESTER_ABORTED and final_message is not None:
@@ -281,19 +251,19 @@ def _skip_task(conn, request_id, requester_signal, name, final_message=None):
     _log_request(request_id, f"run skipped outcome={outcome}", name)
 
 
-# Token count of an embedding whose vector did not come back: its length is not known
+# Token count of an embedding run that returned no vector
 EMBEDDING_TOKENS_UNKNOWN = -1
 
 
 def _needs_reset_after_embedding(embedding_tokens, model_input_type, model_input):
-    """True if this inference must not be the next run after the embedding of
+    """True if this inference must not directly follow the last run, an embedding of
     ``embedding_tokens`` tokens (None: the last run was not an embedding).
 
-    On RK3588 (RKLLM runtime 1.3.1, issue #39) a generate whose prompt has exactly as
-    many tokens as the embedding run right before it fails the runtime's assertion
-    ``RKLLM_ASSERT(lctx.inp_out_ids ...)`` and the worker dies (SIGABRT). The text and
-    the KV cache do not matter; any run of another length in between prevents it.
-    A multimodal prompt's length is not known here, so it always counts as a match."""
+    With RKLLM runtime 1.3.1 on RK3588, an inference whose prompt has exactly as many tokens as
+    the embedding directly before it fails ``RKLLM_ASSERT(lctx.inp_out_ids ...)`` in the runtime,
+    and the worker dies (SIGABRT). The text does not matter, and a cleared KV cache does not
+    help. A run of another length in between does. The length of a multimodal prompt is not known
+    here, so it always counts as equal."""
     if embedding_tokens is None:
         return False
     if model_input_type != RKLLMInputType.RKLLM_INPUT_TOKEN:
@@ -302,10 +272,9 @@ def _needs_reset_after_embedding(embedding_tokens, model_input_type, model_input
 
 
 def _reset_after_embedding(model_rkllm, name, prompt_tokens, last_embeddings):
-    """Put a short hidden-layer run of another length between the embedding and the
-    inference (issue #39), with an empty KV cache before and after it. Its result
-    is dropped. ``prompt_tokens`` is the length of the inference's prompt (None if
-    unknown); the reset run never has that length."""
+    """Run a short embedding between an embedding and an inference whose lengths are equal or not
+    known, see _needs_reset_after_embedding. ``prompt_tokens`` is the length of the inference
+    prompt, None if it is not known. The short embedding must not have that length."""
     started = time.monotonic()
     reset_tokens = [0] * (3 if prompt_tokens == 2 else 2)
     embeddings_before = len(last_embeddings)
@@ -319,18 +288,15 @@ def _reset_after_embedding(model_rkllm, name, prompt_tokens, last_embeddings):
 
 
 def _stop_rkllm_run(model_rkllm, thread_model, name):
-    """Stop the run of ``thread_model`` and wait until it has ended, so the next
-    task (CLEAR_CACHE, the next INFERENCE) never uses the runtime handle while a
-    run still does (issue #24).
+    """Stop the run of ``thread_model`` and wait for its end, because two runs, or a run and a
+    cache clear, must not use the runtime handle at the same time.
 
-    join() has no timeout on purpose: a busy worker is still correct, a second
-    run on the same handle is not. It is bounded only if rkllm_run returns after
-    rkllm_abort (decoding by max_new_tokens, prefill by the context length); if it
-    never returns, the model stays busy for good and the dead-worker detection
-    (#23) does not see it (no EOF, the process is alive).
-    """
+    The join has no timeout on purpose: a busy worker is still correct, a second run on the
+    handle is not. With RKLLM runtime 1.3.1 on RK3588, rkllm_abort does not cut a prefill short,
+    so the wait can last until the prefill ends. If rkllm_run never returns, the worker takes no
+    more tasks, and the dead-worker detection does not see it because the process is alive."""
     started = time.monotonic()
-    # Only a running run is aborted: what rkllm_abort does to an idle handle is unknown
+    # rkllm.h, rkllm_abort, defines only the abort of an ongoing task
     aborted = thread_model.is_alive()
     if aborted:
         logger.info(f"Aborting inference for model {name}...")
@@ -343,11 +309,8 @@ def _stop_rkllm_run(model_rkllm, thread_model, name):
 
 
 def worker_error_message(message):
-    """Return the error text if ``message`` is a worker error report, else None.
-
-    A worker reports an error either as the bare ``WORKER_TASK_ERROR`` sentinel
-    or, when it knows why the task failed, as ``(WORKER_TASK_ERROR, reason)``.
-    """
+    """The error text if ``message`` is an error report of a worker, else None. A report is the
+    bare WORKER_TASK_ERROR, or ``(WORKER_TASK_ERROR, reason)`` if the worker knows the reason."""
     if isinstance(message, str) and message == WORKER_TASK_ERROR:
         return "The model worker failed to execute the task. Check the rkllama server log."
     if isinstance(message, tuple) and len(message) == 2 and message[0] == WORKER_TASK_ERROR:
