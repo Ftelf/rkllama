@@ -259,9 +259,10 @@ The `SYSTEM="..."` line in the Modelfile of an `.rkllm` model is the default sys
 
 - `/api/generate`, `/v1/completions`: rkllama uses a non-empty `system` of the request, else the default. `/v1/completions` has no `system` field, so it always gets the default.
 - `/api/chat`, `/v1/chat/completions`: a `system` message at the start of `messages` replaces the default, also when its content is empty.
-- `/api/chat` also reads a `system` field next to `messages`. This is an extension of rkllama. A non-empty value replaces the default, and a `system` message replaces the field.
+- `/api/chat` also reads a `system` field next to `messages`. This is an extension of rkllama. A non-empty value replaces the default, and any `system` message replaces the field, also an empty one. The default does not come back then.
+- More than one `system` message: rkllama joins the texts in their order, with a blank line between them, and puts the result in front of the conversation. Empty ones do not count. If the first message is not a `system` message and the `system` field is empty, the default comes first in this text. Ollama keeps each message at its place, but the chat template of Qwen3.5 refuses a `system` message that is not the first one.
 - `SYSTEM=""` (what a pull writes) or no `SYSTEM` line: there is no default.
-- `.gguf` models: llama-server gets the request as it is, without a default.
+- `.gguf` models: rkllama adds no default and does not join `system` messages.
 
 ## Message roles on /v1/chat/completions
 

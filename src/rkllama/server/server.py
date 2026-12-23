@@ -143,6 +143,25 @@ def _default_system(model_name):
         return _modelfile_system(f.read())
 
 
+def _join_system(contents):
+    """One system prompt from several, because a chat template can refuse a system message that is
+    not the first message (Qwen3.5 does). Empty prompts do not count, but if all are empty, the last one is
+    returned. A single prompt keeps its form, for example a list of text parts."""
+    def texts(content):
+        if isinstance(content, list):
+            return [part["text"] for part in content if isinstance(part, dict) and part.get("text")]
+        return [content] if content else []
+
+    filled = [content for content in contents if texts(content)]
+    if len(filled) < 2:
+        return filled[0] if filled else contents[-1]
+    dropped = [part for content in filled if isinstance(content, list) for part in content
+               if not (isinstance(part, dict) and "text" in part)]
+    if dropped:
+        logger.warning(f"Dropped {len(dropped)} parts without text from the system messages of a chat")
+    return "\n\n".join(str(text) for content in filled for text in texts(content))
+
+
 def create_modelfile(huggingface_path, From, system="", model_name=None):
     struct_modelfile = f"""
 FROM="{From}"
@@ -1478,20 +1497,20 @@ def chat_ollama():
         if _has_no_messages(data):
             return ChatEndpointHandler.handle_request(model_name=model_name, messages=None, options=options)
 
-        # The loop below replaces the default by a system message. An empty one also counts, as in Ollama
-        # (server/routes.go, chatMessagesForRequest)
-        if not system:
-            system = _default_system(model_name) or system
+        # A system message replaces the default only at the start, but there also an empty one, as in Ollama
+        # (server/routes.go, chatMessagesForRequest). The system field is an extension of rkllama
+        default_system = ""
+        if not system and messages[0].get('role') != 'system':
+            default_system = _default_system(model_name)
+            system = default_system or system
 
-        # Extract system message from messages array if present
-        system_in_messages = False
+        system_contents = []
         filtered_messages = []
         
         for message in messages:
             if message.get('role') == 'system':
-                system = message.get('content', '')
-                system_in_messages = True
                 # Don't add system message to filtered messages
+                system_contents.append(message.get('content', ''))
             else:
                 filtered_messages.append(message)
                 # CHeck for images in user messages for multimodal
@@ -1503,8 +1522,11 @@ def chat_ollama():
         # Review the images in messages
         images = data.get('images', None)
 
+        if system_contents:
+            system = _join_system(([default_system] if default_system else []) + system_contents)
+
         # Only use the extracted system message or explicit system parameter if provided
-        if system_in_messages or system:
+        if system_contents or system:
             messages = filtered_messages
             if DEBUG_MODE:
                 logger.debug(f"Using system message: {system}")

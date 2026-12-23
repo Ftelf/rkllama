@@ -1,0 +1,92 @@
+"""
+Off-device tests for more than one system message in a chat request.
+
+Ollama v0.40.21 keeps each system message at its place (server/routes.go, chatMessagesForRequest). rkllama joins them in front of the conversation on purpose: the chat template
+of Qwen3.5 raises "System message must be at the beginning." for a later one.
+
+The harness is the one of test_modelfile_system_default.py: the real route, the real /v1 converters
+and a spy endpoint handler.
+"""
+import pytest
+
+from test_modelfile_system_default import CHAT_PATHS, DEFAULT, _handler_kwargs, _modelfile, server  # noqa: F401
+
+U1 = {"role": "user", "content": "U1"}
+A1 = {"role": "assistant", "content": "A1"}
+U2 = {"role": "user", "content": "U2"}
+PARTS = [{"type": "text", "text": "P1"}, {"type": "text", "text": "P2"}]
+EMPTY_PARTS = [{"type": "text", "text": ""}]
+paths = pytest.mark.parametrize("path", CHAT_PATHS)
+
+
+def system(content):
+    return {"role": "system", "content": content}
+
+
+def chat(server, monkeypatch, path, messages, **body):
+    handler = _handler_kwargs(server, monkeypatch, path, {"messages": messages, **body})
+    return handler["system"], handler["messages"]
+
+
+@paths
+@pytest.mark.parametrize("contents, expected", [
+    (["A", "B"], "A\n\nB"),
+    (["A", "A"], "A\n\nA"),
+    (["A", ""], "A"),
+    (["", "B"], "B"),
+    (["A", None], "A"),
+    (["A", EMPTY_PARTS], "A"),
+    ([PARTS, "B"], "P1\n\nP2\n\nB"),
+    (["A", PARTS], "A\n\nP1\n\nP2"),
+    ([PARTS, ""], PARTS),
+    (["", ""], ""),
+], ids=["two", "equal", "later-empty", "first-empty", "later-null", "later-empty-parts", "parts-first", "parts-later",
+        "parts-and-empty", "both-empty"])
+def test_system_messages_are_joined_in_front(server, monkeypatch, tmp_path, path, contents, expected):
+    _modelfile(server, tmp_path, "default")
+    first, later = contents
+    assert chat(server, monkeypatch, path, [system(first), U1, A1, system(later), U2]) == (expected, [U1, A1, U2])
+
+
+@paths
+@pytest.mark.parametrize("content", ["A", "", None, PARTS, EMPTY_PARTS], ids=["text", "empty", "null", "parts", "empty-parts"])
+def test_one_system_message_keeps_its_content(server, monkeypatch, tmp_path, path, content):
+    _modelfile(server, tmp_path, "default")
+    assert chat(server, monkeypatch, path, [system(content), U1]) == (content, [U1])
+
+
+@paths
+@pytest.mark.parametrize("content, expected", [("B", f"{DEFAULT}\n\nB"), ("", DEFAULT), (PARTS, f"{DEFAULT}\n\nP1\n\nP2")],
+                         ids=["text", "empty", "parts"])
+def test_the_default_comes_before_a_system_message_that_is_not_the_first(server, monkeypatch, tmp_path, path, content, expected):
+    _modelfile(server, tmp_path, "default")
+    assert chat(server, monkeypatch, path, [U1, A1, system(content), U2]) == (expected, [U1, A1, U2])
+
+
+@paths
+def test_without_a_default_a_later_system_message_is_the_system_prompt(server, monkeypatch, tmp_path, path):
+    _modelfile(server, tmp_path, "empty")
+    assert chat(server, monkeypatch, path, [U1, A1, system("B"), U2]) == ("B", [U1, A1, U2])
+
+
+@pytest.mark.parametrize("messages, expected", [([U1], "F"), ([system("A"), U1], "A"), ([U1, A1, system("B"), U2], "B"),
+                                                ([U1, A1, system(""), U2], "")],
+                         ids=["no-message", "first", "later", "later-empty"])
+def test_a_system_message_replaces_the_system_field_of_api_chat(server, monkeypatch, tmp_path, messages, expected):
+    _modelfile(server, tmp_path, "default")
+    got, rest = chat(server, monkeypatch, "/api/chat", messages, system="F")
+    assert (got, rest) == (expected, [m for m in messages if m["role"] != "system"])
+
+
+def test_a_v1_developer_message_is_joined_like_a_system_message(server, monkeypatch, tmp_path):
+    _modelfile(server, tmp_path, "default")
+    messages = [system("A"), U1, A1, {"role": "developer", "content": "D"}, U2]
+    assert chat(server, monkeypatch, "/v1/chat/completions", messages) == ("A\n\nD", [U1, A1, U2])
+
+
+def test_a_part_without_text_is_logged_when_system_messages_are_joined(server, monkeypatch, tmp_path, caplog):
+    _modelfile(server, tmp_path, "empty")
+    image = {"type": "image_url", "image_url": {"url": "x"}}
+    messages = [system("A"), U1, A1, system([{"type": "text", "text": "B"}, image]), U2]
+    assert chat(server, monkeypatch, "/api/chat", messages)[0] == "A\n\nB"
+    assert "Dropped 1 parts without text from the system messages of a chat" in caplog.text
