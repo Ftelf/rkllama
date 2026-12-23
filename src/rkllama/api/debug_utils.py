@@ -31,15 +31,9 @@ class StreamDebugger:
         }
 
 def check_response_format(response_text):
-    """
-    Check if a response stream has the correct format
-    
-    Args:
-        response_text: String containing newline-separated JSON responses
-        
-    Returns:
-        List of issues found, or empty list if format is correct
-    """
+    """Returns the faults of an Ollama stream, which is one JSON object per line. An empty list means
+    only that the checks here found nothing. The first chunk decides if the stream is checked as a
+    generate or as a chat stream."""
     issues = []
     
     if not response_text:

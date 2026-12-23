@@ -7,16 +7,8 @@ WHISPER = "whisper.ini"
 OMNI_ASR = "omniasr.txt"
     
 def generate_transcription(model_runtime,model_path,file,language) -> str:
-    """
-    Generate a transcription
-    
-    model_path (str): Path of the stt model
-    file (file): Audio file to trancribe
-    language: Language of the text
-
-    Returns:
-        str: Transcription text
-    """
+    """Returns the text. file is the content of an audio file. language is the language of the audio,
+    and only a Whisper model uses it."""
 
     model_type = check_stt_model_type(model_path)    
     logger.debug(f"Detected STT model = {model_type}")
@@ -49,13 +41,8 @@ def generate_translation(model_runtime,model_path,file,language) -> str:
 
 
 def check_stt_model_type(model_path: str) -> str:
-    """
-    Check the STT model type.
-
-    Returns:
-        Type of the STT model
-
-    """
+    """Returns WHISPER if the folder has that file. Every other folder counts as OMNI_ASR, also without
+    an omniasr.txt. Raises NotADirectoryError if model_path is not a folder."""
     if not os.path.isdir(model_path):
         raise NotADirectoryError(f"Not a model directory: {model_path}")
 

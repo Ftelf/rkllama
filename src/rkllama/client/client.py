@@ -158,8 +158,8 @@ def unload_model(model_name):
 
 
 def _print_verbose(usage, model_name="?", finish_reason="?", timings=None):
-    """Display a formatted verbose statistics block after a response. The server sends the
-    timings of an rkllm model only with a stream."""
+    """timings is None for a non-stream answer of an .rkllm model: for such a model, the server sends
+    them only in the usage chunk of a stream."""
     W = 49
 
     prompt_tokens     = usage.get("prompt_tokens", 0)
@@ -206,7 +206,7 @@ def send_message(model, message):
         "stream": STREAM_MODE
     }
     if STREAM_MODE and VERBOSE:
-        # The usage and the timings come only on request (issue #102)
+        # The stream of an .rkllm model has the usage and the timings only with this option
         payload["stream_options"] = {"include_usage": True}
 
 
@@ -325,9 +325,7 @@ def pull_model(model):
             sys.stdout.write(text)
             sys.stdout.flush()
 
-        # Progress bar. The status check above catches a non-200 answer. The
-        # route reports a failure inside a 200 stream as a text line that
-        # starts with "Error".
+        # /pull reports a failure inside a 200 stream, as a line that starts with "Error"
         failed = False
         for line in response.iter_lines(decode_unicode=True):
             if line:
