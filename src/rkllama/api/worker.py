@@ -1536,37 +1536,22 @@ class WorkerManager:
         return TrackedConnection(parent_conn, lambda: self.end_request(model_name), worker, request_id)
 
     def update_last_call_for_model(self, model_name):
-        """
-        Update the metadata of a worker with the last time called
-        Args:
-        model_name (str): Model to update
-        """
         worker = self.workers.get(model_name)
         if worker is None:
-            # Unloaded meanwhile (expired, evicted, dead worker reaped): nothing to update
             logger.debug(f"Model {model_name} is not loaded: last call not updated")
             return
 
-        # Update the last call of the model
         worker.worker_model_info.last_call = datetime.now()
 
-        # Update the expiration of the model
         self.update_expiration_date_for_model(model_name)
 
 
     def update_expiration_date_for_model(self, model_name):
-        """
-        Update the metadata of a worker with the expiration date for the model
-        Args:
-        model_name (str): Model to update
-        """
         worker = self.workers.get(model_name)
         if worker is None:
-            # Unloaded meanwhile (expired, evicted, dead worker reaped): nothing to update
             logger.debug(f"Model {model_name} is not loaded: expiration not updated")
             return
 
-        # Update the expiration of the model
         worker.worker_model_info.expires_at = datetime.now() + timedelta(minutes=int(rkllama.config.get("model", "max_minutes_loaded_in_memory")),)
 
 
@@ -1691,7 +1676,6 @@ class WorkerManager:
             self._shut_down_worker(model_name, worker, timeout, reason)
         finally:
             with self._workers_cond:
-                # Its NPU domain is free now: wake loads waiting for one
                 self._state_changed_locked()
 
     def _shut_down_worker(self, model_name, worker, timeout, reason):
@@ -1702,24 +1686,18 @@ class WorkerManager:
         
         # Original workflow doesnt apply to llama.cpp
         if not is_gguf_model(model_name):
-            # --- 1. Request graceful shutdown via task queue -------------------------
             try:
                 if is_rkllm_model(model_name):
-                    # RKLLM – abort any running inference first
                     task_queue.put((None, WORKER_TASK_ABORT_INFERENCE, None, None, None, None))
                     task_queue.put((None, WORKER_TASK_UNLOAD_MODEL, None, None, None, None))
                 else:
-                    # RKNN
                     task_queue.put((None, WORKER_TASK_UNLOAD_MODEL, None))
             except Exception as e:
-                # Queue already broken – the worker may have crashed earlier.
                 logger.warning(f"Could not send unload command to worker {model_name}: {e}")
 
-            # --- 2. Wait for the process to exit gracefully -------------------
             if process is not None and self.is_process_alive(process):
                 self.join_process(process,timeout=timeout)
 
-        # --- 3. Force-kill if still alive ---------------------------------
         if process is not None and self.is_process_alive(process):
             if timeout == 0:
                 # No graceful wait was asked for: the kill is intended, not a worker that hung
@@ -1736,8 +1714,6 @@ class WorkerManager:
 
         logger.info(f"Worker {model_name} stopped.")
 
-        # --- 4. Cleanup bookkeeping ---------------------------------------
-        # Close queues to avoid resource leaks
         try:
             task_queue.close()
         except Exception:
@@ -1754,21 +1730,12 @@ class WorkerManager:
             for model_name in list(self.workers.keys()):
                 self.unload_when_idle(model_name, reason=reason, timeout=max(0.0, deadline - time.monotonic()))
             return
-        # Loop over all the workers to stop/unload
         for model_name in list(self.workers.keys()):
             self.stop_worker(model_name, reason=reason)
 
 
     def clear_cache_worker(self, model_name):
-        """
-        Clear the KV chache of a model worker
-        
-        Args:
-            model_name (str): Workers to clear cache.
-
-        """
         if model_name in self.workers.keys():
-            # Send the abort task of the model if currently is running some inference
             self.workers[model_name].task_queue.put((None, WORKER_TASK_CLEAR_CACHE,None,None,None,None))
             
 
