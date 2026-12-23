@@ -10,16 +10,8 @@ logger = logging.getLogger("rkllama.rknnlite")
 
 
 def run_vision_encoder(model_encoder_path, images_source, image_width, image_height):
-    """
-    Run the vision encoder to get the image embedding
-    Args:
-        model_encoder_path (str): Path of the encoder
-        image_source (str): Image source (base64, PATH or URL)
-        image_width (int): Width of the image
-        image_height (int): Height of the image
-    Returns:
-        np.ndarray: Image embedding
-    """
+    """Returns one float32 array: the embeddings of all images, joined on the first axis. images_source
+    is a list of image sources (see load_image)."""
     
     prepared_images = [prepare_image(image_source, image_width, image_height) for image_source in images_source]
 
@@ -40,14 +32,9 @@ def run_vision_encoder(model_encoder_path, images_source, image_width, image_hei
 
 
 def load_image(source: str):
-    """
-    Load an image from:
-      - a local path
-      - a URL
-      - a Base64 string
-    Returns:
-      - image as numpy array (BGR) or None if fails
-    """
+    """Returns the image as an RGB array, or None if it cannot be loaded. source is a path on the
+    server, an http(s) URL, or base64 with or without a "data:...;base64," prefix. A path that exists
+    wins."""
     img = None
     
     if os.path.exists(source):
@@ -82,16 +69,9 @@ import numpy as np
 
 
 def prepare_image(image_source, image_width, image_height) -> np.ndarray:
-    """Load and preprocess an image for model input (keeps aspect ratio + padding).
-
-    Args:
-        image_source: Path, URL, or Base64 string of the image.
-        image_width: Target width.
-        image_height: Target height.
-
-    Returns:
-        Image as numpy array (1, H, W, C), float32.
-    """
+    """Returns a float32 array of shape (1, image_height, image_width, 3) in RGB, with values from 0 to
+    255. The image keeps its aspect ratio and is centered on black. Raises FileNotFoundError for each
+    source that load_image cannot load, also for a URL or base64."""
     img = load_image(image_source)
     if img is None:
         raise FileNotFoundError(image_source)
