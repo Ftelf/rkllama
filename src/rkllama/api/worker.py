@@ -1717,16 +1717,13 @@ class WorkerManager:
             Connection (Pipe): result parent connection pipe to receive the response.
         """
         if model_name in self.workers.keys():
-            # Construct model input
             model_input = (prompt_input, prompt_cache_file)
             
-            # Send the inference task (model stays busy until the returned pipe is closed)
             parent_conn = self._send_tracked_task(model_name, (WORKER_TASK_INFERENCE,RKLLMInferMode.RKLLM_INFER_GENERATE, RKLLMInputType.RKLLM_INPUT_TOKEN, model_input, options), request_id=request_id)
             
             # Clear the cache to save memory. Load Prompt caching file is enable before the new inference
             self.clear_cache_worker(model_name)
 
-            # Return the request parent pipe connection
             return parent_conn
 
         raise RuntimeError(f"Model '{model_name}' is not loaded (it may have been unloaded for another model). Try again.")
@@ -1745,13 +1742,10 @@ class WorkerManager:
             Connection (Pipe): result parent connection pipe to receive the response.
         """
         if model_name in self.workers.keys():
-            # Construct model input
             model_input = (text_input, prompt_cache_file)
 
-            # Send the embedding task
             parent_conn = self._send_tracked_task(model_name, (WORKER_TASK_EMBEDDING,RKLLMInferMode.RKLLM_INFER_GET_LAST_HIDDEN_LAYER, RKLLMInputType.RKLLM_INPUT_PROMPT, model_input, options), request_id=request_id)
             
-            # Return the request parent pipe connection
             return parent_conn
 
         raise RuntimeError(f"Model '{model_name}' is not loaded (it may have been unloaded for another model). Try again.")
@@ -1774,34 +1768,24 @@ class WorkerManager:
 
         if model_name in self.workers.keys():
 
-            # Get the path of the vision encoder model
             model_encoder_path = get_encoder_model_path(model_name)
 
-            # Check if the encoder model is available
             if model_encoder_path is None:
-                # No vision encoder model available for this RKLLM model
                 raise RuntimeError(f"No encoder model (.rknn) found for : {model_name}")
 
-            # Get properties of the encoder model
             image_width = int(get_property_modelfile(model_name, 'IMAGE_WIDTH', rkllama.config.get_path("models"))) 
             image_height = int(get_property_modelfile(model_name, 'IMAGE_HEIGHT', rkllama.config.get_path("models"))) 
             n_image_tokens = int(get_property_modelfile(model_name, 'N_IMAGE_TOKENS', rkllama.config.get_path("models"))) 
             num_images = len(images)
 
             def encode_images():
-                # Prepare the image input embed for multimodal (runs in the worker, so inside the busy window)
                 image_embed  =  self.get_images_embed(model_name, model_encoder_path, images, image_width, image_height)
 
-                # Check if the image was encoded correctly
                 if image_embed is None:
-                    # Error encoding the image. Return
                     raise RuntimeError(f"Unexpected error encoding image for model : {model_name}")
 
-                # Prepare all the inputs for the multimodal inference. For now only image
-                #model_input = (prompt_input, image_embed, n_image_tokens, image_width, image_height, num_images, video_embed, n_frame_per_video, frame_width, frame_height, n_video, prompt_cache_file)
                 return (prompt_input, image_embed, n_image_tokens, image_width, image_height, num_images, None, None, None, None, None, prompt_cache_file)
 
-            # Send the inference task (model stays busy from the image encoding until the returned pipe is closed)
             parent_conn = self._send_tracked_task(
                 model_name,
                 lambda model_input: (WORKER_TASK_INFERENCE,RKLLMInferMode.RKLLM_INFER_GENERATE, RKLLMInputType.RKLLM_INPUT_MULTIMODAL, model_input, options),
@@ -1812,7 +1796,6 @@ class WorkerManager:
             # Clear the cache to save memory. Load Prompt caching file is enable before the new inference
             self.clear_cache_worker(model_name)
             
-            # Return the request parent pipe connection
             return parent_conn
 
         raise RuntimeError(f"Model '{model_name}' is not loaded (it may have been unloaded for another model). Try again.")
@@ -1831,14 +1814,10 @@ class WorkerManager:
         """
         if model_name in self.workers.keys():
             
-            # Get model encoder size
             model_encoder_size = os.path.getsize(model_encoder_path)
-            # Check if available meory in server for encoder
             if not self.is_memory_available_for_model(model_encoder_size):
-                # Unload the oldest model until memory avilable
                 self.unload_oldest_models_from_memory(model_encoder_size)
 
-            # Prepare the input for the vision encoder
             model_input = (model_encoder_path, images, image_width, image_height)
 
             # Send the Encoder task of the image. The pipe watches the worker's process, so a
@@ -1849,25 +1828,21 @@ class WorkerManager:
                 self._send_task_to(worker, model_name, (WORKER_TASK_VISION_ENCODER,None, None, model_input, None)),
                 None, worker)
 
-            # Wait to confirm output of the image encoder
             try:
                 if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
                     image_embed = parent_pipe.recv()
                 else:
-                    # Error ENcoding the image. Return
                     logger.error(f"No response received by the Worker of the model {model_name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
                     return None
             except (EOFError, OSError) as e:
                 logger.error(f"The vision encoder task of model {model_name} failed: {e}")
                 return None
             finally:
-                # Close the parent connection
                 parent_pipe.close()
             
             if isinstance(image_embed, str) and image_embed ==  WORKER_TASK_ERROR:
                 return None
       
-            # Return the image
             return image_embed;
 
 
@@ -1888,33 +1863,25 @@ class WorkerManager:
             guidance_scale (float): Guidance scale for the generation
         """
 
-        # List to store the generated images
         image_list = []
 
         # Image Generation required all memory available in RKNN domain (4096 mb). Release rknn models from memory
         self.unload_all_rknn_models_from_memory()
 
-        # Loop over the number of images to generate
         for image in range(num_images):
 
             if image > 1:
-                # For the next images, use a different seed
                 seed = random.randint(1, 99)
 
-            # Prepare the input for the vision encoder
             model_input = (model_dir, prompt, size, seed, num_inference_steps, guidance_scale)
 
-            # Send the Encoder task of the image
             image_base = run_rknn_process(model_name, WORKER_TASK_GENERATE_IMAGE,model_input)  
 
             if not image_base: 
-                # Error getting the image. Return
                 return None
 
-            # Add the image to the list
             image_list.append(image_base)    
     
-        # Return the image
         return image_list
 
 
@@ -1924,7 +1891,6 @@ class WorkerManager:
         max_seconds_waiting_worker_response, and RuntimeError when the model is not loaded,
         the worker reports an error, or the worker exits without a result."""
         timeout = int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))
-        # The model stays busy until the returned pipe is closed
         parent_pipe = self._send_tracked_task(model_name, task)
         try:
             if not parent_pipe.poll(timeout):
@@ -1936,7 +1902,6 @@ class WorkerManager:
                 logger.error(f"The {what} task of model {model_name} failed: {e}")
                 raise RuntimeError(f"The worker of model '{model_name}' failed the {what} task. Check the rkllama server log.") from e
         finally:
-            # Close the parent connection (ends the busy mark on every path)
             parent_pipe.close()
 
         if isinstance(answer, str) and answer == WORKER_TASK_ERROR:
@@ -1981,12 +1946,6 @@ class WorkerManager:
         return self._run_rknn_task(model_name, (WORKER_TASK_GENERATE_TRANSLATION, model_input), "translation")
 
     def get_finished_inference_token(self):
-        """
-        Return the finish token for inference task
-        
-        Returns:
-            str: Token for finished inference.
-        """
         return WORKER_TASK_FINISHED
                 
 
