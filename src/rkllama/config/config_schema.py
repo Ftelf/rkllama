@@ -33,7 +33,11 @@ class ConfigField(Generic[T]):
         self.required = required
         
     def validate(self, value: Any) -> T:
-        """Validate a value against this field definition"""
+        """Convert a value to the type of the field and check its range and options. None gives the
+        default, which is not converted or checked.
+
+        Raises ValueError for a text that does not convert, for a value outside the range or the
+        options, and for None in a required field."""
         if value is None:
             if self.required:
                 raise ValueError(f"Field is required but value is None")
@@ -66,6 +70,7 @@ class ConfigField(Generic[T]):
                 return float(value)
             elif self.field_type == FieldType.BOOLEAN:
                 if isinstance(value, str):
+                    # Any other text is False, without an error
                     return value.lower() in ('true', 'yes', '1', 'on', 'y')
                 return bool(value)
             elif self.field_type == FieldType.LIST:
@@ -161,7 +166,9 @@ class ConfigSectionSchema:
         return self
         
     def validate_section(self, values: Dict[str, Any]) -> Dict[str, Any]:
-        """Validate values against this section schema"""
+        """Convert and check the values with their fields, and add the default of each missing key. An
+        added default is not converted. An unknown key stays unchanged. Raises ValueError for the first
+        invalid value."""
         validated = {}
         
         for name, field in self.fields.items():
@@ -175,7 +182,6 @@ class ConfigSectionSchema:
                     except ValueError as e:
                         raise ValueError(f"Validation error for {name}: {str(e)}")
                 else:
-                    # Keep unknown fields, but don't validate them
                     validated[name] = value
                     
         return validated
@@ -194,7 +200,8 @@ class ConfigSchema:
         return self.sections.get(name)
         
     def validate(self, config: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-        """Validate a configuration against this schema"""
+        """Apply validate_section to each section of the schema, also to a missing one. An unknown
+        section stays unchanged."""
         validated = {}
         
         for section_name, section_schema in self.sections.items():
@@ -205,7 +212,6 @@ class ConfigSchema:
                 if section_name in self.sections:
                     validated[section_name] = self.sections[section_name].validate_section(section_values)
                 else:
-                    # Keep unknown sections, but don't validate them
                     validated[section_name] = section_values
                     
         return validated
@@ -226,6 +232,10 @@ def create_rkllama_schema() -> ConfigSchema:
     paths.path("lib", "lib", "Path to library files")
     paths.path("temp", "temp", "Path to temporary files")
     
+    # The numbers of this section are string fields. A text that the code cannot convert, for example
+    # "0.5" for max_minutes_loaded_in_memory, passes all checks here and in config.py, and raises
+    # ValueError where it is used. The defaults are numbers, but RKLLAMAConfig.validate converts them
+    # to strings
     model = schema.add_section("model", description="Model configuration")
     model.string("default", "", "Default model to use")
     model.string("default_temperature", 0.5, "Default temperature for the model to use")
