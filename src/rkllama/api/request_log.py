@@ -1,20 +1,19 @@
-"""Request lifecycle lines of the server log (issue #29).
+"""Request lifecycle lines of the server log, and the stop reason of an answer.
 
-One request to an rkllm model (chat, generate, embed) logs exactly one start
-line and one end line, with the same short random id:
+Each chat, generate or embed request that reaches the handler of an .rkllm model logs one
+start line and at most one end line, with the same short random id:
 
     request 3fa9c21e start endpoint=chat api=ollama model=qwen2.5:3b
     request 3fa9c21e end outcome=finished duration_ms=1840 tokens=57 prompt_tokens=214 prompt_ms=310 answer_ms=1420 tokens_per_second=40.14
 
 The fields after ``tokens`` are there only for a chat or generate run whose worker reported its stats.
-The id also goes to the worker (as the optional last element of the task tuple)
-and to the worker manager, whose lines for the request carry it.
+The ``request <id>`` lines of the worker and the worker manager carry the same id.
 
-Log lines only: nothing in here changes what a request does. Only categories,
-numbers and the model name are logged: never prompt text, response text,
+This module logs only categories, numbers and the model name: never prompt text, response text,
 options or error texts, which can hold user content.
 
-This module imports nothing from the rest of the package, so it loads off-device.
+The module imports nothing from the package, so a test can load it by path without the native
+Rockchip libraries.
 """
 import logging
 import re
@@ -27,7 +26,7 @@ logger = logging.getLogger("rkllama.request")
 FINISHED = "finished"
 TOKEN_LIMIT = "token limit"
 CLIENT_GONE = "client gone"
-ABORTED = "aborted"              # the worker reported empty stats although this request did not time out
+ABORTED = "aborted"              # the worker reported an aborted run, but no timeout and no client drop was seen
 TIMED_OUT = "timed out"          # no worker answer within max_seconds_waiting_worker_response
 WORKER_DEAD = "worker dead"      # the worker process exited or closed the pipe without a result
 ERROR = "error"
@@ -41,14 +40,13 @@ def clean(value):
 
 
 def hit_token_limit(options, token_count):
-    """True if the answer was cut by the request's max_new_tokens.
+    """True if max_new_tokens cut the answer.
 
-    Decided here because the worker reports no finish reason. On RK3588 (rkllm runtime
-    1.3.x, measured with rk-sbox run 20261126T120151Z) the runtime's token count of a
-    cut answer is max_new_tokens - 1: limits of 6, 8, 12 and 16 gave counts of 5, 7, 11
-    and 15. So the test is ``token_count >= max_new_tokens - 1``. A model that ends by
-    itself on exactly that count cannot be told apart. A limit of 0 or less means "the
-    runtime's load-time value", which is not known here, so it claims nothing."""
+    The worker reports no finish reason, so the token count decides. The runtime counts
+    max_new_tokens - 1 tokens for a cut answer (measured on RK3588 with RKLLM runtime 1.3.1:
+    limits of 6, 8, 12 and 16 gave 5, 7, 11 and 15). An answer that ends by itself on exactly
+    that count also gives True. With a limit of 0 or less the runtime uses the limit of the
+    model load, which is not known here, so the result is False."""
     try:
         limit = int((options or {}).get("max_new_tokens"))
         return limit > 0 and int(token_count) >= limit - 1
@@ -59,10 +57,8 @@ def hit_token_limit(options, token_count):
 def outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval_time):
     """The outcome for the final message of a run that was not reported as an error.
 
-    A worker that aborted a run sends all-zero stats (run_rkllm_worker). Only the
-    request's own reader can abort it (issue #37), and that reader ends as TIMED_OUT,
-    so a reader that sees all-zero stats did not expect them; a run that produced a
-    result never has a prompt of 0 tokens."""
+    All-zero stats are the worker's report of an aborted run (run_rkllm_worker). Only the reader
+    of the request can abort it, and that reader stops reading, so ABORTED here is unexpected."""
     if not any((prompt_token_count, token_count, prompt_eval, eval_time)):
         return ABORTED
     if hit_token_limit(options, token_count):
@@ -71,8 +67,8 @@ def outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval
 
 
 def done_reason_of(outcome):
-    """Ollama's done_reason for the outcome of a run (issue #109). From the logged outcome, so the
-    answer and the log cannot disagree."""
+    """The done_reason of Ollama. It comes from the logged outcome, so the answer and the log
+    agree about a token limit."""
     return "length" if outcome == TOKEN_LIMIT else "stop"
 
 
@@ -84,11 +80,12 @@ class RequestTrace:
         self.endpoint = endpoint
         self.model = model
         self.api = api
-        # Tokens of the answer: the worker's count when it finished, else the tokens seen so far
+        # Chat and generate: answer tokens, the worker's count if it finished, else those read so far.
+        # Embed: input tokens. None (logged as "-") if the request failed before a count was known
         self.tokens = None
         self.speed = ""
         self.outcome = None
-        # Set by a handler that returns a streamed answer: the stream's generator ends the trace
+        # True for a streamed answer: traced_stream ends the trace, not the return of the handler
         self.owned_by_stream = False
         self._started = time.monotonic()
         self._lock = threading.Lock()
@@ -98,14 +95,14 @@ class RequestTrace:
         logger.info("request %s start endpoint=%s api=%s model=%s", self.id, self.endpoint, self.api, clean(self.model))
 
     def set_outcome(self, outcome):
-        """The first outcome set wins: what the parent saw first (timeout, client gone)
-        is not overwritten by the worker's message that comes after it."""
+        """The first outcome wins, so the ERROR that ends every failed request does not replace a
+        timeout, a client drop or a dead worker."""
         if self.outcome is None:
             self.outcome = outcome
 
     def set_stats(self, prompt_tokens, tokens, prompt_ns, answer_ns):
-        """The worker's stats of a finished run: token counts and times in nanoseconds (issue #102).
-        The all-zero stats of an aborted run say nothing about its speed, so they are not logged."""
+        """The all-zero stats of an aborted run say nothing about its speed, so the end line has
+        only ``tokens`` of them."""
         self.tokens = tokens
         if not any((prompt_tokens, tokens, prompt_ns, answer_ns)):
             return
@@ -148,8 +145,8 @@ NULL_TRACE = NullTrace()
 
 
 def traced_stream(trace, stream):
-    """Yield the chunks of ``stream`` and end ``trace`` when it is over: finished,
-    failed or closed by the server because the client went away."""
+    """Yield the chunks of ``stream`` and end ``trace`` with it. The server closes the generator
+    when the client leaves, which raises GeneratorExit here."""
     try:
         yield from stream
     except GeneratorExit:
