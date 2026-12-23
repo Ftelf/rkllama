@@ -1,6 +1,7 @@
-"""The fakes copy what happens on the board: after rknnlite is in use, the level name WARNING is
-missing in the process. The import of torch calls setLevel("WARNING") and then raises ValueError. Which
-step of rknnlite removes the name is not known. The fake removes it at the import."""
+"""The fakes copy two imports of the board. The import of rknnlite replaces the level name tables of
+logging with tables of one-letter names. The import of torch calls setLevel("WARNING"), which raises
+ValueError with those tables."""
+import importlib
 import importlib.abc
 import importlib.util
 import logging
@@ -31,12 +32,25 @@ def _exec_audio(module, imported):
     imported.append(module.__name__)
     # As torch/fx/passes/utils/matcher_utils.py, _init_logger, which runs at the import of torch
     logging.getLogger("fake.torch.matcher_utils").setLevel("WARNING")
+    # As models/audio/whisper.py, after its import of torch
+    importlib.import_module("rknnlite.api.rknn_lite")
 
 
 def _exec_rknn_lite(module, imported):
     imported.append(module.__name__)
-    logging._nameToLevel.pop("WARNING", None)
+    logging._nameToLevel = {"C": 50, "E": 40, "W": 30, "I": 20, "D": 10}
+    logging._levelToName = {level: name for name, level in logging._nameToLevel.items()}
     module.RKNNLite = _FakeRKNNLite
+
+
+def _exec_vision_encoder(module, imported):
+    importlib.import_module("rknnlite.api.rknn_lite")
+    module.run_vision_encoder = lambda *args: "embeddings"
+
+
+def _exec_image_generator(module, imported):
+    importlib.import_module("rknnlite.api.rknn_lite")
+    module.generate_image = lambda *args: "image"
 
 
 class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
@@ -45,6 +59,8 @@ class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
         self.execs = {
             "rkllama.api.models.audio": _exec_audio,
             "rknnlite.api.rknn_lite": _exec_rknn_lite,
+            "rkllama.api.rknnlite": _exec_vision_encoder,
+            "rkllama.api.image_generator": _exec_image_generator,
         }
 
     def find_spec(self, name, path=None, target=None):
@@ -67,8 +83,9 @@ def worker(monkeypatch):
         monkeypatch.setattr(worker_mod, step, lambda: None)
     monkeypatch.setattr(worker_mod, "get_rknn_onnx_files_from_model", lambda model_dir: ["model.rknn"])
 
-    # A copy, so that the change of the fake rknnlite does not reach other tests
-    monkeypatch.setattr(logging, "_nameToLevel", dict(logging._nameToLevel))
+    # The same objects: only the teardown matters, it undoes the change of the fake rknnlite
+    for table in ("_levelToName", "_nameToLevel"):
+        monkeypatch.setattr(logging, table, getattr(logging, table))
 
     models_pkg = types.ModuleType("rkllama.api.models")
     models_pkg.__path__ = []
@@ -83,16 +100,22 @@ def worker(monkeypatch):
         "onnxruntime": types.ModuleType("onnxruntime"),
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
+    imported = []
+    finder = _Finder(imported)
     # setitem first, so that the teardown also removes the fakes that the finder adds: delitem with
     # raising=False records no undo for an absent key
-    for name in ("rkllama.api.models.audio", "rknnlite.api.rknn_lite"):
+    for name in finder.execs:
         monkeypatch.setitem(sys.modules, name, None)
         monkeypatch.delitem(sys.modules, name)
 
-    imported = []
-    finder = _Finder(imported)
     monkeypatch.setattr(sys, "meta_path", [finder] + sys.meta_path)
     return types.SimpleNamespace(mod=worker_mod, imported=imported, finder=finder)
+
+
+def _assert_standard_level_names(worker):
+    assert "rknnlite.api.rknn_lite" in worker.imported
+    assert logging.getLevelName(logging.INFO) == "INFO"
+    logging.getLogger("test.level_names").setLevel("INFO")
 
 
 def test_rknn_worker_imports_audio_models_before_rknnlite(worker):
@@ -119,3 +142,40 @@ def test_rknn_worker_reports_a_failed_audio_import_at_once(worker):
     worker.mod.run_rknn_worker("mms-tts-eng", task_queue, result_queue, "unused")
 
     assert result_queue.get_nowait() == worker.mod.WORKER_TASK_ERROR
+
+
+def test_rknn_worker_keeps_the_log_level_names(worker):
+    task_queue, result_queue = queue.Queue(), queue.Queue()
+    task_queue.put((None, worker.mod.WORKER_TASK_UNLOAD_MODEL, None))
+
+    worker.mod.run_rknn_worker("mms-tts-eng", task_queue, result_queue, "unused")
+
+    assert result_queue.get_nowait() == worker.mod.WORKER_TASK_FINISHED
+    _assert_standard_level_names(worker)
+
+
+def test_vision_encoder_keeps_the_log_level_names(worker):
+    assert worker.mod.run_encoder(("encoder.rknn", ["image.png"], 448, 448)) == "embeddings"
+    _assert_standard_level_names(worker)
+
+
+def test_image_generator_keeps_the_log_level_names(worker):
+    sent = []
+    child_conn = types.SimpleNamespace(send=sent.append, close=lambda: None)
+
+    worker.mod.run_image_generator(("sd-model", "a cat", "512x512", 1, 1, 7.5), child_conn)
+
+    assert sent == ["image"]
+    _assert_standard_level_names(worker)
+
+
+def test_a_failed_import_keeps_the_log_level_names(worker):
+    def broken_encoder(module, imported):
+        importlib.import_module("rknnlite.api.rknn_lite")
+        raise ImportError("No module named 'cv2'")
+
+    worker.finder.execs["rkllama.api.rknnlite"] = broken_encoder
+
+    with pytest.raises(ImportError, match="cv2"):
+        worker.mod.run_encoder(("encoder.rknn", ["image.png"], 448, 448))
+    _assert_standard_level_names(worker)
