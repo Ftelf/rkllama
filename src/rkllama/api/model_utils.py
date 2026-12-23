@@ -21,15 +21,14 @@ QUANT_MAPPING = {
 }
 
 def get_huggingface_model_info(model_path):
-    """
-    Fetch model metadata from Hugging Face API if available.
-    
+    """Return the Hugging Face API metadata of a model repository. Returns None if model_path has no
+    "/" or on any failure. A failure is logged only in debug mode.
+
+    Some values can be guesses from the repository id, the tags and the description:
+    cardData.params, quantization, architecture, languages (["en"] if nothing matches) and some tags.
+
     Args:
-        model_path: HuggingFace repository path (e.g., 'c01zaut/Qwen2.5-3B-Instruct-RK3588-1.1.4')
-        
-    Returns:
-        Dictionary with enhanced model metadata or None if not available
-    """
+        model_path: The repository id, for example "Qwen/Qwen2.5-3B-Instruct", not a local path"""
     try:
         if not model_path or '/' not in model_path:
             return None
@@ -146,15 +145,8 @@ def get_huggingface_model_info(model_path):
 
 
 def find_rkllm_model_name(model_dir):
-    """
-    Find the RKLLM model name based on the model dir.
-    
-    Args:
-        model_dir: Directory of the model (can be simplified or full path)
-        
-    Returns:
-        The name to the RKLLM model or None if not found
-    """
+    """Return the name of an .rkllm file in the folder, or None. If there is more than one, the order
+    of os.listdir decides, not FROM= in the Modelfile."""
     for file in os.listdir(model_dir):
         if file.endswith(".rkllm") and os.path.isfile(os.path.join(model_dir, file)):
             return file
@@ -162,15 +154,11 @@ def find_rkllm_model_name(model_dir):
 
 
 def extract_model_details(model_name):
-    """
-    Extract model parameter size and quantization type from model name
-    
-    Args:
-        model_name: Model name or file path
-        
-    Returns:
-        Dictionary with parameter_size and quantization_level
-    """
+    """Guess parameter_size and quantization_level from the name of a model file. A value that the name
+    does not give is "Unknown", and so are both values for None (find_rkllm_model_name found no file).
+
+    quantization_level is an RKLLM type (w8a8), translated to a GGUF-style name (Q8_0). The type in
+    the name of a .gguf file (Q4_K_M) is not recognized."""
     details = {
         "parameter_size": "Unknown",
         "quantization_level": "Unknown"
