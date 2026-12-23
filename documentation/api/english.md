@@ -74,7 +74,7 @@ Content-Type: application/json
 ```
 
 - `model_name` (required): the model to load.
-- `from` and `huggingface_path` (optional, both or neither): the `.rkllm` file name and the Hugging Face repo for the tokenizer. With both, the server writes a new `Modelfile` for an `.rkllm` model from these values and the default settings (it replaces an existing one), then loads the model. Sending only one of them is a 400.
+- `from` and `huggingface_path` (optional, both or neither): the `.rkllm` file name and the Hugging Face repo for the tokenizer. With both, the server writes a new `Modelfile` for an `.rkllm` model from these values and the default settings (it replaces an existing one), then loads the model. Sending only one of them is a 400. Two `null` values count as neither.
 
 #### **Response**
 - **200 OK**: Model loaded successfully.
@@ -116,6 +116,20 @@ Content-Type: application/json
   ```json
   {
     "error": "Missing 'huggingface_path': send both 'from' and 'huggingface_path', or neither."
+  }
+  ```
+
+- **400 Bad Request**: `from` or `huggingface_path` is not a text, is empty or only spaces, or has a line break, another character that is not printable, a `"` or a `\`. The error names the key; nothing is loaded or written.
+  ```json
+  {
+    "error": "Invalid 'from': send a text on one line without a double quote or a backslash."
+  }
+  ```
+
+- **400 Bad Request**: `from` does not name an `.rkllm` file in the model directory. An existing `Modelfile` stays unchanged.
+  ```json
+  {
+    "error": "No .rkllm file 'model.rkllm' in '<model_name>' directory."
   }
   ```
 

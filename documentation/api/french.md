@@ -74,7 +74,7 @@ Content-Type: application/json
 ```
 
 - `model_name` (obligatoire) : le modèle à charger.
-- `from` et `huggingface_path` (facultatifs, les deux ou aucun) : le nom du fichier `.rkllm` et le dépôt Hugging Face du tokenizer. Avec les deux, le serveur écrit un nouveau `Modelfile` pour un modèle `.rkllm` à partir de ces valeurs et des réglages par défaut (il remplace un `Modelfile` existant), puis charge le modèle. N'en envoyer qu'une seule donne un 400.
+- `from` et `huggingface_path` (facultatifs, les deux ou aucun) : le nom du fichier `.rkllm` et le dépôt Hugging Face du tokenizer. Avec les deux, le serveur écrit un nouveau `Modelfile` pour un modèle `.rkllm` à partir de ces valeurs et des réglages par défaut (il remplace un `Modelfile` existant), puis charge le modèle. N'en envoyer qu'une seule donne un 400. Deux valeurs `null` équivalent à aucune.
 
 #### **Réponse**
 - **Code 200** : Modèle chargé avec succès.
@@ -116,6 +116,20 @@ Content-Type: application/json
   ```json
   {
     "error": "Missing 'huggingface_path': send both 'from' and 'huggingface_path', or neither."
+  }
+  ```
+
+- **Code 400** : `from` ou `huggingface_path` n'est pas un texte, est vide ou ne contient que des espaces, ou contient un saut de ligne, un autre caractère non imprimable, un `"` ou un `\`. L'erreur nomme la clé ; rien n'est chargé ni écrit.
+  ```json
+  {
+    "error": "Invalid 'from': send a text on one line without a double quote or a backslash."
+  }
+  ```
+
+- **Code 400** : `from` ne nomme pas un fichier `.rkllm` du répertoire du modèle. Un `Modelfile` existant reste inchangé.
+  ```json
+  {
+    "error": "No .rkllm file 'model.rkllm' in '<model_name>' directory."
   }
   ```
 
