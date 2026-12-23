@@ -434,13 +434,13 @@ def test_a_raw_json_object_body_still_reaches_the_handler(server, monkeypatch, r
 @pytest.mark.parametrize("name, stripped", [("good", "good"), ("ns/good", "good"), ("ns/m\nx", "m\nx")],
                          ids=["plain", "namespace", "namespace-newline"])
 @pytest.mark.parametrize("route, handler_name, path, body", BODY_ROUTES, ids=[r[2] for r in BODY_ROUTES])
-def test_the_handler_gets_the_name_without_its_namespace(server, monkeypatch, route, handler_name, path, body,
-                                                         name, stripped):
+def test_the_gguf_lookup_and_the_handler_get_the_name_without_its_namespace(server, monkeypatch, route, handler_name,
+                                                                            path, body, name, stripped):
     """The newline case fails for a namespace regex such as ".*/(.*)", whose `.` stops at a newline:
     the handler would get "m", a name that the name check did not see."""
     calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {**body, "model": name})
     getattr(server, route)()
-    assert calls["gguf_lookup"] == [name]
+    assert calls["gguf_lookup"] == [stripped]
     assert [c["model_name"] for c in calls["handler"]] == [stripped]
 
 

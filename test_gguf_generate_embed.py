@@ -58,7 +58,8 @@ def proxy(monkeypatch, tmp_path):
         response, status = server.handle_api_error(info.value)
         return json.loads(response.response), status
 
-    return types.SimpleNamespace(ask=ask, ask_error=ask_error, sent=sent, streamed=streamed, manager=manager, ApiError=server.ApiError)
+    return types.SimpleNamespace(ask=ask, ask_error=ask_error, sent=sent, streamed=streamed, manager=manager, server=server,
+                                 ApiError=server.ApiError)
 
 
 def _completion(**message):
