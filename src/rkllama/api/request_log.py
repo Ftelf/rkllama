@@ -46,7 +46,7 @@ def hit_token_limit(options, token_count):
     max_new_tokens - 1 tokens for a cut answer (measured on RK3588 with RKLLM runtime 1.3.1:
     limits of 6, 8, 12 and 16 gave 5, 7, 11 and 15). An answer that ends by itself on exactly
     that count also gives True. With a limit of 0 or less the runtime uses the limit of the
-    model load, which is not known here, so the result is False."""
+    model load (rkllm.h, RKLLMInferParam), which is not known here, so the result is False."""
     try:
         limit = int((options or {}).get("max_new_tokens"))
         return limit > 0 and int(token_count) >= limit - 1
@@ -67,8 +67,8 @@ def outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval
 
 
 def done_reason_of(outcome):
-    """The done_reason of Ollama. It comes from the logged outcome, so the answer and the log
-    agree about a token limit."""
+    """The done_reason of Ollama (llm/server.go, DoneReason.String). It comes from the logged
+    outcome, so the answer and the log agree about a token limit."""
     return "length" if outcome == TOKEN_LIMIT else "stop"
 
 
