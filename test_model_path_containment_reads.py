@@ -10,10 +10,9 @@ from test_gguf_proxy_busy import FakeRequest
 from test_model_path_containment import LONG_BAD
 from test_model_path_containment import ManagerSpy, assert_invalid_name, manager, server, tree  # noqa: F401 (fixtures)
 
-# The .gguf check gets the name with its namespace. For "/{victim}", os.path.join drops the models
-# directory, and for "x/{victim}" it does so after the namespace is removed
-READ_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "../victim", "/", "ns/", "/{victim}", "x/{victim}", 5,
-            "a\0b", "ns/a\0b"] + LONG_BAD
+# For "x/{victim}", os.path.join drops the models directory after the namespace is removed
+READ_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "../victim", "/", "ns/", "/good", "/{victim}", "x/{victim}",
+            5, "a\0b", "ns/a\0b"] + LONG_BAD
 # The chat, generate, embed and show routes answer "Missing model name" for a model that is no string
 READ_BAD_STR = [n for n in READ_BAD if isinstance(n, str)]
 
@@ -84,13 +83,13 @@ def test_model_routes_reject_a_name_outside_the_models_dir(server, monkeypatch, 
 
 
 @pytest.mark.parametrize("route, path, body", MODEL_ROUTES, ids=[p for _, p, _ in MODEL_ROUTES])
-@pytest.mark.parametrize("name", ["good", "ns/good", "good:tag"])
-def test_model_routes_still_pass_a_valid_name_as_sent_to_the_gguf_check(server, monkeypatch, spies,
-                                                                       route, path, body, name):
+@pytest.mark.parametrize("name, model", [("good", "good"), ("ns/good", "good"), ("good:tag", "good:tag")])
+def test_model_routes_pass_a_valid_name_without_its_namespace_to_the_gguf_check(server, monkeypatch, spies, route,
+                                                                                path, body, name, model):
     spies["is_gguf_model"].result = True
     spies["forward_request_to_llama_cpp_worker"].result = "forwarded"
     assert _call(server, monkeypatch, route, FakeRequest(path, {**body, "model": name})) == "forwarded"
-    assert spies["is_gguf_model"].calls == [(name,)]
+    assert spies["is_gguf_model"].calls == [(model,)]
     assert spies["forward_request_to_llama_cpp_worker"].calls == [(server.request,)]
 
 

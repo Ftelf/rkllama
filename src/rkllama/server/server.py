@@ -90,10 +90,7 @@ def _model_or_name(data):
 def _request_model_name(name):
     """The model name of a request without its optional namespace (Ollama docs/api.md, "Model names").
     Raises ApiError 400 if the name is not a string, if the namespace is empty, "." or "..", or if
-    _model_dir refuses the model.
-
-    The namespace is checked although it is removed, because the chat, generate and embed routes call
-    is_gguf_model with the name as sent, and it looks for that path in the models directory."""
+    _model_dir refuses the model."""
     if not isinstance(name, str):
         raise ApiError(400, "Invalid model name", type="invalid_request_error", param="model")
     namespace, sep, model = name.partition("/")
@@ -1198,7 +1195,7 @@ def generate_ollama():
         data = _json_object_body()
 
         _require_model_name(data)
-        _request_model_name(data.get('model'))
+        model_name = _request_model_name(data.get('model'))
 
         # Before the .gguf branch, so on /api/generate a wrong prompt or keep_alive gets a 400 for a
         # .gguf model too. /v1/completions has no keep_alive (Ollama openai/openai.go, CompletionRequest)
@@ -1207,7 +1204,7 @@ def generate_ollama():
             _prompt_text(data)
             zero_keep_alive = _keep_alive_is_zero(data)
 
-        if is_gguf_model(data.get('model')):
+        if is_gguf_model(model_name):
             return forward_request_to_llama_cpp_worker(request)
 
         if is_openai_request:
@@ -1221,7 +1218,6 @@ def generate_ollama():
 
         raw = _is_raw(data)
 
-        model_name = data.get('model')
         prompt = data.get('prompt')
         system = data.get('system', '')
         stream = data.get('stream', True)
@@ -1229,8 +1225,6 @@ def generate_ollama():
         
         format_spec = data.get('format')
         options = data.get('options', {})
-        
-        model_name = _request_model_name(model_name)
 
         if DEBUG_MODE:
             logger.debug(f"API generate request data: {data}")
@@ -1285,14 +1279,14 @@ def chat_ollama():
         data = _json_object_body()
         
         _require_model_name(data)
-        _request_model_name(data.get('model'))
+        model_name = _request_model_name(data.get('model'))
 
         # Before the .gguf branch, so a wrong value gets a 400 for a .gguf model too. On
         # /v1/chat/completions, rkllama ignores the field. Ollama uses it there (openai/openai.go,
         # ChatCompletionRequest and FromChatRequest)
         zero_keep_alive = not is_openai_request and _keep_alive_is_zero(data)
 
-        if is_gguf_model(data.get('model')):
+        if is_gguf_model(model_name):
             return forward_request_to_llama_cpp_worker(request)
             
         if is_openai_request:
@@ -1312,13 +1306,10 @@ def chat_ollama():
            if think is not None:
               data['think'] = think
         
-        model_name = data.get('model')
         messages = data.get('messages', [])
         system = data.get('system', '')
         stream = data.get('stream', True)
         tools = data.get('tools', None)
-        
-        model_name = _request_model_name(model_name)
 
         format_spec = data.get('format')
         options = data.get('options', {})
@@ -1425,21 +1416,18 @@ def embeddings_ollama():
         data = _json_object_body()
 
         _require_model_name(data)
-        _request_model_name(data.get('model'))
+        model_name = _request_model_name(data.get('model'))
 
-        if is_gguf_model(data.get('model')):
+        if is_gguf_model(model_name):
             return forward_request_to_llama_cpp_worker(request)
         
         if is_openai_request:
            if DEBUG_MODE:
               logger.debug(f"API OpenAI embedding request data: {data}")
         
-        model_name = data.get('model')
         truncate = data.get('truncate', True)
         keep_alive = data.get('keep_alive', False)
         options = data.get('options', {})
-        
-        model_name = _request_model_name(model_name)
 
         if DEBUG_MODE:
             logger.debug(f"API embedding request data: {data}")
@@ -1915,7 +1903,7 @@ def forward_request_to_llama_cpp_worker(request):
                        type="server_error")
     
     data = request.get_json(force=True)
-    model_name = data.get('model')
+    model_name = _request_model_name(data.get('model'))
     adapter = GGUF_ADAPTERS[request.path]
     stream = data.get("stream", False) if adapter.stream else False
 

@@ -82,6 +82,12 @@ You can use either format when making API requests:
 
 RKLLAMA will automatically resolve either format to the correct model.
 
+### Optional namespace
+
+The model name can have a namespace in front of it, as in Ollama: `library/qwen2.5:3b`. RKLLAMA removes the namespace and uses the model `qwen2.5:3b`. In Ollama, `alice/m` and `bob/m` are two models. In RKLLAMA, both are the local model `m`.
+
+This is true for the chat, generate, embed, show, create, delete, audio and image requests. `/load_model`, `/unload_model` and `/rm` need the name without a namespace.
+
 ## Collision Handling
 
 When two models would simplify to the same name (e.g., models with the same family, variants, and parameter size), RKLLAMA uses a tiered approach to create unique names:
