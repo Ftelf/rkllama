@@ -1,18 +1,3 @@
-"""
-Off-device regression tests: the early prompt-length check uses the context
-length the model was LOADED with, not the num_ctx of the current request.
-
-rkllm_init fixes max_context_len when a model loads; a later request with a
-different num_ctx (Open WebUI sends one when "Context Length" is set for a
-model) does not change it. The early check used the request's value, so:
-  - a request asking for more context than the model is loaded with passed the
-    check and then failed in RKLLM.run inside the started 200 stream (empty
-    answer in Open WebUI), and
-  - a request asking for less rejected prompts the model would accept.
-
-Uses the fake-module harness from test_worker_pipe_guard.py (no NPU, no
-ctypes runtime); server_utils is loaded with flask/transformers stubbed.
-"""
 import importlib.util
 import sys
 import types
@@ -28,7 +13,6 @@ def _model_utils():
 
 
 def _server_utils(monkeypatch):
-    """Load the REAL server_utils.py with its heavy imports stubbed."""
     _install_fakes()
     flask = types.ModuleType("flask")
     flask.jsonify = lambda *a, **k: (a, k)
@@ -66,11 +50,11 @@ def test_context_length_uses_num_ctx_else_the_configured_default():
 
 
 @pytest.mark.parametrize("loaded, requested, n_tokens, rejected", [
-    (16384, 4096, 8000, False),   # request asks for less than loaded: the model still takes the prompt
+    (16384, 4096, 8000, False),
     (4096, 16384, 8000, True),    # request asks for more than loaded: reject now, not inside the stream
-    (8192, 8192, 8192, False),    # exactly the loaded context fits
+    (8192, 8192, 8192, False),
     (8192, 8192, 8193, True),
-    (None, 8192, 8000, False),    # model value unknown: fall back to the request's num_ctx
+    (None, 8192, 8000, False),
     (None, 8192, 9000, True),
 ])
 def test_prompt_check_uses_the_loaded_context(monkeypatch, loaded, requested, n_tokens, rejected):
@@ -113,13 +97,11 @@ def test_worker_records_the_context_it_loads_the_model_with(monkeypatch):
     assert started, "no worker process was started"
     assert worker.worker_model_info.num_ctx == 12288
 
-    manager = worker_mod.WorkerManager.__new__(worker_mod.WorkerManager)  # no orphan reaping / signal handlers
+    manager = worker_mod.WorkerManager.__new__(worker_mod.WorkerManager)
     manager.workers = {"fake-model": worker}
     assert manager.loaded_context_length("fake-model") == 12288
     assert manager.loaded_context_length("not-loaded") is None
 
-
-# --- /api/show reports the context the model loads with ------------------------------
 
 @pytest.mark.parametrize("modelfile, expected", [
     ('FROM="m.rkllm"\nNUM_CTX=16384\n', 16384),

@@ -26,7 +26,7 @@ from test_model_path_containment import ManagerSpy, assert_invalid_name, manager
 # Raw names as sent. The namespace (up to the first "/") and the model part must each be a
 # single directory name; "/abs" and "x//abs" would make os.path.join drop the models dir.
 READ_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "../victim", "/", "ns/", "/{victim}", "x/{victim}", 5,
-            "a\0b", "ns/a\0b"] + LONG_BAD  # a NUL byte would crash the filesystem call (issue #128)
+            "a\0b", "ns/a\0b"] + LONG_BAD
 # chat/generate/embed answer a non-string model with "Missing model name" first (issue #91)
 READ_BAD_STR = [n for n in READ_BAD if isinstance(n, str)]
 
@@ -74,8 +74,6 @@ def _call(server, monkeypatch, route, req):
     return getattr(server, route)()
 
 
-# --- chat / generate / embed (rkllm and .gguf) ------------------------------------------------
-
 MODEL_ROUTES = [
     ("generate_ollama", "/api/generate", {"prompt": "hi"}),
     ("generate_ollama", "/v1/completions", {"prompt": "hi"}),
@@ -122,14 +120,12 @@ def test_the_400_has_the_error_shape_of_the_path(server, monkeypatch, spies, pat
     assert json.loads(response.response) == shape
 
 
-# --- /api/show --------------------------------------------------------------------------------
-
 def ShowRequest(body):
     return FakeRequest("/api/show", body)
 
 
 @pytest.mark.parametrize("key", ["name", "model"])
-@pytest.mark.parametrize("name", READ_BAD_STR)  # a non-string is "Missing model name" (issue #120)
+@pytest.mark.parametrize("name", READ_BAD_STR)
 def test_show_rejects_a_name_outside_the_models_dir(server, monkeypatch, tree, spies, key, name):
     with pytest.raises(server.ApiError) as info:
         _call(server, monkeypatch, "show_model_info", ShowRequest({key: _name(name, tree)}))
@@ -144,8 +140,6 @@ def test_show_still_looks_up_a_valid_name_in_the_models_dir(server, monkeypatch,
         _call(server, monkeypatch, "show_model_info", ShowRequest({"model": name}))
     assert spies["find_rkllm_model_name"].calls == [(str(tree / "models" / "good"),)]
 
-
-# --- GET /files/<model_name>/images/<file_name> -----------------------------------------------
 
 @pytest.mark.parametrize("name", ["", ".", "..", "a\0b", *LONG_BAD])
 def test_files_rejects_a_model_name_outside_the_models_dir(server, monkeypatch, spies, name):
@@ -189,10 +183,7 @@ def test_the_files_404_has_the_ollama_error_shape(server, monkeypatch, spies, tr
     assert json.loads(response.response) == {"error": "Image not found"}
 
 
-# --- RKNN routes ------------------------------------------------------------------------------
-
 class FormRequest:
-    """multipart request of the audio routes: form fields and an uploaded file."""
     class _File:
         def read(self):
             return b"audio"
@@ -243,7 +234,6 @@ def test_rknn_routes_reject_a_name_outside_the_models_dir_with_400(server, monke
 @pytest.mark.parametrize("route, path", RKNN_ROUTES[1:], ids=[p for _, p in RKNN_ROUTES[1:]])
 def test_rknn_audio_routes_still_load_a_valid_name_without_its_namespace(server, manager, monkeypatch, spies,
                                                                          rknn_handlers, route, path):
-    # The route loads the model through the busy-marked loader (issue #25) and releases the mark
     _call(server, monkeypatch, route, _rknn_request(path, "ns/good"))
     assert (manager.begin_calls, manager.end_calls, manager.busy) == (1, 1, {"good": 0})
 

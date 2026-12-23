@@ -28,7 +28,6 @@ class RawRequest(FakeRequest):
 
 @pytest.fixture
 def listed(server, monkeypatch):
-    """find_rkllm_model_name spy: records the dirs it is asked to list."""
     calls = []
 
     def find(model_dir):
@@ -46,7 +45,6 @@ def _show(server, monkeypatch, body):
     return server.show_model_info()
 
 
-# Flask's get_json(silent=True) gives None for invalid JSON or an empty body
 @pytest.mark.parametrize("body", [None, [], "text", 5, True], ids=["invalid-or-empty", "list", "string", "number", "bool"])
 def test_show_rejects_a_body_that_is_not_an_object(server, monkeypatch, listed, body):
     with pytest.raises(server.ApiError) as info:

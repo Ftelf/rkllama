@@ -1,14 +1,3 @@
-"""/api/create, /api/pull and /api/delete: spec body and bad bodies (issue #121).
-
-Ollama's CreateRequest and DeleteRequest require ``model`` (docs/specs ollama docs/openapi.yaml);
-these routes read only the legacy ``name``, so a spec body crashed in the namespace strip (500).
-Now ``model`` wins, ``name`` is the fallback, and a missing, null, empty or non-string value
-answers 400 "Missing model name". Invalid JSON or a body that is not an object answers 400 on
-all three routes (issue #118's body check) instead of Flask's HTML 400 / 500. Nothing on disk
-changes for a rejected request.
-
-Off-device: fake-module pattern; fixtures from test_model_path_containment (tmp models dir).
-"""
 import pytest
 
 from test_api_errors import BAD_BODIES, RawBodyRequest
@@ -54,8 +43,6 @@ def test_a_missing_or_non_string_model_is_400(server, monkeypatch, tmp_path, man
     assert _snapshot(tmp_path) == before
     assert manager.loaded_checks == []
 
-
-# --- the spec body works; model wins over name --------------------------------------------------
 
 @pytest.mark.parametrize("body", [{"model": "good"}, {"model": "library/good"}, {"model": "good", "name": "missing"},
                                   {"model": None, "name": "good"}])

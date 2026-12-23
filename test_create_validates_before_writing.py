@@ -1,12 +1,3 @@
-"""/api/create checks the Modelfile before it writes anything (issue #129).
-
-create_model wrote models/<name>/Modelfile and only then checked for FROM= and
-HUGGINGFACE_PATH=: a rejected create answered 400 but left a stray directory, and on an
-existing model it replaced the good Modelfile with the rejected one. The answer stays the
-same 400; nothing on disk may change.
-
-Off-device: fake-module pattern; fixtures from test_model_path_containment (tmp models dir).
-"""
 import json
 
 import pytest
@@ -20,15 +11,12 @@ BAD_MODELFILES = {
     "from-only": {"modelfile": 'FROM="a.rkllm"'},
     "hf-only": {"modelfile": 'HUGGINGFACE_PATH="o/r"'},
     "no-modelfile-key": {},
-    # A non-string modelfile counts as missing (issue #134)
     "int": {"modelfile": 1},
     "null": {"modelfile": None},
     "list": {"modelfile": ['FROM="a.rkllm"', 'HUGGINGFACE_PATH="o/r"']},
     "object": {"modelfile": {"a": 1}},
     "bool": {"modelfile": True},
     "float": {"modelfile": 1.5},
-    # A FROM= or HUGGINGFACE_PATH= line without a value counts as missing; the load path
-    # (python-dotenv) reads these as empty and takes the last duplicate (issue #147)
     "empty-values": {"modelfile": "FROM=\nHUGGINGFACE_PATH="},
     "from-empty": {"modelfile": 'FROM=\nHUGGINGFACE_PATH="o/r"'},
     "hf-empty": {"modelfile": 'FROM="a.rkllm"\nHUGGINGFACE_PATH='},
@@ -77,7 +65,6 @@ def test_a_valid_create_still_writes_the_modelfile(server, monkeypatch, tree):
 
 
 def test_a_filled_last_line_wins_over_an_earlier_empty_one(server, monkeypatch, tree):
-    # The last duplicate counts, as in the load path (issue #147)
     modelfile = 'FROM=\nHUGGINGFACE_PATH=\nFROM="a.rkllm"\nHUGGINGFACE_PATH=o/r'
     resp, status = _create(server, monkeypatch, {"model": "alpaca", "modelfile": modelfile})
     assert status == 200
@@ -105,10 +92,8 @@ UNSUPPORTED_FIELDS = {
     "capabilities": ["tools"],
 }
 
-# A falsy but non-null value of each field (same JSON type as above): still a sent field
 FALSY_FIELDS = {name: type(value)() for name, value in UNSUPPORTED_FIELDS.items()}
 
-# No usable modelfile: absent or not a string (issue #134), or empty / only whitespace (issue #146)
 NO_MODELFILE = {"absent": {}, "empty": {"modelfile": ""}, "whitespace": {"modelfile": " \n"},
                 "null": {"modelfile": None}, "int": {"modelfile": 1}}
 
@@ -154,7 +139,6 @@ def test_all_unsupported_fields_in_reverse_body_order_name_from(server, monkeypa
 
 
 def test_a_null_unsupported_field_counts_as_absent(server, monkeypatch, tmp_path):
-    # JSON null is an unset field: without a modelfile the answer stays the invalid-Modelfile 400
     before = _snapshot(tmp_path)
     _assert_invalid_modelfile(_create(server, monkeypatch, {"model": "alpaca", "from": None, "system": None}))
     assert _snapshot(tmp_path) == before
@@ -169,7 +153,6 @@ def test_a_missing_model_name_comes_before_an_unsupported_field(server, monkeypa
 
 
 def test_a_modelfile_with_unsupported_fields_still_writes_it(server, monkeypatch, tree):
-    # With a modelfile the spec fields are ignored, as before issue #146
     body = {"model": "alpaca", "modelfile": MODELFILE, **UNSUPPORTED_FIELDS}
     resp, status = _create(server, monkeypatch, body)
     assert status == 200
@@ -179,7 +162,6 @@ def test_a_modelfile_with_unsupported_fields_still_writes_it(server, monkeypatch
 
 @pytest.mark.parametrize("name", UNSUPPORTED_FIELDS.keys())
 def test_a_falsy_unsupported_field_still_answers_400(server, monkeypatch, tmp_path, name):
-    # "" or [] is a sent field, unlike null: the check must not test truthiness
     before = _snapshot(tmp_path)
     _assert_unsupported_field(_create(server, monkeypatch, {"model": "alpaca", name: FALSY_FIELDS[name]}), name)
     assert _snapshot(tmp_path) == before
@@ -187,7 +169,6 @@ def test_a_falsy_unsupported_field_still_answers_400(server, monkeypatch, tmp_pa
 
 @pytest.mark.parametrize("start", range(len(UNSUPPORTED_FIELDS)))
 def test_the_full_fixed_order_names_the_earliest_field_present(server, monkeypatch, start):
-    # Fields from position `start` on, sent in reverse order: the earliest in the fixed order wins
     names = list(UNSUPPORTED_FIELDS)[start:]
     body = {"model": "alpaca", **{name: UNSUPPORTED_FIELDS[name] for name in reversed(names)}}
     _assert_unsupported_field(_create(server, monkeypatch, body), names[0])

@@ -1,20 +1,3 @@
-"""
-Off-device tests for issue #47: a streamed /api/generate or /api/chat (and the /v1 streams)
-whose worker does not answer within max_seconds_waiting_worker_response.
-
-Before the fix a timed-out stream ended with a normal final chunk (`done: true`, or
-`finish_reason: stop` + `[DONE]` on /v1) and no error, so it looked like a finished answer.
-Now (design B, decided by @Ftelf 2026-11-29):
-- before the first token: the stream never starts; the request answers the worker timeout
-  error of issue #43 (HTTP 504, `x-should-retry: false`), as a non-stream request does;
-- after N tokens: the N tokens stay, then one error line and no final chunk: Ollama's
-  `{"error": ...}` (errors.mdx, "Errors that occur while streaming"), and on /v1 an
-  OpenAI error object `data: {"error": {...}}` (which the OpenAI SDKs raise), then
-  `data: [DONE]` as Ollama's writeMidStreamError sends (issue #227).
-
-The REAL server_utils.py and format_utils.py run on the scripted worker pipe of
-test_request_log.py.
-"""
 import json
 import logging
 import sys
@@ -26,7 +9,6 @@ from test_tool_calls import _server_utils, answer_of, route_answer
 
 
 class ScriptedManager(_ScriptedManager):
-    """test_request_log's scripted manager, keeping the pipes it hands out."""
     def __init__(self, *args, pipe_class=ScriptedPipe, **kwargs):
         super().__init__(*args, **kwargs)
         self.pipes = []
@@ -58,7 +40,6 @@ def call(sm, name, manager, openai):
 
 
 def read_stream(result, openai):
-    """The lines of a stream response, parsed: dicts, and the string "[DONE]" on /v1."""
     lines = [line for line in result.response]
     if not openai:
         return [json.loads(line) for line in lines if line.strip()]
@@ -121,7 +102,7 @@ def test_a_stream_that_times_out_after_two_tokens_keeps_them_and_ends_with_an_er
         assert all(c.get("choices", [{}])[0].get("finish_reason") in (None,) for c in chunks[:2])
     else:
         last = chunks[-1]
-        assert len(chunks) == 3, chunks          # the two tokens and the error, nothing after it
+        assert len(chunks) == 3, chunks
         assert list(last) == ["error"], last
         message = last["error"]
         assert not any(c.get("done") for c in chunks), "a final success chunk was sent"
@@ -176,8 +157,6 @@ def test_the_total_duration_still_counts_the_wait_for_the_first_token(sm, monkey
 
 @pytest.mark.parametrize("name", ["chat", "generate"])
 def test_a_worker_error_line_reaches_a_v1_stream_as_an_openai_error(sm, name):
-    """The same conversion carries the worker's own error lines (e.g. the runtime failed),
-    which a /v1 stream used to turn into an empty content chunk."""
     manager = ScriptedManager(["Hel"], "error")
     chunks = read_stream(call(sm, name, manager, True), True)
     assert chunks[-2:] == [{"error": {"message": "the model failed", "type": "api_error", "param": None, "code": None}},

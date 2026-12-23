@@ -1,23 +1,3 @@
-"""
-Off-device tests for issue #25: speech, transcription and translation requests to an RKNN
-model whose worker died, and the vision-encoder step of a multimodal request.
-
-Before the fix (option A, decided by @Ftelf 2026-12-15):
-- the routes checked only that the model was registered (exists_model_loaded), so a dead
-  worker was not loaded again until the monitor reaped it (up to 60 s);
-- the worker methods returned None for a timeout, a worker error or a dead worker. Speech
-  unpacked that None (a TypeError 500), and transcription and translation answered HTTP 200
-  with "text": null;
-- the vision encoder read a plain pipe, which waits the whole timeout for a dead worker.
-
-Now the routes load through load_and_begin_request_or_error (it loads a dead worker's model
-again), the worker raises TimeoutError or RuntimeError, and the handlers turn them into the
-worker timeout error (504) or a 500 ApiError. The vision-encoder pipe watches the worker.
-
-Harnesses: the REAL server_utils.py of test_tool_calls.py, the server.py route harness of
-test_model_path_containment_reads.py, and the real worker module with real (spawn) child
-processes of test_dead_worker.py.
-"""
 import json
 import time
 
@@ -27,8 +7,6 @@ from test_dead_worker import _kill, _real_worker, _started_process, env  # noqa:
 from test_model_path_containment import manager, server, tree  # noqa: F401 (fixtures)
 from test_model_path_containment_reads import _call, _rknn_request, rknn_handlers, spies  # noqa: F401
 from test_tool_calls import _server_utils, answer_of
-
-# --- the handlers turn worker failures into typed errors --------------------------------------
 
 HANDLERS = [
     pytest.param("GenerateSpeechEndpointHandler", "generate_speech",
@@ -70,12 +48,9 @@ def test_a_worker_error_or_a_dead_worker_answers_500(monkeypatch, handler, metho
     server_utils, cls = _failing_handler(monkeypatch, handler, method, RuntimeError(text))
     response, status = answer_of(server_utils, lambda: cls.handle_request(model_name="tts", **kwargs), openai=True)
 
-    # Not a TypeError 500 (speech) and not a 200 with "text": null (transcription, translation)
     assert status == 500
     assert json.loads(response.get_data()) == {"error": {"message": text, "type": "api_error", "param": None, "code": None}}
 
-
-# --- the routes load a dead worker's model again ----------------------------------------------
 
 AUDIO_ROUTES = [
     ("generate_speech_openai", "/v1/audio/speech"),
@@ -127,8 +102,6 @@ def test_an_audio_route_answers_a_failed_load_as_an_api_error(server, manager, m
     assert (info.value.status, info.value.message) == (500, "Failed to load model 'good': no memory")
     assert all(h.calls == [] for h in rknn_handlers.values())
 
-
-# --- the worker side: a dead worker fails at once ---------------------------------------------
 
 RKNN_CALLS = [
     pytest.param(lambda m: m.generate_speech("tts", "dir", "hello", "voice", "wav", "audio", None), id="speech"),
@@ -186,8 +159,6 @@ def test_the_vision_encoder_wait_ends_at_once_when_its_worker_is_dead(dead_tts, 
 
 
 class _AnsweringQueue:
-    """A worker task queue that answers each task at once on the task's own pipe."""
-
     def __init__(self, answer):
         self.answer = answer
         self.tasks = []

@@ -32,8 +32,6 @@ def server(monkeypatch, tmp_path):
 
 
 def _modelfile(server, tmp_path, kind):
-    """kind: "default" (SYSTEM=DEFAULT), "empty" (SYSTEM=""), "no-line" (no SYSTEM line),
-    "none" (no Modelfile at all)."""
     if kind == "none":
         (tmp_path / MODEL).mkdir()
         return
@@ -46,7 +44,6 @@ def _modelfile(server, tmp_path, kind):
 
 
 def _modelfile_replace(server, tmp_path, kind):
-    """Replace the Modelfile-less model dir of kind "none" with one of ``kind``."""
     (tmp_path / MODEL).rmdir()
     _modelfile(server, tmp_path, kind)
 
@@ -60,8 +57,6 @@ def _handler_kwargs(server, monkeypatch, path, body):
     # convert is a new lambda for each request, so it cannot be compared
     return {k: v for k, v in calls["handler"][0].items() if k != "convert"}
 
-
-# --- generate ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("path", GENERATE_PATHS)
 def test_generate_without_system_uses_the_modelfile_system(server, monkeypatch, tmp_path, path):
@@ -104,8 +99,6 @@ def test_generate_without_a_modelfile_system_is_unchanged(server, monkeypatch, t
     _modelfile_replace(server, tmp_path, kind)
     assert _handler_kwargs(server, monkeypatch, path, body) == without_modelfile
 
-
-# --- chat -------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("path", CHAT_PATHS)
 def test_chat_without_a_system_message_uses_the_modelfile_system(server, monkeypatch, tmp_path, path):
@@ -167,8 +160,6 @@ def test_chat_without_a_modelfile_system_is_unchanged(server, monkeypatch, tmp_p
     _modelfile_replace(server, tmp_path, kind)
     assert _handler_kwargs(server, monkeypatch, path, body) == without_modelfile
 
-
-# --- same parse as /api/show ------------------------------------------------------------
 
 @pytest.mark.parametrize("value, expected", [("  padded  ", "padded"), ("line 1\nline 2", "line 1\nline 2")],
                          ids=["padded", "multi-line"])

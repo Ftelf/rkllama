@@ -1,13 +1,3 @@
-"""
-Off-device tests for the think-tag parser (issue #228), a port of Ollama v0.40.21
-thinking/parser.go. The cases of its test file (thinking/parser_test.go, TestExtractThinking and
-TestThinkingStreaming) run here step by step, with the state after each step, then the
-edges the port had to get right: Go's whitespace, the case of the tags, the hold-back of a
-partial tag, the opening tag fed first when the prompt ends with it.
-
-The REAL format_utils.py is loaded by file path with its heavy imports stubbed
-(harness of test_tool_calls.py).
-"""
 import pytest
 
 from test_tool_calls import _load_format_utils
@@ -19,7 +9,6 @@ def fu(monkeypatch):
 
 
 def run_steps(fu, steps):
-    """Feed each input to a new parser; return the (thinking, content, state) of every step."""
     parser = fu.ThinkingParser()
     results = []
     for text in steps:
@@ -100,8 +89,6 @@ def test_thinking_streaming(fu, description):
     assert got == [(thinking, content, state) for _, thinking, content, state in steps]
 
 
-# --- what the port had to get right beyond the Go cases -----------------------------------
-
 def test_the_tags_are_case_sensitive(fu):
     # the code before issue #228 lowercased the token; Ollama does not (parser.go compares the tag bytes)
     assert fu.ThinkingParser().add_content("<THINK>a</THINK>b") == ("", "<THINK>a</THINK>b")
@@ -159,7 +146,6 @@ def test_text_held_at_the_end_of_the_answer_is_never_returned(fu):
 
 
 def test_a_closing_tag_alone_before_anything_is_content(fu):
-    # no opening tag was seen (and none fed): the text is content, tags and all
     assert fu.ThinkingParser().add_content("</think>answer") == ("", "</think>answer")
 
 
@@ -174,8 +160,6 @@ def test_an_unknown_state_raises(fu):
     with pytest.raises(RuntimeError, match="unknown think-tag parser state: 'bogus'"):
         parser.add_content("text")
 
-
-# --- new_thinking_parser: the opening tag fed first --------------------------------------
 
 def test_no_parser_with_thinking_off(fu):
     assert fu.new_thinking_parser(False, "<think>") is None

@@ -1,21 +1,3 @@
-"""
-Off-device tests for issue #92: a non-stream /api/chat or /api/generate (and the /v1 forms)
-whose client closes its connection while the worker is still answering.
-
-Before the fix the handler read the worker's messages until the answer was complete and the
-model decoded to the end (board evidence: after a drop 1 s into the request, all 389 tokens
-were decoded and the request ended `finished`). Streams already saw a drop (issue #31).
-Now every wait for a worker message of a non-stream request peeks at the client socket
-(werkzeug's `werkzeug.socket`), also when the message is ready at once, because tokens come
-faster than the check slice. On a drop the request is aborted on its own pipe, the pipe is
-closed, the trace ends as "client gone" with the tokens read so far, and the request answers
-HTTP 499 as an ApiError: Ollama's {"error": ...} on /api, an OpenAI error object on /v1.
-
-Without a client socket (no request context, another WSGI server) every wait is the single
-poll(timeout) of before. The REAL server_utils.py runs on the scripted pipes of
-test_stream_timeout.py; the client sockets are real socket pairs. What a real werkzeug server
-does when the client closes cannot be checked off-device.
-"""
 import json
 import socket
 
@@ -27,11 +9,10 @@ from test_stream_client_drop import PrefillPipe
 from test_stream_timeout import ScriptedManager, ScriptedPipe, end_line, sm  # noqa: F401
 
 TOKENS = [f"t{i}," for i in range(50)]
-DROP_AFTER = 3   # tokens read before the client closes
+DROP_AFTER = 3
 
 
 class RecordingPipe(ScriptedPipe):
-    """A scripted pipe that records the timeout of every poll."""
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.polls = []
@@ -42,8 +23,6 @@ class RecordingPipe(ScriptedPipe):
 
 
 def dropping_pipe(client_end, after):
-    """A pipe class whose client closes its connection once ``after`` messages were received:
-    a client that clicks stop while the model is decoding."""
     class DroppingPipe(RecordingPipe):
         received = 0
 
@@ -58,7 +37,6 @@ def dropping_pipe(client_end, after):
 
 @pytest.fixture
 def sockets(monkeypatch, sm):  # noqa: F811
-    """A real connection whose server end is the request's socket (``_client_socket``)."""
     server_end, client_end = socket.socketpair()
     monkeypatch.setattr(sm, "_client_socket", lambda: server_end)
     yield client_end
@@ -115,7 +93,7 @@ def test_a_client_that_leaves_mid_answer_aborts_the_request_with_499(sm, caplog,
     ends = end_lines(caplog)
     assert len(ends) == 1, request_lines(caplog)
     assert ends[0]["outcome"] == "client gone" and ends[0]["tokens"] == str(DROP_AFTER)
-    assert manager.ended == 1   # the model's busy mark is released
+    assert manager.ended == 1
     assert any("disconnected" in r.getMessage() and "non-stream" in r.getMessage() and f"after {DROP_AFTER} " in r.getMessage()
                for r in caplog.records)
 
@@ -130,7 +108,7 @@ def test_a_client_that_leaves_during_the_prefill_aborts_the_request_with_499(sm,
     assert code == 499
     pipe = manager.pipes[0]
     assert pipe.aborts == 1 and pipe.closed
-    assert pipe.polls == [sm.FIRST_MESSAGE_POLL_SLICE]  # one slice, not the whole worker timeout
+    assert pipe.polls == [sm.FIRST_MESSAGE_POLL_SLICE]
     ends = end_lines(caplog)
     assert len(ends) == 1 and ends[0]["outcome"] == "client gone" and ends[0]["tokens"] == "0"
     assert manager.ended == 1
@@ -210,8 +188,6 @@ def test_a_client_that_shuts_down_only_its_sending_side_is_taken_as_gone(sm, cap
 
 
 def stepping_pipe(clock, step):
-    """A pipe class that moves ``clock`` forward by ``step`` seconds each time a message is received:
-    a worker that sends every message just inside the worker timeout."""
     class SteppingPipe(RecordingPipe):
         def recv(self):
             clock[0] += step
@@ -221,8 +197,6 @@ def stepping_pipe(clock, step):
 
 @pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)
 def test_the_worker_timeout_restarts_for_each_message(sm, monkeypatch, caplog, sockets, name, openai):  # noqa: F811
-    """The timeout is per message, not per request: an answer whose messages each come
-    1 s before the timeout runs for many times the timeout in all and still ends with 200."""
     timeout = int(sm.rkllama.config.get("model", "max_seconds_waiting_worker_response"))
     clock = [1000.0]
     monkeypatch.setattr(sm.time, "monotonic", lambda: clock[0])
@@ -232,16 +206,12 @@ def test_the_worker_timeout_restarts_for_each_message(sm, monkeypatch, caplog, s
 
     assert code == 200
     assert text_of_answer(response, name, openai) == "Hello!?"
-    assert clock[0] - 1000.0 > 3 * timeout   # the request outlasted the timeout several times
+    assert clock[0] - 1000.0 > 3 * timeout
     assert manager.pipes[0].aborts == 0
     assert end_lines(caplog)[0]["outcome"] == "finished"
 
 
-# --- the stream path keeps its behavior ------------------------------------------------------
-
 def test_a_stream_whose_first_message_is_ready_is_not_checked_for_a_drop(sm, sockets):  # noqa: F811
-    """Only a non-stream request peeks when a message is ready at once: a stream keeps the
-    wait of issue #31 (a check only when the wait has to wait)."""
     sockets.close()
     manager = ScriptedManager(["Hel", "lo"], "finished", (FINISHED, 7, 2, 10, 20), pipe_class=RecordingPipe)
     sm.variables.worker_manager_rkllm = manager
@@ -250,4 +220,4 @@ def test_a_stream_whose_first_message_is_ready_is_not_checked_for_a_drop(sm, soc
 
     assert not isinstance(result, tuple), "the stream was refused although its first message was ready"
     assert manager.pipes[0].aborts == 0
-    list(result.response)   # drain: the stream ends its trace
+    list(result.response)

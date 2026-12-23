@@ -1,15 +1,3 @@
-"""
-Off-device tests for issue #46: a non-stream /api/generate or /api/chat (and their /v1
-routes) whose worker does not answer within max_seconds_waiting_worker_response.
-
-Before the fix the timeout branch put the text "Aborted inference by Timeout (<n>
-seconds). Try again." into the answer and the request answered HTTP 200, as if the model
-had said it. Now it answers the worker timeout error of issue #43: status 504, Ollama's
-{"error": ...} or OpenAI's ErrorResponse, and `x-should-retry: false`; tokens read
-before the timeout are dropped (a non-stream answer is all or nothing).
-
-The REAL server_utils.py runs on the scripted worker pipe of test_request_log.py.
-"""
 import json
 import logging
 import sys
@@ -23,7 +11,6 @@ TIMEOUT_TEXT = "Aborted inference by Timeout"
 
 
 class ScriptedManager(_ScriptedManager):
-    """test_request_log's scripted manager, keeping the pipes it hands out."""
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.pipes = []
@@ -65,7 +52,7 @@ def test_a_timed_out_non_stream_request_answers_the_worker_timeout_error(sm, cap
 
     assert code == 504
     assert response.headers.get("x-should-retry") == "false"
-    assert list(body) == ["error"], body    # no response / message / choices next to the error
+    assert list(body) == ["error"], body
     if openai:
         error = body["error"]
         assert error["type"] == "api_error" and error["code"] == "timeout" and error["param"] is None

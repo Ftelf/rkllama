@@ -30,7 +30,6 @@ CREATED_AT = "1970-01-01T00:00:01.000000Z"   # of "created": 1
 
 
 class LlamaServerAnswer(FakeLlamaServerResponse):
-    """A llama-server answer with this JSON body and status, or with these SSE chunks."""
     def __init__(self, body=None, status=200, chunks=()):
         super().__init__([f"data: {json.dumps(chunk)}".encode() for chunk in chunks] + [b"data: [DONE]"])
         self.content = json.dumps(body).encode()
@@ -64,7 +63,6 @@ def proxy(monkeypatch, tmp_path):
         return server.forward_request_to_llama_cpp_worker(FakeRequest(path, {"model": MODEL, **body}))
 
     def ask_error(path, body, answer):
-        """The (JSON body, status) of a request that fails, through the server's error handler."""
         with pytest.raises(server.ApiError) as info:
             ask(path, body, answer)
         monkeypatch.setattr(server, "request", FakeRequest(path, {}))
@@ -95,11 +93,7 @@ def _embeddings(*vectors):
             "usage": {"prompt_tokens": 5, "total_tokens": 5}}
 
 
-# --- /api/generate ---------------------------------------------------------------------
-
 def test_generate_sends_the_prompt_as_a_chat_and_answers_in_the_generate_shape(proxy):
-    """The prompt, system, option and image reach llama-server; the answer has response and
-    thinking, not message. messages and tools are no fields of a generate request."""
     content, status = proxy.ask("/api/generate", {
         "prompt": "Why?", "system": "Be brief.", "images": ["QUJD"], "options": {"temperature": 0.5},
         "messages": [{"role": "user", "content": "ignored"}], "tools": [{"type": "function"}],
@@ -121,7 +115,6 @@ def test_generate_sends_the_prompt_as_a_chat_and_answers_in_the_generate_shape(p
 
 
 def test_generate_answer_without_thinking_has_no_thinking_key(proxy):
-    """Ollama omits an empty thinking (omitempty)."""
     content, _ = proxy.ask("/api/generate", {"prompt": "Why?"},
                            LlamaServerAnswer(_completion(content="Because.", reasoning_content="")))
     assert content["response"] == "Because."
@@ -129,8 +122,6 @@ def test_generate_answer_without_thinking_has_no_thinking_key(proxy):
 
 
 def test_generate_stream_has_the_generate_shape_on_every_line_and_releases_once(proxy):
-    """Every stream line is reshaped, also the thinking and the last one. The model stays busy
-    until the client has read the stream."""
     response = proxy.ask("/api/generate", {"prompt": "Why?", "stream": True}, LlamaServerAnswer(chunks=STREAM))
     assert proxy.manager.end_calls == 0
     lines = [json.loads(line) for line in response.response]
@@ -146,11 +137,7 @@ def test_generate_stream_has_the_generate_shape_on_every_line_and_releases_once(
     assert (proxy.manager.begin_calls, proxy.manager.end_calls) == (1, 1)
 
 
-# --- /api/embed and /api/embeddings ----------------------------------------------------
-
 def test_embed_sends_the_input_list_and_answers_the_vectors_in_input_order(proxy):
-    """Vector n belongs to input n, whatever the order of the upstream list. stream is no field
-    of an embed request: the answer is one JSON object. The model is the one the client named."""
     content, status = proxy.ask("/api/embed", {"input": ["a", "b"], "prompt": "ignored", "stream": True},
                                 LlamaServerAnswer(_embeddings([1.0, 0.0], [0.0, 1.0])))
 
@@ -161,7 +148,6 @@ def test_embed_sends_the_input_list_and_answers_the_vectors_in_input_order(proxy
 
 
 def test_legacy_embeddings_sends_the_prompt_and_answers_one_vector(proxy):
-    """/api/embeddings reads prompt, not input, and answers only {"embedding": [...]}."""
     content, status = proxy.ask("/api/embeddings", {"prompt": "a", "input": "ignored"},
                                 LlamaServerAnswer(_embeddings([1.0, 0.0])))
 
@@ -199,7 +185,6 @@ def test_embed_text_of_a_wrong_type_answers_400_before_the_load(proxy, path, bod
 
 @pytest.mark.parametrize("path", ["/api/embed", "/api/embeddings"])
 def test_embed_error_of_llama_server_keeps_its_status_and_message(proxy, path):
-    """A model started without --embeddings: the client sees why, not an empty vector list."""
     message = "This server does not support embeddings. Start it with `--embeddings`"
     error = {"error": {"code": 501, "message": message, "type": "not_supported_error"}}
     assert proxy.ask_error(path, {"input": "a", "prompt": "a"},
@@ -207,13 +192,10 @@ def test_embed_error_of_llama_server_keeps_its_status_and_message(proxy, path):
 
 
 def test_legacy_embeddings_ignores_stream(proxy):
-    """As /api/embed: stream is no field of the request, the answer is one JSON object."""
     assert proxy.ask("/api/embeddings", {"prompt": "a", "stream": True},
                      LlamaServerAnswer(_embeddings([1.0]))) == ({"embedding": [1.0]}, 200)
     assert proxy.sent == [(f"{BASE_URL}/v1/embeddings", {"model": GGUF_FILE, "input": "a"})]
 
-
-# --- streams: /v1 pass-through and state per stream ------------------------------------
 
 @pytest.mark.parametrize("path, body", [
     ("/v1/chat/completions", {"messages": [{"role": "user", "content": "Why?"}], "top_k": 3}),
@@ -268,8 +250,6 @@ def test_two_open_streams_do_not_share_state(proxy, monkeypatch, path, body, tex
         [("one", False), ("", True)], [("two", False), ("", True)]]
 
 
-# --- errors of llama-server (issues #73 and #105) --------------------------------------
-
 STREAM_ROUTES = {
     "/api/chat": {"messages": [{"role": "user", "content": "Why?"}]},
     "/api/generate": {"prompt": "Why?"},
@@ -303,7 +283,6 @@ def _error_log(caplog):
 
 @pytest.mark.parametrize("path", STREAM_ROUTES)
 def test_the_mimetype_of_a_stream_is_that_of_the_protocol(proxy, path):
-    """And requests.post does not wait for the whole answer: stream=True."""
     response = proxy.ask(path, {**STREAM_ROUTES[path], "stream": True}, LlamaServerAnswer(chunks=STREAM))
     assert response.mimetype == ("text/event-stream" if path.startswith("/v1/") else "application/x-ndjson")
     assert proxy.streamed == [True]
@@ -376,8 +355,6 @@ def test_error_event_of_llama_server_ends_the_stream(proxy, caplog, path, more, 
 
 @pytest.mark.parametrize("path", STREAM_ROUTES)
 def test_unexpected_exception_ends_the_stream_without_its_text(proxy, caplog, path):
-    """The connection to llama-server breaks after the first text: the client keeps the text and gets
-    the fixed message, the traceback goes to the log."""
     good, answer = LlamaServerAnswer(), LlamaServerAnswer()
     good._lines = _events(_chunk(content="Hel"))
     answer._lines = good._lines + [requests.ConnectionError(f"secret {BASE_URL}")]
@@ -409,10 +386,7 @@ def test_the_word_error_in_a_stream_is_no_error(proxy, caplog, path):
     assert _error_log(caplog) == []
 
 
-# --- unchanged: /api/chat and /v1 ------------------------------------------------------
-
 def test_chat_request_and_answer_are_unchanged(proxy):
-    """Control: the generate and embed paths do not leak into /api/chat, stream or not."""
     messages = [{"role": "user", "content": "Why?"}]
     tools = [{"type": "function", "function": {"name": "f"}}]
     body = {"messages": messages, "tools": tools, "prompt": "ignored", "options": {"num_predict": 9}}
@@ -439,6 +413,5 @@ def test_chat_request_and_answer_are_unchanged(proxy):
     ("/v1/embeddings", {"input": "a", "encoding_format": "float"}, _embeddings([1.0], [2.0])),
 ], ids=["completions", "embeddings"])
 def test_v1_request_and_answer_pass_through_unchanged(proxy, path, body, answer):
-    """Control: only the model name changes on /v1, to the file name llama-server runs."""
     assert proxy.ask(path, body, LlamaServerAnswer(answer)) == (answer, 200)
     assert proxy.sent == [(BASE_URL + path, {"model": GGUF_FILE, **body})]

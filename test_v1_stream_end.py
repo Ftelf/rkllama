@@ -57,7 +57,6 @@ LINE = {"chat": chat_line, "generate": generate_line}
 
 
 def frames_of(fu, answer, is_chat, include_usage=False):
-    """The SSE frames of the /v1 stream, read until it ends."""
     return list(fu.handle_ollama_response(answer, stream=True, is_chat=is_chat, include_usage=include_usage))
 
 
@@ -67,8 +66,6 @@ def payloads(frames):
 
 @pytest.mark.parametrize("route", ["chat", "generate"])
 def test_an_error_after_tokens_ends_with_the_error_frame_and_done(fu, route):
-    """Criterion 8 (a, b) and the converter side of criteria 1 and 2 (end to end:
-    test_stream_timeout.py): the tokens, the error frame, [DONE], and nothing for a stray line."""
     line = LINE[route]
     answer = StreamedAnswer([line("Hel"), line("lo"), ERROR_LINE, line("stray")])
     frames = frames_of(fu, answer, route == "chat")
@@ -82,7 +79,6 @@ def test_an_error_after_tokens_ends_with_the_error_frame_and_done(fu, route):
 
 @pytest.mark.parametrize("route", ["chat", "generate"])
 def test_an_error_as_the_first_line_gives_only_the_error_frame_and_done(fu, route):
-    """Criterion 8 (c): no token went out, so the stream is the error frame and [DONE]."""
     answer = StreamedAnswer([ERROR_LINE, LINE[route]("stray")])
     frames = frames_of(fu, answer, route == "chat")
 

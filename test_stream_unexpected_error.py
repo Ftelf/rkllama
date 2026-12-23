@@ -1,21 +1,3 @@
-"""
-Off-device tests for issue #232: an unexpected exception in rkllama's own code while a
-streamed /api/chat or /api/generate (and the /v1 streams converted from them) runs.
-
-Before the fix the exception left the stream generator, and Werkzeug cut the chunked body
-(the client saw a broken transfer, no error). Now (option B, decided by @Ftelf 2026-12-11):
-the stream ends with one Ollama error line, `{"error": <fixed text>}` (Ollama v0.40.21
-docs/api/errors.mdx, "Errors that occur while streaming"), which /v1 turns into its error
-frame and `[DONE]` (issue #227), as for a worker error. The text is fixed, because an
-exception text can hold server paths (issue #160); the traceback goes to the server log, and
-the request ends as error.
-
-Deviation from Ollama, on purpose: an exception before the first chunk also gives the
-error line (status 200), not a 500, as a timeout during chat's held-back phase already does.
-
-The REAL server_utils.py and format_utils.py run on the scripted worker pipe of
-test_request_log.py, with the harness of test_stream_timeout.py.
-"""
 import logging
 
 import pytest
@@ -40,7 +22,6 @@ def _error_message(chunk, openai):
 
 
 def _without_done(chunks, openai):
-    """On /v1, the stream without its closing [DONE] (exactly one). An /api stream is returned as it is."""
     if openai:
         assert chunks[-1] == "[DONE]" and chunks.count("[DONE]") == 1, chunks
         return chunks[:-1]
@@ -52,7 +33,6 @@ def _assert_logged_with_traceback(caplog):
     assert len(records) == 1, [r.getMessage() for r in caplog.records]
     assert records[0].levelno == logging.ERROR
     assert SECRET in str(records[0].exc_info[1])
-    # the traceback names the request, so it matches the request's end line
     assert records[0].getMessage().startswith(f"request {end_line(caplog)['id']} "), records[0].getMessage()
 
 
@@ -64,7 +44,6 @@ def test_an_exception_after_the_tokens_ends_the_stream_with_one_error_line(sm, c
     chunks = read_stream(call(sm, name, manager, openai), openai)
 
     assert [text_of(c, name, openai) for c in chunks[:2]] == ["Hel", "lo"]
-    # the two tokens and the error, nothing after it but [DONE] on /v1 (issue #227)
     chunks = _without_done(chunks, openai)
     assert len(chunks) == 3, chunks
     assert _error_message(chunks[-1], openai) == FIXED

@@ -1,15 +1,3 @@
-"""
-Off-device test for GET / (issue #226).
-
-Ollama v0.40.21 answers GET and HEAD / with the plain text "Ollama is running"
-and status 200 (docs/specs/ollama-v0.40.21/server/routes.go, "General").
-rkllama answered a JSON welcome object with a mistyped upstream link.
-
-server.py is loaded with the fake-Flask harness of test_gguf_proxy_busy.py.
-Its FakeResponse drops status and mimetype, so this test replaces
-server.Response with a recorder. Flask adds HEAD to every GET route; the fake
-app cannot show that, so HEAD is checked on the board (PR evidence).
-"""
 from test_gguf_proxy_busy import FakeManager, _load_server
 
 

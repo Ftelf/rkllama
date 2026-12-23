@@ -18,8 +18,6 @@ BOS = 1
 STREAM = pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
 
 
-# --- the route ------------------------------------------------------------------------------
-
 @pytest.mark.parametrize("raw, sent, system", [
     ({"raw": True}, True, ""), ({"raw": False}, False, DEFAULT), ({"raw": None}, False, DEFAULT), ({}, False, DEFAULT),
 ], ids=["true", "false", "null", "missing"])
@@ -90,8 +88,6 @@ def test_a_raw_request_without_a_prompt(monkeypatch, tmp_path, body, status, eve
     ask = _client(monkeypatch, tmp_path)
     assert (ask("/api/generate", body)[0], ask.manager.events) == (status, events)
 
-
-# --- the handler ----------------------------------------------------------------------------
 
 class Tokenizer:
     """One token for each character, and the text "<s>" is the BOS token, as in TinyLlama."""

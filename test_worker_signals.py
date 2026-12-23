@@ -50,7 +50,7 @@ def env(monkeypatch):
 def _slow_rkllm_child(env, monkeypatch, ctx, loading):
     def slow_load(self, *args, **kwargs):
         loading.set()
-        time.sleep(30)  # parent terminate()s us mid-load
+        time.sleep(30)
 
     monkeypatch.setattr(env.FakeRKLLM, "__init__", slow_load)
     return env.worker_mod.run_rkllm_worker, (

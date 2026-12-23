@@ -1,13 +1,3 @@
-"""
-Off-device tests for the context length /api/ps and /current_models report (issue #59).
-
-Only an RKLLM load sets WorkerModelInfo.num_ctx; GGUF and RKNN workers keep None.
-The pinned Ollama spec types Ps.context_length as an integer and does not require it,
-so an unknown context is left out instead of sent as null.
-
-The REAL server.py is loaded with the stubbed-import harness of test_gguf_proxy_busy.py;
-loaded workers are entries in the fake manager's `workers`.
-"""
 import datetime
 import json
 import types
@@ -48,7 +38,6 @@ def _running(server):
 
 @pytest.mark.parametrize("model_name, model_file", [("gguf-model", "model-q4_0.gguf"), ("piper-tts", None)])
 def test_unknown_context_length_is_left_out(server, manager, tmp_path, model_name, model_file):
-    """GGUF (a .gguf file) and RKNN (no .rkllm/.gguf file) workers have num_ctx None."""
     _load(manager, tmp_path, model_name, model_file, num_ctx=None)
 
     entry = _running(server)[model_name]

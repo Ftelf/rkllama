@@ -40,8 +40,6 @@ def test_v1_developer_message_is_the_system_prompt(server, monkeypatch):
 
 @pytest.mark.parametrize("content", ["D", TEXT_PARTS], ids=["string", "text-parts"])
 def test_v1_developer_message_is_handled_like_a_system_message(server, monkeypatch, content):
-    """Whatever the route does with a system message's content (string or list of text parts),
-    it does the same with a developer message's."""
     as_developer = _chat(server, monkeypatch, "/v1/chat/completions",
                          [{"role": "developer", "content": content}, {"role": "user", "content": "U"}])
     as_system = _chat(server, monkeypatch, "/v1/chat/completions",
@@ -52,7 +50,6 @@ def test_v1_developer_message_is_handled_like_a_system_message(server, monkeypat
 
 
 def test_api_chat_keeps_a_developer_message_as_it_is(server, monkeypatch):
-    """Control: /api/chat does not rename the role; the message reaches the handler unchanged."""
     handler = _chat(server, monkeypatch, "/api/chat",
                     [{"role": "developer", "content": "D"}, {"role": "user", "content": "U"}])
     assert handler["system"] == ""

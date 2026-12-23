@@ -1,20 +1,3 @@
-"""
-Off-device regression tests for issue #37: one request's timeout aborted the answer
-of another request on the same model.
-
-The abort was one shared flag per worker (``Worker.abort_flag``). A reader that timed
-out set it, and the worker applied it to whatever ran at that moment, or to the next
-inference: a request queued behind a running one aborted that run (seen on RK3588 by
-rk-sbox, run 20261126T145159Z_rkllama_fda265a_api-e2e-chaos), and a timed out embedding
-left it set, so the next inference answered with no tokens.
-
-Fix under test: ``TrackedConnection.request_abort()`` sends the abort on the request's
-own pipe, so it reaches only that request's task. A task that is still queued when its
-reader aborts or leaves is skipped.
-
-Uses the in-process worker harness of test_client_drop.py (fake runtime, no NPU, no
-fork) and the REAL TrackedConnection.
-"""
 import logging
 import multiprocessing
 import queue
@@ -30,7 +13,6 @@ EMBED_RUN = 100  # tokens of the fake embedding run: about 1 s
 
 
 def _reader(env, conn, request_id=None):
-    """The server's end of a request pipe, as WorkerManager._send_tracked_task returns it."""
     worker = types.SimpleNamespace(process=None, worker_model_info=types.SimpleNamespace(model="fake-model"))
     return env.worker_mod.TrackedConnection(conn, lambda: None, worker, request_id)
 
@@ -62,7 +44,6 @@ def _worker_lines(caplog, request_id):
 
 
 def test_a_queued_request_that_times_out_does_not_abort_the_running_one(env, caplog):
-    """Case 1 (rk-sbox F-018): B waits behind A on the same model and its reader times out."""
     caplog.set_level(logging.INFO, logger="rkllama.worker")
     running = _reader(env, _inference(env, LONG_RUN, "a"))
     queued = _queue(env, env.worker_mod.WORKER_TASK_INFERENCE, SHORT_RUN, "b", "bbbb0002")
@@ -80,7 +61,6 @@ def test_a_queued_request_that_times_out_does_not_abort_the_running_one(env, cap
 
 
 def test_an_embedding_that_times_out_does_not_abort_the_next_inference(env):
-    """Case 2: the embedding reader times out while the embedding runs; the inference behind it answers in full."""
     embedding = _queue(env, env.worker_mod.WORKER_TASK_EMBEDDING, EMBED_RUN, "e", "eeee0001")
     inference = _reader(env, _inference(env, SHORT_RUN, "n"))
     _start_worker(env)
@@ -95,7 +75,6 @@ def test_an_embedding_that_times_out_does_not_abort_the_next_inference(env):
 
 
 def test_an_abort_after_the_own_run_ended_does_not_abort_the_next_inference(env):
-    """A reader that times out just as its run ends: the abort stays on its own pipe."""
     first = _reader(env, _inference(env, SHORT_RUN, "a"))
     # The worker waits for tasks: the next request comes only after the abort
     env.worker_thread = threading.Thread(
@@ -136,7 +115,6 @@ def test_a_request_that_times_out_while_queued_is_skipped_and_the_next_one_runs(
 
 
 def test_a_request_whose_client_left_while_queued_is_skipped(env, caplog):
-    """A reader that closed its end without an abort (e.g. garbage collected) is not run either."""
     caplog.set_level(logging.INFO, logger="rkllama.worker")
     running = _reader(env, _inference(env, LONG_RUN, "a"))
     left = _queue(env, env.worker_mod.WORKER_TASK_INFERENCE, SHORT_RUN, "b", "bbbb0002")
@@ -152,7 +130,6 @@ def test_a_request_whose_client_left_while_queued_is_skipped(env, caplog):
 
 
 def test_a_request_that_times_out_during_its_own_run_is_still_aborted(env):
-    """The #24 abort path is unchanged: the run is stopped, FINISHED with zero stats, the next request runs."""
     first = _reader(env, _inference(env, LONG_RUN, "a"))
     live = _reader(env, _inference(env, SHORT_RUN, "b"))
     _start_worker(env)

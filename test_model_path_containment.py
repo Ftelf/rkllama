@@ -76,13 +76,12 @@ LONG_BAD = ["a" * 256, "é" * 128, "\ud800"]
 # so "ns/.." reaches the path code as "..", "a/../.." as "../..", and "x/<abs>" as an absolute
 # path (os.path.join would drop the models dir).
 API_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "a/../victim", "ns/../nope", "x/{victim}",
-           "a\0b", "ns/a\0b"] + LONG_BAD  # a NUL byte would crash the filesystem call (issue #128)
+           "a\0b", "ns/a\0b"] + LONG_BAD
 # /rm takes the name raw.
 RM_BAD = ["", ".", "..", "../victim", "../nope", "{victim}", "a/b", 5, "a\0b"] + LONG_BAD
 
 
 def _ids(values):
-    """Short, ascii node ids: the long-name cases would otherwise make ids of hundreds of characters."""
     return [ascii(v)[:6] for v in values]
 
 
@@ -189,14 +188,11 @@ def test_load_model_rejects_a_name_outside_the_models_dir(server, monkeypatch, t
     assert manager.loaded_checks == []
 
 
-# --- controls: valid names behave as before ----------------------------------------------
-
-# Issue #137: the limit is 255 bytes, not 255 characters.
 @pytest.mark.parametrize("name", ["a" * 255, "é" * 127], ids=["255 bytes", "127 chars 254 bytes"])
 def test_a_name_of_up_to_255_bytes_passes_and_one_more_char_does_not(server, monkeypatch, tree, name):
     assert server._model_dir(name) == str(tree / "models" / name)
     _, status = _call(server, monkeypatch, "rm_model", "/rm", {"model": name})
-    assert status == 404  # the normal answer for a missing model
+    assert status == 404
     with pytest.raises(server.ApiError) as info:
         server._model_dir(name + name[0])  # one character more: 256 bytes ("é" * 128 is 128 characters)
     assert_invalid_name(info.value)

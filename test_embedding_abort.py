@@ -53,7 +53,6 @@ def vectors(env, monkeypatch):
 
 
 def _embedding(env, n_tokens, tag, request_id):
-    """Queue an EMBEDDING task as WorkerManager.embedding does; return the reader's end."""
     hidden = sys.modules["rkllama.api.classes"].RKLLMInferMode.RKLLM_INFER_GET_LAST_HIDDEN_LAYER
     parent_conn, child_conn = multiprocessing.Pipe()
     env.tasks.put((child_conn, env.worker_mod.WORKER_TASK_EMBEDDING, hidden, "type", (n_tokens, tag), {}, request_id))
@@ -61,13 +60,12 @@ def _embedding(env, n_tokens, tag, request_id):
 
 
 def _problems(caplog):
-    """Worker records at WARNING or above: an ERROR, a Broken pipe, an undelivered send."""
     return [r.getMessage() for r in caplog.records if r.name == "rkllama.worker" and r.levelno >= logging.WARNING]
 
 
 @pytest.mark.parametrize("leave, outcome", [
-    (_time_out, "aborted"),                     # what every server timeout branch does: abort, then close
-    (lambda reader: reader.close(), "client gone"),  # a reader that leaves without the abort message
+    (_time_out, "aborted"),
+    (lambda reader: reader.close(), "client gone"),
 ], ids=["timed-out", "reader-left"])
 def test_an_embedding_whose_reader_left_during_its_run_sends_nothing_and_logs_no_error(env, vectors, caplog, leave, outcome):
     caplog.set_level(logging.INFO, logger="rkllama.worker")
@@ -97,7 +95,7 @@ def test_an_embedding_whose_reader_waits_gets_its_vector_once(env, vectors, capl
     env.worker_thread.join(READ_TIMEOUT)
 
     assert result["tag"] == "e" and result["num_tokens"] == EMBED_RUN, result
-    with pytest.raises(EOFError):   # the worker closed its end after the one vector
+    with pytest.raises(EOFError):
         embedding.recv()
     assert _worker_lines(caplog, "eeee0046") == [
         "request eeee0046 run started task=embedding model=fake-model",

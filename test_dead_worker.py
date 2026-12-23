@@ -51,24 +51,19 @@ def env(monkeypatch):
         signal.signal(sig, handler)
 
 
-# --- helpers ------------------------------------------------------------------
-
 def _started_process():
-    """A real worker-like child process (it only sleeps)."""
     process = SPAWN.Process(target=time.sleep, args=(60,), daemon=True)
     process.start()
     return process
 
 
 def _kill(process):
-    """SIGKILL the child the way the OOM killer does and wait until it is gone."""
     process.kill()
     process.join(10)
     assert process.exitcode == -signal.SIGKILL, f"child did not die from SIGKILL: exitcode={process.exitcode}"
 
 
 def _real_worker(name, process):
-    """A worker entry with a real process and a real task queue."""
     return types.SimpleNamespace(
         process=process, task_queue=SPAWN.Queue(),
         pipe_closed_without_result=False,
@@ -76,8 +71,6 @@ def _real_worker(name, process):
 
 
 class _FakeProcess:
-    """Stands in for a worker's multiprocessing.Process in the load/reap tests."""
-
     pid = 4242
 
     def __init__(self, alive, exitcode=None, on_is_alive=None):
@@ -130,8 +123,6 @@ def _live_fake_worker(name):
     return _fake_worker(name, _FakeProcess(alive=True))
 
 
-# --- root cause: positive control -----------------------------------------------
-
 def test_pipe_queued_to_a_dead_worker_never_reaches_eof():
     """POSITIVE CONTROL for the root cause: once the worker end of a pipe went
     through a multiprocessing Queue, closing it here does not give the reader
@@ -150,8 +141,6 @@ def test_pipe_queued_to_a_dead_worker_never_reaches_eof():
     finally:
         reader.close()
 
-
-# --- the reader of a request to a dead worker ------------------------------------
 
 def test_reader_fails_fast_when_the_worker_died_with_the_task_queued(env):
     process = _started_process()
@@ -258,10 +247,6 @@ def test_data_still_in_the_pipe_is_read_after_the_death_was_seen(env):
 
 
 def test_worker_without_sentinel_falls_back_to_plain_poll(env):
-    """CONTROL: a worker whose process has no sentinel (here process None)
-    keeps the plain pipe behaviour. Only _send_tracked_task builds a
-    TrackedConnection, and GGUF Popen workers never go through it (their
-    requests are proxied over HTTP); this covers the fallback branch itself."""
     worker = _fake_worker("m", None)
     env.manager.workers["m"] = worker
     conn = env.manager._send_tracked_task("m", ("TASK",))
@@ -279,10 +264,7 @@ def test_worker_without_sentinel_falls_back_to_plain_poll(env):
         conn.close()
 
 
-# --- load_and_begin_request on a model whose worker died --------------------------
-
 def _registering_loader(env, calls):
-    """A model loader like the server's load_model: registers a new live worker."""
     def loader(model_name, options):
         calls.append(model_name)
         env.manager.workers[model_name] = _live_fake_worker(model_name)
@@ -305,7 +287,6 @@ def test_request_reloads_a_model_whose_worker_died(env):
 
 
 def test_request_on_a_live_worker_does_not_reload(env):
-    """CONTROL: a live worker is used as it is."""
     calls = []
     env.manager.set_model_loader(_registering_loader(env, calls))
     live = _live_fake_worker("m")
@@ -339,12 +320,6 @@ def test_gguf_worker_whose_load_started_no_process_is_dropped(env, entry):
         assert calls == []
     assert broken.task_queue.closed, "the worker without a process was not cleaned up"
 
-
-# --- a reader saw the worker's pipe close, the process is not reapable yet ---------
-#
-# On RK3588 a SIGKILLed RKLLM worker closes its request pipe about 1 s before its
-# process can be reaped (rk-sbox api-e2e-chaos, ed42274): a request sent right
-# after the failed one still found the worker "alive" and was queued to it.
 
 class _NotYetReaped:
     """Wraps a real worker process and reports it running until join() is
@@ -498,8 +473,6 @@ def test_flagged_worker_still_running_after_the_bounded_join_is_kept(env, caplog
 
 
 def test_flag_on_the_old_worker_does_not_touch_its_replacement(env, caplog):
-    """The old worker's reader sees EOF after a replacement was registered: only
-    the old Worker object is flagged; the replacement is used as it is."""
     caplog.set_level("ERROR", logger="rkllama.worker")
     calls = []
     env.manager.set_model_loader(_registering_loader(env, calls))
@@ -551,8 +524,6 @@ def test_closing_the_pipe_on_the_server_side_does_not_flag_the_worker(env):
         process.kill()
         process.join(10)
 
-
-# --- reaper -------------------------------------------------------------------------
 
 def test_reaper_keeps_a_replacement_worker(env):
     """A load that replaced the dead worker between the reaper's check and its
@@ -626,7 +597,7 @@ def test_reaping_a_dead_worker_wakes_a_load_waiting_for_its_domain(env, monkeypa
     load_waits = threading.Event()
 
     def wait(timeout=None):
-        load_waits.set()  # still holding the lock: the reaper gets it once real_wait releases it
+        load_waits.set()
         return real_wait(timeout)
 
     monkeypatch.setattr(cond, "wait", wait)
@@ -645,8 +616,6 @@ def test_reaping_a_dead_worker_wakes_a_load_waiting_for_its_domain(env, monkeypa
     assert created[0].worker_model_info.base_domain_id == [1], "the load did not get the freed domain"
 
 
-# --- abort and bookkeeping after the model was unloaded ----------------------------
-
 @pytest.mark.parametrize("unload", ["removed", "replaced"])
 def test_abort_after_unload_reaches_the_task_of_the_request(env, unload):
     original = _live_fake_worker("m")
@@ -663,7 +632,6 @@ def test_abort_after_unload_reaches_the_task_of_the_request(env, unload):
     finally:
         conn.close()
 
-    # The abort travels on the request's own pipe (issue #37): the worker the task went to reads it there
     task_conn = original.task_queue.items[0][0]
     assert task_conn.poll(1), "the abort did not reach the task of the request"
     assert task_conn.recv() == env.worker_mod.WORKER_TASK_ABORT_REQUEST

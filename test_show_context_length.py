@@ -1,14 +1,3 @@
-"""
-Off-device tests for the context length /api/show reports (issue #58).
-
-rkllama passes no context to llama-server, so for a GGUF model it does not know the
-context the server runs with: model_info must carry no "<family>.context_length"
-then, neither the Modelfile / default value nor a per-family constant (qwen2 32768,
-llama 4096, mistral 8192). An .rkllm model keeps reporting the context it loads with.
-
-The REAL server.py is loaded with the stubbed-import harness of test_gguf_proxy_busy.py;
-the model folders live in tmp_path (the harness's models dir).
-"""
 import json
 
 import pytest

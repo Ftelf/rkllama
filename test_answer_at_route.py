@@ -49,7 +49,6 @@ class FixedNow:
 
 
 class RecordedResponse:
-    """flask.Response stand-in that keeps how it was built."""
     def __init__(self, response=None, status=None, mimetype=None, content_type=None, **kwargs):
         self.response = response
         self.headers = {}
@@ -61,7 +60,6 @@ class RecordedResponse:
 
 
 class WithContext:
-    """What the stand-in stream_with_context returns: the wrapped generator, marked."""
     def __init__(self, generator):
         self.generator = generator
 
@@ -85,7 +83,6 @@ def _route(monkeypatch, tmp_path, worker, client_gone=False):
     ids = itertools.count()
     monkeypatch.setattr(fu.uuid, "uuid4", lambda: uuid.UUID(int=next(ids)))
     if client_gone:
-        # The client left while the stream waited for its first token (test_api_errors.py)
         monkeypatch.setattr(sm, "_client_socket", lambda: object())
         monkeypatch.setattr(sm, "_peer_closed", lambda sock: True)
 
@@ -140,9 +137,6 @@ def _request(endpoint, stream):
     return {"model": MODEL, "input": "text"}
 
 
-# The answers on main 584ea37, before the refactor (issue #71); chat-openai-stream and
-# generate-openai-stream as fixed by issue #76. The three chat-openai and generate-openai answers with
-# usage values or an empty chunk changed with issue #102: standard usage keys, no usage chunk by itself
 GOLDEN = {
     'chat-ollama-complete': (200, (
         b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", '
@@ -278,8 +272,6 @@ def test_v1_stream_whose_client_left_before_the_first_token_answers_499_unconver
 @pytest.mark.parametrize("endpoint, prefix, obj", [("chat", "chatcmpl-", "chat.completion.chunk"),
                                                    ("generate", "cmpl-", "text_completion")])
 def test_one_id_and_created_per_v1_stream(monkeypatch, tmp_path, endpoint, prefix, obj):
-    """Issue #76: every chunk of one /v1 stream has the same id and created, and
-    /v1/completions streams completion chunks, not chat chunks."""
     server, _ = _route(monkeypatch, tmp_path, ScriptedManager(["a", "b"], "finished"))
     clock = itertools.count(1700000000)
     # _route froze time.time for the process; here every call is one second later,
@@ -301,15 +293,7 @@ def test_one_id_and_created_per_v1_stream(monkeypatch, tmp_path, endpoint, prefi
         assert all("logprobs" in choice for chunk in chunks for choice in chunk["choices"])
 
 
-# --- embed: what each route reads and answers (issues #83, #89) ----------------------------
-# Ollama v0.40.21: /api/embed and /v1/embeddings read only "input", a text or a list of texts, else
-# 400 "invalid input type" (server/routes.go EmbedHandler). /api/embeddings reads only "prompt", one
-# text, and answers one vector (EmbeddingsHandler). OpenAI also accepts token ids; rkllama follows
-# Ollama on both APIs. Ollama also accepts objects with text, image or audio, which rkllama does not
-# support ("object" below).
-
 class EmbedWorker(EmbeddingManager):
-    """Records the texts it embeds and answers ``vector`` for each."""
     def __init__(self, vector=(0.1, 0.2), **kwargs):
         super().__init__([], "finished", **kwargs)
         self.vector = vector
@@ -323,7 +307,6 @@ class EmbedWorker(EmbeddingManager):
 
 
 def _embed(monkeypatch, tmp_path, path, fields, **worker):
-    """(server, worker) with an embed request of ``fields`` for a rkllm model waiting to run."""
     worker = EmbedWorker(**worker)
     server, _ = _route(monkeypatch, tmp_path, worker)
     monkeypatch.setattr(server, "request", FakeRequest(path, {"model": MODEL, **fields}))
@@ -376,7 +359,6 @@ def test_v1_embed_without_input_is_400_before_the_load(monkeypatch, tmp_path, fi
 @pytest.mark.parametrize("path, vectors", [("/api/embed", "embeddings"), ("/v1/embeddings", "data")],
                          ids=["ollama", "openai"])
 def test_embed_input_that_is_a_list_of_texts_gives_one_vector_per_text(monkeypatch, tmp_path, path, vectors):
-    """Control for the type check; one text is in test_route_answers_as_on_main."""
     server, worker = _embed(monkeypatch, tmp_path, path, {"input": ["a", "b"]})
     status, body, _, _ = _answer(server.embeddings_ollama())
     assert (status, len(json.loads(body)[vectors]), len(worker.loads)) == (200, 2, 1)
@@ -432,10 +414,9 @@ def test_legacy_embed_reads_the_prompt_and_answers_only_its_vector(monkeypatch, 
                                          ("/v1/embeddings", "input")], ids=["ollama", "legacy", "openai"])
 @pytest.mark.parametrize("truncate", [{}, {"truncate": False}], ids=["default", "off"])
 def test_every_embed_route_applies_truncate(monkeypatch, tmp_path, path, field, truncate):
-    """Default: cut to fit. Off: 400."""
     server, worker = _embed(monkeypatch, tmp_path, path, {field: "a b", **truncate}, context_length=3)
-    handler = sys.modules["rkllama.api.server_utils"].EmbedEndpointHandler     # the real one, see _route
-    monkeypatch.setitem(handler.handle_complete.__func__.__globals__, "EMBED_TEMPLATE_MARGIN", 2)     # 1 token fits
+    handler = sys.modules["rkllama.api.server_utils"].EmbedEndpointHandler
+    monkeypatch.setitem(handler.handle_complete.__func__.__globals__, "EMBED_TEMPLATE_MARGIN", 2)
     monkeypatch.setattr(handler, "get_tokenizer", staticmethod(lambda model_name: WordTokenizer()))
     if not truncate:
         status, _, _, _ = _answer(server.embeddings_ollama())
@@ -452,12 +433,11 @@ def test_every_embed_route_applies_truncate(monkeypatch, tmp_path, path, field, 
 # EmbeddingsMiddleware). /api/embed and /v1/embeddings read dimensions (server/routes.go,
 # EmbedHandler). The legacy /api/embeddings reads neither.
 
-VECTOR = (4.0, -3.0, 12.0)     # not sorted, with a negative value
+VECTOR = (4.0, -3.0, 12.0)
 V1_AND_EMBED = pytest.mark.parametrize("path", ["/api/embed", "/v1/embeddings"], ids=["ollama", "openai"])
 
 
 def _vectors(server, path):
-    """The vectors of a 200 answer, as the route sends them."""
     status, body, _, _ = _answer(server.embeddings_ollama())
     assert status == 200
     body = json.loads(body)
@@ -483,7 +463,6 @@ def test_v1_embed_base64_is_little_endian_float32(monkeypatch, tmp_path, encodin
 
 @pytest.mark.parametrize("encoding_format", [None, "", "float", "Float"], ids=["null", "empty", "float", "mixed-case"])
 def test_v1_embed_float_is_a_list_of_numbers(monkeypatch, tmp_path, encoding_format):
-    """A request without the field is in test_route_answers_as_on_main."""
     server, _ = _embed(monkeypatch, tmp_path, "/v1/embeddings", {"input": "a", "encoding_format": encoding_format},
                        vector=VECTOR)
     assert _vectors(server, "/v1/embeddings") == [list(VECTOR)]

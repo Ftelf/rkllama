@@ -1,24 +1,3 @@
-"""
-Off-device tests for issue #48: an /api/embed input longer than the context answered
-HTTP 200 with the previous request's vector.
-
-Seen on RK3588 (rk-sbox play 20261129T005957Z_rkllama_a1342b6_play): the runtime rejected
-the too-long text (rkllm_run returned -1, log line only, no vector), and the worker sent
-``last_embeddings[-1]``, a list that was never emptied then (issue #88), so the client got the vector of the
-request before.
-
-Fix under test, following Ollama's embed API (docs/specs ollama docs/api.md, "Generate
-Embeddings", ``truncate``, default true):
-- handler: an input longer than the context is cut to fit; with ``truncate: false`` the
-  request answers 400 and nothing is sent; inputs that fit are sent unchanged;
-- worker: sends a vector only if this run produced one, else an error report
-  (``run ended outcome=error``), so the reader neither gets another input's vector nor
-  waits for the worker timeout;
-- handler: a worker error fails the whole request (500), never a partial list.
-
-Handler tests run the REAL server_utils.py on the harness of test_embed_timeout.py; worker
-tests use the in-process worker harness of test_client_drop.py.
-"""
 import json
 import logging
 import multiprocessing
@@ -33,12 +12,10 @@ from test_tool_calls import answer_of, embed_route_answer
 
 CONTEXT = 12
 MARGIN = 2
-FIT = CONTEXT - MARGIN     # input tokens that fit
+FIT = CONTEXT - MARGIN
 
 
 class WordTokenizer:
-    """One word = one token, so the tests can count."""
-
     def encode(self, text, add_special_tokens=True):
         return text.split()
 
@@ -154,8 +131,6 @@ def test_without_a_tokenizer_the_input_is_sent_unchanged(handler, monkeypatch):
     assert manager.sent == [words(FIT + 5)]
 
 
-# --- worker: a vector only from this run ------------------------------------------------
-
 @pytest.fixture
 def rejecting_runtime(env, monkeypatch):  # noqa: F811
     """The fake runtime's hidden-layer run stores a vector, except for input tagged "toolong":
@@ -198,7 +173,7 @@ def test_a_rejected_embedding_gets_an_error_never_an_earlier_vector(env, rejecti
     _start_worker(env)
     if first is not None:
         assert _recv(first)["tag"] == "short"
-    message = _recv(rejected)     # an answer at all: no wait until the worker timeout
+    message = _recv(rejected)
     env.worker_thread.join(READ_TIMEOUT)
 
     error = env.worker_mod.worker_error_message(message)

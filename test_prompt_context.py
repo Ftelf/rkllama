@@ -1,17 +1,3 @@
-"""
-Off-device regression tests for an inference that ends without a result,
-first seen with a prompt longer than the model's context (Open WebUI with its
-builtin tools: 7216 prompt tokens for a 4096-token model).
-
-rkllm_run rejects such a prompt with only a log line and no RKLLM_RUN_FINISH
-callback. The worker then crashed on global_metrics[0] (IndexError) or, with
-metrics left over from the previous run, reported a fake success with an
-empty answer. Now RKLLM.run refuses the prompt itself and records why, and
-the worker sends (WORKER_TASK_ERROR, reason) to the client.
-
-Uses the fake-module harness from test_worker_pipe_guard.py (no NPU, no
-ctypes runtime).
-"""
 import importlib.util
 import multiprocessing
 import sys
@@ -27,8 +13,6 @@ def _fresh_worker_module():
     FakeRKLLM = _install_fakes()
     return FakeRKLLM, _load_worker_module()
 
-
-# --- the worker reports why an inference produced no result -------------------------
 
 def _run_one_inference(worker_mod, task_queue_items):
     task_queue = multiprocessing.Queue()
@@ -81,7 +65,6 @@ def test_aborted_inference_still_reports_finished_not_error(monkeypatch):
     parent, child = multiprocessing.Pipe()
 
     def aborted_run(self, *args):
-        # The client times out mid-inference: its reader sends the abort on its own pipe
         parent.send(worker_mod.WORKER_TASK_ABORT_REQUEST)
         time.sleep(0.2)
 
@@ -100,8 +83,6 @@ def test_worker_error_message_keeps_plain_sentinel_and_ignores_finish_tuple():
     assert worker_mod.worker_error_message((worker_mod.WORKER_TASK_FINISHED, 1, 2, 3, 4)) is None
     assert worker_mod.worker_error_message("a normal token") is None
 
-
-# --- RKLLM.run itself (real rkllm.py, fake runtime) ----------------------------------
 
 def _real_rkllm(monkeypatch, tmp_path, max_context, rkllm_run_returns=0):
     """Load the REAL rkllm.py next to the fakes and build an RKLLM without its
@@ -146,7 +127,7 @@ def test_rkllm_run_rejects_overlong_prompt_without_calling_runtime(monkeypatch, 
     assert calls == [], "the over-long prompt was still handed to the native runtime"
     assert "7216 tokens" in model.last_run_error and "4096 tokens" in model.last_run_error, model.last_run_error
 
-    run_tokens(4096)  # exactly the context length still fits
+    run_tokens(4096)
     assert len(calls) == 1, "a prompt of exactly max_context tokens was rejected"
     assert model.last_run_error is None, "the previous run's error was not cleared"
 

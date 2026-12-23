@@ -85,7 +85,6 @@ def test_worker_domain_reaches_rkllm_as_base_domain_id(monkeypatch):
     args[2] = result_queue
     process.target(*args, **process.kwargs)
 
-    # The fake load failed, so the worker reported the error and returned
     assert result_queue.get_nowait() == worker_mod.WORKER_TASK_ERROR
     assert not bind_errors, f"run_rkllm_worker calls RKLLM with arguments its signature rejects: {bind_errors}"
     assert len(rkllm_calls) == 1

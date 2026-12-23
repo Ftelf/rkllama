@@ -135,7 +135,6 @@ def test_process_alive_after_the_bound_gives_one_warning(env):
     assert "102" in warnings[0]
     assert "101" not in warnings[0]
     assert str(env.worker_mod.ORPHAN_EXIT_WAIT_SECONDS) in warnings[0]
-    # Only the process that is gone counts as reaped.
     reaped = [e[1] for e in env.events if e[0] == "info" and e[1].startswith("Reaped ")]
     assert reaped == ["Reaped 1 orphaned worker(s) from previous run"]
 

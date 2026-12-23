@@ -56,7 +56,7 @@ def _spied(server, monkeypatch, tmp_path, route, handler_name, path, body, model
     calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {"model": "m", **body})
     monkeypatch.setattr(server, "get_property_modelfile",
                         lambda name, key, models: modelfile if key == "ENABLE_THINKING" else "")
-    monkeypatch.setattr(server, "strtobool", lambda value: value.lower() == "true")   # stubbed by the harness
+    monkeypatch.setattr(server, "strtobool", lambda value: value.lower() == "true")
     return calls
 
 
@@ -74,8 +74,6 @@ def _rejected(server, monkeypatch, tmp_path, route, handler_name, path, body):
     assert calls["handler"] == [], "the handler ran although the request was rejected"
     return info.value
 
-
-# --- detection ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("jinja, config, expected", [
     (THINKING_TEMPLATE, None, True),
@@ -137,8 +135,6 @@ def test_an_unreadable_template_file_is_unknown_and_logged(server, monkeypatch, 
     assert server._thinking_capability("m") is None
     assert "Cannot read the chat template of model m" in caplog.text
 
-
-# --- requests ----------------------------------------------------------------------------
 
 @pytest.mark.parametrize("route, handler_name, path, body", ROUTES, ids=ROUTE_IDS)
 def test_no_think_turns_thinking_on_for_a_model_that_can_think(server, monkeypatch, tmp_path, route, handler_name,
@@ -246,11 +242,8 @@ def test_the_400_names_the_model_as_the_client_sent_it(server, monkeypatch, tmp_
     assert err.message == '"library/m" does not support thinking'
 
 
-# --- /api/show ---------------------------------------------------------------------------
-
 @pytest.fixture
 def show_server(monkeypatch, tmp_path):
-    """The server of test_show_context_length.py: its models dir is tmp_path."""
     mod = show_harness._load_server(monkeypatch, tmp_path, show_harness.FakeManager())
     monkeypatch.setattr(mod, "find_rkllm_model_name", lambda model_dir: None)
     monkeypatch.setattr(mod, "extract_model_details", lambda model_file: {})

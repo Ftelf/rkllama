@@ -29,10 +29,7 @@ MODEL = "tiny-gguf"
 PORT = 18123
 
 
-# --- harness ---------------------------------------------------------------------------
-
 class FakeResponse:
-    """Stands in for flask.Response: keeps the body (a generator for streams)."""
     def __init__(self, response=None, status=None, mimetype=None, content_type=None, **kwargs):
         self.response = response
         self.mimetype = mimetype
@@ -55,7 +52,6 @@ class FakeApp:
 
 
 class FakeManager:
-    """WorkerManager stand-in: counts begin/end of requests per model."""
     def __init__(self):
         self.workers = {}
         self.busy = {}
@@ -133,7 +129,7 @@ def _stub_module(monkeypatch, name, **attrs):
 
 
 def _load_server(monkeypatch, tmp_path, manager):
-    import rkllama.config  # real, pure-python
+    import rkllama.config
 
     monkeypatch.setattr(rkllama.config, "is_debug_mode", lambda: False)
     monkeypatch.setattr(rkllama.config, "get_path",
@@ -148,7 +144,6 @@ def _load_server(monkeypatch, tmp_path, manager):
 
     api_pkg = _stub_module(monkeypatch, "rkllama.api")
     api_pkg.__path__ = []
-    # The REAL errors.py (no Flask import), so server.py registers its handler for the real ApiError
     errors_spec = importlib.util.spec_from_file_location("rkllama.api.errors", str(ERRORS))
     errors = importlib.util.module_from_spec(errors_spec)
     monkeypatch.setitem(sys.modules, "rkllama.api.errors", errors)
@@ -204,11 +199,7 @@ def _chat(stream):
                        {"model": MODEL, "stream": stream, "messages": [{"role": "user", "content": "hi"}]})
 
 
-# --- tests -----------------------------------------------------------------------------
-
 def test_model_unloaded_after_busy_mark_answers_500_and_releases_once(server, manager):
-    """Issue #57: the worker entry is gone when the port is looked up. The 500 is an
-    ApiError (issue #70), answered by server.handle_api_error."""
     manager.add_loaded_worker(MODEL, PORT)
     manager.unload_inside_busy_mark = True
 
@@ -247,7 +238,7 @@ def test_stream_proxy_releases_once_after_the_stream_ends(server, manager, monke
 
     response = server.forward_request_to_llama_cpp_worker(_chat(stream=True))
 
-    assert manager.end_calls == 0  # still busy while the client reads the stream
+    assert manager.end_calls == 0
     assert list(response.response) == ["data: one\n", "data: two\n"]
     assert (manager.begin_calls, manager.end_calls, manager.busy[MODEL]) == (1, 1, 0)
 
@@ -276,7 +267,6 @@ def test_stream_proxy_closes_the_upstream_before_the_release(server, manager, mo
 @pytest.mark.parametrize("path", ["/api/chat", "/v1/chat/completions"])
 @pytest.mark.parametrize("stream", [False, True], ids=["non-stream", "stream"])
 def test_connection_error_before_the_answer_is_500_and_releases_once(server, manager, monkeypatch, path, stream):
-    """Issue #73: a stream without a llama-server is an HTTP 500 too, not a 200 stream."""
     manager.add_loaded_worker(MODEL, PORT)
 
     def refuse(url, **kwargs):

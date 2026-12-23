@@ -1,17 +1,3 @@
-"""
-Off-device guard for issue #218: RKLLM.__init__ writes its base_domain_id into
-rkllm_param.extend_param.base_domain_id, the field rkllm_init reads to pick the
-NPU domain of the model.
-
-test_worker_domain_id.py checks that the domain reaches RKLLM.__init__; this
-test checks the other half, inside the constructor. A value of 3 is used
-because 1 is the constructor's default and would hide a constant written there.
-
-Loads the REAL rkllm.py next to the fakes of test_worker_pipe_guard.py (as
-test_prompt_context._real_rkllm does) and replaces the native runtime with a
-stand-in, so the constructor runs unchanged without an NPU. Only rkllm_init
-records what it receives; the other runtime functions are no-ops.
-"""
 import importlib.util
 import sys
 import types
@@ -42,7 +28,6 @@ def test_rkllm_init_passes_base_domain_id_to_the_runtime(monkeypatch, tmp_path):
         init_domains.append(param._obj.extend_param.base_domain_id)
         return 0
 
-    # A fresh no-op function per name: RKLLM.__init__ sets argtypes/restype on each one
     monkeypatch.setattr(rkllm_mod, "rkllm_lib", types.SimpleNamespace(
         rkllm_init=fake_rkllm_init,
         **{name: (lambda *args: 0) for name in (

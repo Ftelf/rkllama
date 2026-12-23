@@ -1,22 +1,3 @@
-"""
-Off-device tests: an unload never cuts a running request short without waiting (issue #101, #85).
-
-Before: the idle expiry, the memory evictions and the unload API stopped a model
-whatever its running requests were doing, so a chat answer was aborted mid-stream
-and the idle clock ran from the start of the request, not from its end.
-
-Now: the idle expiry and the memory evictions skip a busy model; the unload API
-(WorkerManager.unload_when_idle) waits for the running requests of the model, up
-to max_seconds_waiting_worker_response, then stops it anyway; shutdown stays
-immediate. Ending a request restarts the model's idle clock. The expired-model
-fallback never deletes a Worker that replaced the expired one (issue #85). The RKNN
-speech, transcription and translation tasks mark their model busy.
-
-Uses the real WorkerManager of test_model_loading.py (fake workers, no NPU). The
-process part of an unload (_shut_down_worker) is replaced by a recorder, so each
-test sees exactly which workers were stopped. Waiting is polled with bounded joins,
-never fixed sleeps.
-"""
 import logging
 import threading
 import types
@@ -27,11 +8,8 @@ import pytest
 from test_model_loading import env, _loaded
 
 
-# --- helpers ------------------------------------------------------------------
-
 @pytest.fixture
 def stops(env, monkeypatch):
-    """The unloads that reached the process part: (model name, reason)."""
     recorded = []
     monkeypatch.setattr(env.manager, "_shut_down_worker",
                         lambda model_name, worker, timeout, reason: recorded.append((model_name, reason)))
@@ -56,8 +34,6 @@ def _in_thread(call):
 def _expire(env, name):
     env.manager.workers[name].worker_model_info.expires_at = datetime.now() - timedelta(minutes=1)
 
-
-# --- idle expiry: busy models stay, the idle clock runs from the end of a request ------
 
 def test_idle_expiry_skips_a_busy_model(env, stops):
     _loaded(env, "a", 1, 5)
@@ -124,11 +100,9 @@ def test_expiry_does_not_stop_a_model_that_was_refreshed_after_the_snapshot(env,
     assert stops == [] and "a" in env.manager.workers
 
 
-# --- issue #85: the expiry fallback only removes the entry it snapshotted ------------------
-
 def test_expiry_fallback_does_not_delete_a_worker_that_replaced_the_expired_one(env, monkeypatch):
     _loaded(env, "a", 2, 0)
-    replacement = env.manager.workers["a"]  # what a new load of the same model registers
+    replacement = env.manager.workers["a"]
     _loaded(env, "a", 1, 5)
     _expire(env, "a")
 
@@ -166,8 +140,6 @@ def test_expiry_fallback_removes_the_snapshotted_entry_when_the_stop_raised_befo
     assert killed == [worker.process]
 
 
-# --- memory evictions: a busy model stays, an idle one is unloaded ---------------------
-
 MEMORY_EVICTIONS = [
     pytest.param("unload_oldest_models_from_memory", True, "is_memory_available_for_model", id="oldest"),
     pytest.param("unload_oldest_rknn_models_from_memory", False, "is_memory_available_for_rknn_model", id="oldest-rknn"),
@@ -204,7 +176,7 @@ def test_memory_eviction_with_only_busy_models_unloads_nothing(env, stops, monke
     _loaded(env, "a", *_domains(rkllm), 30)
     assert env.manager.begin_request("a")
 
-    _evict(env, monkeypatch, method, rkllm, check)  # returns: the load goes on as before
+    _evict(env, monkeypatch, method, rkllm, check)
 
     assert stops == []
     assert set(env.manager.workers) == {"a"}
@@ -226,8 +198,6 @@ def test_memory_eviction_skips_a_model_that_became_busy_after_the_snapshot(env, 
     assert stops == []
     assert set(env.manager.workers) == {"a"}
 
-
-# --- the unload API waits for running requests -----------------------------------------
 
 def test_unload_when_idle_waits_for_the_running_request_then_stops_once(env, stops):
     _loaded(env, "a", 1, 5)
@@ -253,7 +223,7 @@ def test_unload_when_idle_waits_again_for_a_request_that_started_in_between(env,
     calls = []
 
     def request_starts_first(*args, **kwargs):
-        if not calls:  # the model is idle when the wait ends, then a request marks it busy
+        if not calls:
             assert env.manager.begin_request("a")
         calls.append(args)
         return real(*args, **kwargs)
@@ -313,7 +283,7 @@ def test_unload_when_idle_ends_when_the_model_is_unloaded_meanwhile(env, stops):
     thread.join(0.3)
     assert thread.is_alive()
 
-    env.manager.stop_worker("a", reason="memory")  # e.g. the dead-worker path or another forced stop
+    env.manager.stop_worker("a", reason="memory")
     thread.join(5)
 
     assert not thread.is_alive() and "error" not in outcome, outcome
@@ -321,7 +291,6 @@ def test_unload_when_idle_ends_when_the_model_is_unloaded_meanwhile(env, stops):
 
 
 def test_unload_when_idle_does_not_block_a_load_lock_user_while_waiting(env, stops):
-    """The wait must not hold the load lock: loads of other models would stall behind it."""
     _loaded(env, "a", 1, 5)
     assert env.manager.begin_request("a")
     thread, _ = _in_thread(lambda: env.manager.unload_when_idle("a", reason="api", timeout=30))
@@ -344,8 +313,6 @@ def test_unload_when_idle_does_not_block_a_load_lock_user_while_waiting(env, sto
     thread.join(5)
     assert not thread.is_alive()
 
-
-# --- stop_all: the API waits, shutdown does not ---------------------------------------------
 
 def test_stop_all_for_the_api_waits_for_running_requests(env, stops):
     _loaded(env, "a", 1, 5)
@@ -379,11 +346,8 @@ def test_stop_all_for_a_shutdown_stops_a_busy_model_at_once(env, stops, call):
     assert stops == [("a", "shutdown")]
 
 
-# --- issue #87: _stop_if_idle with a timeout (the kill after a prefill drop) -------------------
-
 @pytest.fixture
 def timed_stops(env, monkeypatch):
-    """The unloads that reached the process part: (model name, reason, timeout)."""
     recorded = []
     monkeypatch.setattr(env.manager, "_shut_down_worker",
                         lambda model_name, worker, timeout, reason: recorded.append((model_name, reason, timeout)))
@@ -411,7 +375,7 @@ def test_stop_if_idle_without_a_timeout_keeps_the_default_graceful_wait(env, tim
 def test_stop_if_idle_with_a_timeout_of_0_keeps_a_busy_model(env, timed_stops):
     _loaded(env, "a", 1, 5)
     worker = env.manager.workers["a"]
-    assert env.manager.begin_request("a")   # another request is running or queued
+    assert env.manager.begin_request("a")
 
     assert not env.manager._stop_if_idle("a", reason="prefill drop", expected=worker, timeout=0)
 
@@ -422,7 +386,7 @@ def test_stop_if_idle_with_a_timeout_of_0_keeps_a_busy_model(env, timed_stops):
 def test_stop_if_idle_with_a_timeout_of_0_keeps_a_worker_that_replaced_the_expected_one(env, timed_stops):
     _loaded(env, "a", 1, 5)
     expected = env.manager.workers["a"]
-    _loaded(env, "a", 2, 0)                 # a new load of the same model meanwhile
+    _loaded(env, "a", 2, 0)
     replacement = env.manager.workers["a"]
 
     assert not env.manager._stop_if_idle("a", reason="prefill drop", expected=expected, timeout=0)
@@ -432,8 +396,6 @@ def test_stop_if_idle_with_a_timeout_of_0_keeps_a_worker_that_replaced_the_expec
 
 
 class _FakeProcess:
-    """A worker process that only exits when it is killed; records the timeouts it was joined with."""
-
     def __init__(self):
         self.alive = True
         self.joins = []
@@ -489,8 +451,6 @@ def test_a_stop_with_the_default_timeout_still_warns_about_a_worker_that_did_not
     assert not any("Killing worker" in line for line in _worker_logs(caplog, logging.INFO))
 
 
-# --- RKNN tasks mark their model busy ------------------------------------------------------------
-
 class _AnsweringQueue:
     """Task queue of a fake RKNN worker: answers the task on its pipe the moment it is queued,
     and notes whether the model was busy then."""
@@ -507,7 +467,7 @@ class _AnsweringQueue:
         self.kept_ends.append(child_conn)
         self.busy_when_queued.append(self.manager.is_busy(self.model_name))
         if self.answer is _CLOSE_WITHOUT_ANSWER:
-            child_conn.close()  # a worker that died: the parent reads EOF
+            child_conn.close()
         elif self.answer is not _NO_ANSWER:
             child_conn.send(self.answer)
 
@@ -546,7 +506,7 @@ def test_rknn_task_marks_the_model_busy_until_the_answer_is_read(env, call):
 def test_rknn_task_releases_the_model_when_the_worker_reports_an_error(env, call):
     queue = _rknn_worker(env, env.worker_mod.WORKER_TASK_ERROR)
 
-    with pytest.raises(RuntimeError, match="failed the .* task"):    # a typed error, not None (issue #25)
+    with pytest.raises(RuntimeError, match="failed the .* task"):
         call(env.manager)
 
     assert queue.busy_when_queued == [True]
@@ -565,7 +525,7 @@ def test_rknn_task_releases_the_model_on_a_response_timeout(env, call, monkeypat
 
     monkeypatch.setattr(env.worker_mod.rkllama.config, "get", get)
 
-    with pytest.raises(TimeoutError):    # a typed error, not None (issue #25)
+    with pytest.raises(TimeoutError):
         call(env.manager)
 
     assert queue.busy_when_queued == [True]
@@ -576,7 +536,7 @@ def test_rknn_task_releases_the_model_on_a_response_timeout(env, call, monkeypat
 def test_rknn_task_releases_the_model_when_reading_the_answer_raises(env, call):
     queue = _rknn_worker(env, _CLOSE_WITHOUT_ANSWER)
 
-    with pytest.raises(RuntimeError, match="failed the .* task") as info:    # issue #25
+    with pytest.raises(RuntimeError, match="failed the .* task") as info:
         call(env.manager)
     assert isinstance(info.value.__cause__, EOFError)
 
@@ -586,11 +546,10 @@ def test_rknn_task_releases_the_model_when_reading_the_answer_raises(env, call):
 
 @pytest.mark.parametrize("call", RKNN_CALLS)
 def test_a_busy_rknn_task_keeps_the_model_from_the_idle_expiry(env, stops, call):
-    """The point of the busy mark: the expiry cannot unload the model under the task."""
     class ExpiringQueue(_AnsweringQueue):
         def put(self, item):
             _expire(env, "tts")
-            env.manager.unload_expired_models()  # runs while the task is queued, the model is busy
+            env.manager.unload_expired_models()
             super().put(item)
 
     _loaded(env, "tts", 0, 1)
@@ -600,8 +559,6 @@ def test_a_busy_rknn_task_keeps_the_model_from_the_idle_expiry(env, stops, call)
 
     assert stops == []
 
-
-# --- stop_all("api"): one shared deadline for all models -------------------------------------
 
 def test_stop_all_for_the_api_shares_one_deadline_between_the_models(env, monkeypatch):
     """Each model gets what is left of max_seconds_waiting_worker_response, so /unload_models
@@ -625,15 +582,10 @@ def test_stop_all_for_the_api_shares_one_deadline_between_the_models(env, monkey
     assert budgets == [("a", "api", 0.5), ("b", "api", 0.1)]
 
 
-# --- routes: every API unload goes through unload_when_idle ----------------------------------
-
 from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server
 
 
 class _UnloadSpyManager(FakeManager):
-    """Stand-in for the server's WorkerManager: every model is loaded; unloads are recorded,
-    and an immediate stop_worker from a route fails the test."""
-
     def __init__(self):
         super().__init__()
         self.unloads = []

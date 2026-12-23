@@ -33,7 +33,6 @@ def ask(monkeypatch, tmp_path):
 
 
 def stream(ask, path, **fields):
-    """The chunks of a stream. It must end with one [DONE]."""
     status, text = ask(path, {**TEXT[path], "stream": True, **fields})
     *chunks, done, end = text.split("\n\n")
     assert (status, done, end) == (200, "data: [DONE]", "")

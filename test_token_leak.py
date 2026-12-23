@@ -1,20 +1,3 @@
-"""
-Off-device regression tests for the last token of an answer leaking into the
-next one (Ftelf/rkllama#19).
-
-The RKLLM callback appends tokens to the module-level list global_text from the
-model thread; run_rkllm_worker drains that list, then join()s the thread with a
-short timeout. A token appended after the drain but before the thread ends was
-never sent: the loop saw the thread finished and exited, the token stayed in
-global_text, and the next inference sent it first (seen on RK3588 hardware:
-' NameThe capital of France is Paris.').
-
-The race is made deterministic with a fake thread whose join() runs the whole
-model run, so every token is appended after the loop's first drain.
-
-Uses the fake-module harness from test_worker_pipe_guard.py (no NPU, no
-ctypes runtime).
-"""
 import multiprocessing
 import sys
 import threading
@@ -45,8 +28,6 @@ class _RunInsideJoinThread:
 
 
 def _worker_with_late_tokens(monkeypatch, answers):
-    """Worker module whose fake RKLLM.run appends the next answer's tokens and its
-    metrics, one answer per call."""
     FakeRKLLM = _install_fakes()
     worker_mod = _load_worker_module()
     callback = sys.modules["rkllama.api.callback"]
@@ -65,7 +46,6 @@ def _worker_with_late_tokens(monkeypatch, answers):
 
 
 def _run_inferences(worker_mod, n_requests):
-    """Run n inference requests, then unload; return the text each client received."""
     task_queue = multiprocessing.Queue()
     parents = []
     for _ in range(n_requests):
@@ -104,8 +84,6 @@ def test_a_cut_answer_leaves_no_token_for_the_next_request(monkeypatch):
 
 
 def test_tokens_left_from_an_earlier_run_are_not_sent(monkeypatch):
-    """An aborted or failed run can leave tokens in global_text; the next answer
-    must start with its own first token."""
     worker_mod, callback = _worker_with_late_tokens(monkeypatch, [["The capital", " is Paris."]])
     callback.global_text[:] = [" stale"]
     assert _run_inferences(worker_mod, 1) == ["The capital is Paris."]

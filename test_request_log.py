@@ -1,14 +1,3 @@
-"""
-Off-device tests for issue #29, server side: the start and end line of a request.
-
-One request to an rkllm model (chat, generate, embed) logs one start line and one
-end line with the same id (logger ``rkllama.request``), whatever its outcome.
-Log lines only: no test here may need a behaviour change. The worker and manager
-lines are in test_request_log_worker.py.
-
-The REAL server_utils.py runs with a scripted fake worker pipe (test_tool_calls.py), so
-every outcome is exercised in each of the four pipe-reading loops and the embed loop.
-"""
 import logging
 import re
 import sys
@@ -25,8 +14,6 @@ END = re.compile(r"request (?P<id>[0-9a-f]{8}) end outcome=(?P<outcome>[a-z ]+) 
                  r"(?: prompt_tokens=(?P<prompt_tokens>\d+) prompt_ms=(?P<prompt_ms>\d+) answer_ms=(?P<answer_ms>\d+)"
                  r" tokens_per_second=(?P<per_second>\d+\.\d\d|-))?")
 
-
-# --- the server side: start and end lines -----------------------------------------------
 
 class ScriptedPipe:
     """A worker pipe that replays ``tokens`` and then ``ending``; ``ending`` is one of
@@ -123,7 +110,6 @@ def request_lines(caplog):
 
 
 def one_start_and_one_end(caplog):
-    """(start, end) of the one request that ran: exactly one of each, the same id."""
     lines = request_lines(caplog)
     starts = [START.fullmatch(line) for line in lines if " start " in line]
     ends = [END.fullmatch(line) for line in lines if " end " in line]
@@ -151,7 +137,7 @@ def generate(sm, manager, stream, options=None, openai=False, **kwargs):
 
 def drain(result, stream):
     """Read a response to its end (a stream is a generator that only runs when read)."""
-    if stream and not isinstance(result, tuple):   # a tuple: the error answer of a stream that never started
+    if stream and not isinstance(result, tuple):
         return list(result.get_data())
     return result
 
@@ -187,7 +173,6 @@ def run_loop(sm, name, stream, manager, options=None):
 ])
 def test_one_start_and_one_end_line_per_outcome(sm, caplog, name, stream, case, ending, final, options, outcome, tokens):
     manager = ScriptedManager([], ending, final or (FINISHED, 0, 0, 0, 0))
-    # the answer tokens: count them so "tokens" can be checked where the worker did not say
     manager.tokens = ["x"] * int(tokens) if tokens.isdigit() and ending == "finished" else []
     run_loop(sm, name, stream, manager, options)
 
@@ -207,7 +192,6 @@ def test_one_start_and_one_end_line_per_outcome(sm, caplog, name, stream, case, 
 ])
 @pytest.mark.parametrize("openai", [False, True], ids=["api", "v1"])
 def test_the_end_line_has_the_speed_of_a_finished_run(sm, caplog, name, stream, final, speed, openai):
-    """Issue #102: the values that left the usage of /v1. After tokens=, so older readers still work."""
     handler = chat if name == "chat" else generate
     drain(handler(sm, ScriptedManager(["a"], "finished", final), stream, openai=openai), stream)
 
@@ -228,8 +212,6 @@ def test_the_end_line_of_a_run_without_stats_has_no_speed(sm, caplog, name, stre
 @pytest.mark.parametrize("name, stream", LOOPS, ids=LOOP_IDS)
 @pytest.mark.parametrize("read", [0, 2], ids=["no-token", "two-tokens"])
 def test_timeout_is_an_outcome_and_logs_the_tokens_read_before_it(sm, caplog, name, stream, read):
-    """Issue #44: tokens of a timed-out request = answer tokens read before the timeout,
-    0 when none came; the timeout itself is never counted and never unknown."""
     manager = ScriptedManager(["a"] * read, "timeout")
     run_loop(sm, name, stream, manager)
 
@@ -251,7 +233,6 @@ def test_client_that_leaves_a_stream_is_logged_once_with_the_tokens_seen(sm, cap
     start, end = one_start_and_one_end(caplog)
     assert end["outcome"] == "client gone", request_lines(caplog)
     assert end["tokens"].isdigit() and 0 < int(end["tokens"]) < 50, request_lines(caplog)
-    # a second close() or a late garbage collection must not add a line
     stream.close()
     assert len(request_lines(caplog)) == 2
 
@@ -295,8 +276,6 @@ def test_embed_logs_one_start_and_one_end(sm, caplog, ending, outcome):
 
 
 class EmbedThenTimeoutManager(ScriptedManager):
-    """Embeds the first ``embedded`` inputs (3 tokens each), then the next one times out."""
-
     def __init__(self, embedded):
         super().__init__([], "finished")
         self.embedded = embedded
@@ -309,8 +288,6 @@ class EmbedThenTimeoutManager(ScriptedManager):
 
 @pytest.mark.parametrize("embedded, tokens", [(0, "0"), (1, "3"), (2, "6")])
 def test_a_timed_out_embed_logs_the_input_tokens_of_the_entries_embedded_before_it(sm, caplog, embedded, tokens):
-    """Issue #44: a list whose entry number embedded+1 times out logs the input tokens
-    of the entries embedded before it, 0 when the first one timed out."""
     manager = EmbedThenTimeoutManager(embedded)
     sm.variables.worker_manager_rkllm = manager
     _, code = answer_of(sm, lambda: sm.EmbedEndpointHandler.handle_request("qwen-test", ["one", "two", "three"]))
@@ -324,10 +301,10 @@ def test_a_timed_out_embed_logs_the_input_tokens_of_the_entries_embedded_before_
 def test_embed_with_a_dead_worker_ends_as_worker_dead(sm, caplog):
     manager = EmbeddingManager([], "dead")
     sm.variables.worker_manager_rkllm = manager
-    with pytest.raises(sm.ApiError) as raised:     # issue #69: the server answers it as 500 {"error": ...}
+    with pytest.raises(sm.ApiError) as raised:
         sm.EmbedEndpointHandler.handle_request("qwen-test", "text")
     assert raised.value.status == 500
-    assert raised.value.message == "the worker exited"   # str(e), as the route's catch-all answered before
+    assert raised.value.message == "the worker exited"
     assert isinstance(raised.value.__cause__, EOFError)
     _, end = one_start_and_one_end(caplog)
     assert end["outcome"] == "worker dead", request_lines(caplog)
@@ -416,8 +393,6 @@ def test_trace_without_an_outcome_ends_as_error(caplog):
     _, end = one_start_and_one_end(caplog)
     assert end["outcome"] == "error" and end["tokens"] == "-"
 
-
-# --- no user content in the new lines ---------------------------------------------------
 
 MARKER = "SECRET-MARKER-4711"
 
