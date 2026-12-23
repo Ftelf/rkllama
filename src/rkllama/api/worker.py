@@ -944,7 +944,6 @@ class ModelSlotsBusy(RuntimeError):
     running requests. Temporary; the client can retry later."""
 
 
-# Class to manage the workers for RKLLM models
 class WorkerManager:
     def __init__(self):
         self.workers = {}  #  (name -> Worker)
@@ -980,14 +979,8 @@ class WorkerManager:
         # returns None or an error message. The server registers load_model.
         self._model_loader = None
 
-        # Reap any orphaned workers left behind by a previous rkllama run
-        # (e.g. SIGKILL, power loss). Without this, restarting the server
-        # would leave NPU memory occupied until the host reboots.
         _kill_orphaned_workers()
 
-        # Ensure clean shutdown: on SIGTERM/SIGINT/atexit, stop all workers
-        # so NPU memory is freed. Combined with PR_SET_PDEATHSIG in each
-        # worker, this covers graceful and ungraceful shutdowns.
         atexit.register(self.stop_all)
         try:
             signal.signal(signal.SIGTERM, self._handle_shutdown_signal)
@@ -997,7 +990,6 @@ class WorkerManager:
             # can spawn us in a secondary thread. Atexit still covers it.
             pass
 
-        # Start the monitor of running models
         self.start_models_monitor()
 
     def _handle_shutdown_signal(self, signum, frame):
@@ -1008,51 +1000,32 @@ class WorkerManager:
             sys.exit(0)
 
     def start_models_monitor(self, interval=60):
-        """
-        Start a threat to monitor expired models to unload them from memory
-        
-        Args:
-            interval: Interval between check
-        """
         def execute():
             while True:
                 try:
-                    # Wait for the next execution
-                    time.sleep(interval)  # Check every 60 seconds expired models
+                    time.sleep(interval)
 
-                    # Reap any workers whose process died unexpectedly (e.g.
-                    # segfault, OOM kill) while the parent is still alive.
-                    # Without this, api/ps would keep reporting a "loaded"
-                    # model that has no real process backing it.
                     self.reap_dead_workers()
 
-                    # Call the process to unload expired models
                     self.unload_expired_models()
 
-                    # Call the process to clear old cache prompts
                     self.clear_old_cache_prompts()
 
                 except Exception as e:
                     logger.error(f"Exception in monitor models: {e}")
  
-        # Iniciar el hilo como daemon (no bloquea al final del programa)
         thread = threading.Thread(target=execute, daemon=True)
         thread.start()
         logger.info("Models Monitor running.")
 
 
     def is_process_alive(self, process):
-        " Check the type of the process to validate if it is alive"
 
-        # Check the type of the process
         if isinstance(process, subprocess.Popen):
-            # CHeck the poll for the Popen object
             poll = process.poll()
             if poll is None:
-                # Still running
                 return True
             else:
-                # Not alive
                 return False
         
         else:
@@ -1060,35 +1033,26 @@ class WorkerManager:
 
 
     def kill_process(self, process):
-        " Kill a proces of the worker mannager"
 
-        # Normal kill process
         process.kill()
 
-        # Wait for the kill for prevent zombie
         self.join_process(process, timeout=5) 
 
 
     def get_process_exitcode(self, process):
-        " Check the type of the process to validate his exit code"
         
-        # Check the type of the process to search the exit code
         exitcode = process.returncode if isinstance(process, subprocess.Popen) else process.exitcode
 
-        # Check the type of the process
         if isinstance(process, subprocess.Popen):
             exitcode = process.returncode
         else:
             exitcode = process.exitcode
 
-        # Return the exit code
         return exitcode
 
 
     def join_process(self, process, timeout = None):
-        " Check the type of the process to join/wait"
         
-        # Check the type of the process
         if isinstance(process, subprocess.Popen):
             process.wait(timeout=timeout)
         else:
@@ -1141,7 +1105,6 @@ class WorkerManager:
         entry stays and the flag is cleared."""
         proc = worker.process
         if not isinstance(proc, int) and worker.pipe_closed_without_result and self.is_process_alive(proc):
-            # A killed worker closes its pipes about a second before it can be reaped
             self.join_process(proc, timeout=DEAD_WORKER_EXIT_WAIT_SECONDS)
             if self.is_process_alive(proc):
                 logger.error(
@@ -1151,7 +1114,6 @@ class WorkerManager:
                 worker.pipe_closed_without_result = False
                 return
         if isinstance(worker.process, int):
-            # No process to join (see _is_worker_dead)
             logger.warning(
                 "Worker for model '%s' has no process (process=%s, its load started none); "
                 "cleaning up stale entry.",
@@ -1163,7 +1125,6 @@ class WorkerManager:
                 "cleaning up stale entry.",
                 model_name, self.get_process_exitcode(worker.process),
             )
-            # Reap the zombie if it's still in the process table
             try:
                 self.join_process(worker.process, timeout=1)
             except Exception as e:
@@ -1176,7 +1137,6 @@ class WorkerManager:
             if self.workers.get(model_name) is worker:
                 logger.info("Unloading model %s (reason: dead worker)", clean(model_name))
                 del self.workers[model_name]
-                # Its NPU domain is free now: wake loads waiting for one
                 self._state_changed_locked()
 
     def unload_expired_models(self) -> int | None:
@@ -1194,7 +1154,6 @@ class WorkerManager:
                 if now > worker.worker_model_info.expires_at and not self.is_busy(model)
             ]
 
-        # Unload/stop the expired model
         for model_name, worker in expired_models:
             logger.info(f"Detected expired model: {model_name}")
             try:
@@ -1229,38 +1188,27 @@ class WorkerManager:
 
     def clear_old_cache_prompts(self) -> int | None:
 
-        # Files to _delete
         files_to_delete = []
 
-        # Loop over the all the models (not only the running ones)
         for model in os.listdir(rkllama.config.get_path("models")):
 
-            # Get the model cache dir
             model_cache_dir = os.path.join(rkllama.config.get_path("models"), model, "cache")
 
-            # Loop the prompt cache directory if exists
             if os.path.exists(model_cache_dir) and os.path.isdir(model_cache_dir):
 
-                # Loop through all files in the directory
                 for filename in os.listdir(model_cache_dir):
 
-                    # Get the prompt cache file
                     file_path = os.path.join(model_cache_dir, filename)
                     
-                    # Check if it's a file and modified more than configured days ago
                     if os.path.isfile(file_path):
 
-                        # Get Modification date of the prompt file
                         last_modified = os.path.getmtime(file_path)
                             
-                        # CHeck if older thn the expected
                         if (time.time() - last_modified) > int(rkllama.config.get('model', 'max_days_prompt_cache')) * 86400:
                             logger.info(f"Prompt Cache file {filename} from model {model} is older than {int(rkllama.config.get('model', 'max_days_prompt_cache'))} days.")
                             files_to_delete.append(file_path)
 
-        # Loop over the prompt cache files to delete
         for prompt_file in files_to_delete:
-            # Remove the file
             logger.info(f"Deleting Prompt Cache file {prompt_file}...")
             os.remove(prompt_file)
 
@@ -1276,20 +1224,15 @@ class WorkerManager:
         Returns:
             list: The free domain ids; empty if all are taken.
         """
-        # Get all used base domain ids
         used_base_domain_ids = [domain for model in self.workers.keys() for domain in self.workers[model].worker_model_info.base_domain_id]
 
-        # Get the max id of a domain base:
         max_domain_id = int(rkllama.config.get("model", "max_number_models_loaded_in_memory"))
 
         if highest_first:
-            # From the highest to the lowest
             candidates_range = range(max_domain_id, 0, -1)
         else:
-            # From the lowest to the highest
             candidates_range = range(1, max_domain_id + 1)
         
-        # Keep the ones no worker uses
         available_domains = []
         for candidate in candidates_range:
             if candidate not in used_base_domain_ids:
@@ -1321,12 +1264,6 @@ class WorkerManager:
         return worker.worker_model_info.num_ctx if worker else None
 
     def exists_model_loaded(self, model_name: str) -> bool:
-        """
-        Check if a model with the given model_name exists in the dict of workers
-        Args:
-            model_name (str): Model name to check if already loaded in memory.
-        
-        """
         return model_name in self.workers.keys()
 
 
@@ -1351,7 +1288,6 @@ class WorkerManager:
             with self._load_lock:
                 with self._workers_cond:
                     if model_name in self.workers:
-                        # A concurrent request loaded it while this one waited
                         return True
                 if is_rkllm_model(model_name) or is_gguf_model(model_name):
                     # The available domain ids for the RKLLM/GGUF process (unloads an idle model if all are taken)
