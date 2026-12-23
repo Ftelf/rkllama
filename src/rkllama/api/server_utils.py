@@ -7,7 +7,7 @@ import logging
 import hashlib
 import base64
 import os
-import re  # Add import for regex used in JSON extraction
+import re
 import socket
 import rkllama.api.variables as variables
 from .worker import worker_error_message, WORKER_TASK_ERROR
@@ -21,10 +21,8 @@ from .request_log import (RequestTrace, NULL_TRACE, traced_stream, outcome_of_fi
                           TIMED_OUT, WORKER_DEAD, ERROR, FINISHED, CLIENT_GONE)
 import rkllama.config
 
-# Check for debug mode using the improved method from config
 DEBUG_MODE = rkllama.config.is_debug_mode()
 
-# Set up logging based on debug mode
 logging_level = logging.DEBUG if DEBUG_MODE else logging.INFO
 logging.basicConfig(
     level=logging_level,
@@ -48,7 +46,6 @@ CLIENT_GONE_STATUS = 499
 
 
 def worker_timeout_message(model_name, timeout):
-    """The text of the worker timeout error (HTTP answer and stream error line alike)."""
     return (f"The worker of model '{model_name}' did not answer within {timeout} seconds "
             f"(max_seconds_waiting_worker_response). The model may still be busy with a long input: "
             f"try again later, or raise the limit.")
@@ -160,10 +157,9 @@ def _peer_closed(sock):
         return False
 
 
-# What wait_for_worker_message found
-WAIT_MESSAGE = "message"           # a worker message is ready to be received
-WAIT_TIMEOUT = "timeout"           # none came within the timeout
-WAIT_CLIENT_GONE = "client gone"   # the client closed its connection first
+WAIT_MESSAGE = "message"
+WAIT_TIMEOUT = "timeout"
+WAIT_CLIENT_GONE = "client gone"
 
 
 def wait_for_worker_message(parent_pipe, timeout, check_ready=False):
@@ -195,7 +191,6 @@ def wait_for_worker_message(parent_pipe, timeout, check_ready=False):
             return WAIT_MESSAGE
 
 
-# The unload reason of a worker killed because the client of its long prefill left (issue #87)
 PREFILL_DROP_UNLOAD_REASON = "prefill drop"
 
 # The prefill drop of the current request (issue #87): _with_loaded_model sets a fresh dict for each
@@ -250,7 +245,7 @@ def client_left_nonstream_error(parent_pipe, model_name, trace, tokens_read, sta
     ``prompt_tokens`` is the token count of the prompt, None when unknown."""
     parent_pipe.request_abort()
     trace.set_outcome(CLIENT_GONE)
-    trace.tokens = tokens_read  # answer tokens read before the drop
+    trace.tokens = tokens_read
     logger.info(f"The client of model {model_name} disconnected {time.time() - started:.1f} s into a non-stream "
                 f"request, after {tokens_read} answer tokens: request aborted")
     if tokens_read == 0:
@@ -287,14 +282,13 @@ def wait_for_first_message(parent_pipe, model_name, trace, prompt_tokens=None):
         return first_message, None
     parent_pipe.request_abort()
     trace.set_outcome(TIMED_OUT)
-    trace.tokens = 0  # no answer token came, never the timeout itself (issue #44)
+    trace.tokens = 0
     logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
     parent_pipe.close()
     raise worker_timeout_error(model_name, timeout)
 
 
 def embed_too_long_message(n_tokens, fit, context_length):
-    """The error text for an embedding input that does not fit and may not be truncated."""
     return (f"The input has {n_tokens} tokens, more than the {fit} tokens that fit the model's context length "
             f"of {context_length} tokens (the runtime adds its prompt template). Shorten the input, or leave "
             f"truncate on to cut its end.")
@@ -404,7 +398,6 @@ def _with_loaded_model(endpoint):
 
 
 class RequestWrapper:
-    """A class that mimics Flask's request object for custom request handling"""
     def __init__(self, json_data, path="/"):
         self.json = json_data
         self.path = path
