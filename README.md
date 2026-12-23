@@ -550,6 +550,7 @@ The structure of a GGUF model is similar to rkllm models. You need a folder with
    rkllama starts llama-server with these defaults. A value in config.ini replaces them. Variables that you set on the container or on the rkllama process do not reach llama-server.
 
    - One slot (`LLAMA_ARG_N_PARALLEL=1`): llama-server answers one request at a time, and other requests to the model wait. A request that gets nothing from llama-server for 120 s fails with HTTP 500. With more slots, rk-llama.cpp (tested at commit `e1862168d`) can answer overlapping requests to a Qwen3.5 model with wrong text and no error, or crash. Granite 350M and Gemma 3 1B gave correct text in a short test. To allow parallel requests, set `parallel = -1` in `[ARGS]`. llama-server then chooses the number of slots itself. Send two requests at the same time, several times, and compare the answers with those of single requests. If an answer is wrong, remove the line and unload the model. With a fixed number, such as `parallel = 4`, the slots divide the context between them. To let them share the full context, also add `kv-unified =`.
+   - One memory arena (`MALLOC_ARENA_MAX=1`): rk-llama.cpp can read past the end of an NPU buffer, also for a single request, and llama-server then crashes. This setting makes the crash unlikely, but it is still possible. To use another value, set `MALLOC_ARENA_MAX` in `[ENV]`.
 
    Some examples of config.ini files:
 
