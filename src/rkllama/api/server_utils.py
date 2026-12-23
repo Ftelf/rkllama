@@ -368,13 +368,12 @@ class RequestWrapper:
 class EndpointHandler:
     @staticmethod
     def prompt_context_error(prompt_tokens, options, loaded_context_length=None):
-        """Return an error message if the tokenized prompt does not fit the context length
-        the model is loaded with, else None. Same check as RKLLM.run, done earlier.
+        """The error text if the prompt has more tokens than the context length, else None. RKLLM.run
+        makes the same check, but only when the task runs.
 
-        The context length is fixed when the model loads (rkllm_init), so a loaded model's
-        value (loaded_context_length) wins over the request's num_ctx: a request asking for a
-        different num_ctx neither shrinks nor grows the context of a model already loaded.
-        The request's num_ctx is used only when the model's value is unknown."""
+        rkllm_init fixes the context length when the model loads, so ``loaded_context_length`` wins
+        over a larger or smaller num_ctx of ``options``. None means that the length is not known. Then
+        the num_ctx of ``options`` counts, or its default."""
         try:
             requested = context_length_from_options(options)
         except (TypeError, ValueError):
@@ -391,9 +390,8 @@ class EndpointHandler:
 
     @staticmethod
     def receive_worker_message(parent_pipe):
-        """Receive the next message from a worker pipe. A worker that closed the pipe
-        without its final message (crash, killed) becomes an error report instead of
-        an EOFError escaping into the response generator."""
+        """The next message of the worker. If the worker died or closed the pipe without a final
+        message, returns an error report (worker_error_message) and does not raise."""
         try:
             return parent_pipe.recv()
         except (EOFError, OSError):
@@ -402,10 +400,12 @@ class EndpointHandler:
     
     @staticmethod
     def prepare_prompt(model_name, messages, system="", tools=None, enable_thinking=False, images= None):
-        """Prepare prompt with proper system handling"""
+        """Returns (token ids, name of the prompt cache file, rendered text). If the chat template
+        contains ``raise_exception('System role not supported')``, ``system`` is dropped without a log
+        line."""
 
         tokenizer = EndpointHandler.get_tokenizer(model_name)
-        # Without a template it is None: apply_chat_template below then raises an error that says so
+        # None if the tokenizer has no chat template. apply_chat_template then raises an error for it
         template = tokenizer.chat_template
         supports_system_role = not (isinstance(template, str)
                                     and "raise_exception('System role not supported')" in template)
@@ -418,10 +418,8 @@ class EndpointHandler:
         if images:
             prompt_messages = EndpointHandler.add_image_tag_to_last_user_message(prompt_messages,len(images))
 
-        # The "thinking" of an assistant message that a client sends back (Ollama's field) is the
-        # reasoning_content that chat templates read (Qwen3.5: chat_template.jinja, "message.reasoning_content
-        # is string"), so the template still renders the reasoning of the turns of a tool loop. Copies:
-        # the caller's messages stay as they are
+        # A client sends the reasoning of an earlier answer back as thinking (Ollama api/types.go,
+        # Message). The chat template of Qwen3.5 reads it as reasoning_content (chat_template.jinja)
         prompt_messages = [{**message, "reasoning_content": message["thinking"]}
                            if message.get("role") == "assistant" and message.get("thinking")
                            and not message.get("reasoning_content") else message
@@ -442,8 +440,9 @@ class EndpointHandler:
     
     @staticmethod
     def raw_prompt_tokens(model_name, prompt):
-        """The runtime adds no BOS token to token input, so the tokenizer must add it. The text of the
-        client can already start with one: several at the start become one."""
+        """The tokens of a prompt that gets no chat template. With RKLLM runtime 1.3.1 on RK3588, the
+        runtime adds no BOS token to token input, so the tokenizer adds it. If the text of the client
+        already starts with BOS tokens, only one stays."""
         tokenizer = EndpointHandler.get_tokenizer(model_name)
         tokens = tokenizer(prompt, add_special_tokens=True)["input_ids"]
         bos = tokenizer.bos_token_id
@@ -487,7 +486,8 @@ class EndpointHandler:
 
     @staticmethod
     def calculate_durations(start_time, prompt_eval_time, current_time=None):
-        """Calculate duration metrics for responses"""
+        """Durations in nanoseconds. ``load`` is a fixed value and not a measurement. The chat and
+        generate handlers replace ``prompt_eval`` and ``eval`` with the times of the worker."""
         if not current_time:
             current_time = time.time()
             
@@ -509,15 +509,9 @@ class EndpointHandler:
 
     @staticmethod
     def build_prompt_chat_session_file_id(messages, hash_len=50):
-        """
-        Generate a deterministic file ID for a prompt chat session.
-
-        The ID is based on the first two messages of the chat (or the first one
-        if only one exists) and includes a 3-digit padded message count.
-
-        Example output:
-            ksdfJld38dh4k887fJgfKnjsd38j4ss99djP8sd9LmQa21_005
-        """
+        """The name of the prompt cache file for this turn of a chat: a hash of the system and user
+        messages among the first two, and the message count. RKLLM.run reads the count from the last
+        three characters. Chats with the same start and the same message count get the same name."""
 
         if not messages:
             raise ValueError("messages list cannot be empty")
@@ -545,8 +539,9 @@ class EndpointHandler:
 class ChatEndpointHandler(EndpointHandler):
     @staticmethod
     def format_streaming_chunk(model_name, token, is_final=False, metrics=None, format_data=None, tool_calls=None, thinking=None):
-        """Format a streaming chunk for chat endpoint. ``thinking`` is the thinking text of the
-        chunk; the field is left out when it is empty (Ollama api/types.go, Message.Thinking omitempty)"""
+        """One line of a streamed answer. With ``tool_calls``, ``token`` is the list of the calls and
+        not a text, except in the final chunk, which ignores ``token``. ``thinking`` is left out if it
+        is empty (Ollama api/types.go, Message.Thinking, omitempty)."""
         chunk = {
             "model": model_name,
             "created_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
@@ -567,7 +562,8 @@ class ChatEndpointHandler(EndpointHandler):
             
         
         if is_final:
-            # Also after a tool call, as in Ollama: only /v1 has the reason tool_calls
+            # Also after a tool call (Ollama server/routes.go, ChatHandler). Only /v1 turns stop into
+            # tool_calls (_finish_reason_after_tool_call)
             chunk["done_reason"] = (metrics or {}).get("done_reason", "stop")
             if metrics:
                 chunk.update({
@@ -583,8 +579,10 @@ class ChatEndpointHandler(EndpointHandler):
     
     @staticmethod
     def format_complete_response(model_name, complete_text, metrics, format_data=None, thinking=None):
-        """Format a complete non-streaming response for chat endpoint. ``thinking`` is the thinking
-        text of the answer, left out when empty (Ollama api/types.go, Message.Thinking omitempty)"""
+        """If ``format_data`` has cleaned_json, it replaces ``complete_text`` as the content: the JSON
+        of a request with ``format``, or the content beside the tool calls, which is empty if all calls
+        have the JSON form. ``thinking`` is left out if it is empty (Ollama api/types.go,
+        Message.Thinking, omitempty)."""
         response = {
             "model": model_name,
             "created_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
@@ -614,9 +612,9 @@ class ChatEndpointHandler(EndpointHandler):
     @classmethod
     @_with_loaded_model("chat")
     def handle_request(cls, model_name, messages, system="", stream=True, format_spec=None, options=None, tools=None, enable_thinking=False, images=None, _trace=None):
-        """Process a chat request with proper format handling. Answers in Ollama's format; the route
-        converts a /v1 answer (format_utils.openai_answer). ``messages`` None only loads the model;
-        an empty list does not, because the route takes a system message out of the list."""
+        """If ``messages`` is None, only load the model (Ollama server/routes.go, ChatHandler). An
+        empty list is a normal request: the route takes the system messages out of the list, so a
+        request with only system messages gives one."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         if messages is None:
@@ -638,9 +636,8 @@ class ChatEndpointHandler(EndpointHandler):
         if not images:    
             final_prompt, prompt_cache_file, prompt_text = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images)
 
-            # Reject an over-long prompt before the response starts: a client gets an HTTP error it
-            # can show, while an error line inside an already started 200 stream is dropped by some
-            # clients (Open WebUI shows an empty answer)
+            # Before the response starts, so the client gets an HTTP 400. For an error line in a
+            # started stream, Open WebUI 0.13.3 shows an empty answer
             context_error = cls.prompt_context_error(final_prompt, options,
                                                      variables.worker_manager_rkllm.loaded_context_length(model_name))
             if context_error:
@@ -651,6 +648,8 @@ class ChatEndpointHandler(EndpointHandler):
             if DEBUG_MODE:
                 logger.debug(f"Multimodal request detected. Skipping tokenization.")
             
+            # The runtime gets a prompt with images as text. Neither this handler nor RKLLM.run
+            # compares its length with the context length
             _ , prompt_cache_file , final_prompt = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images)
             prompt_text = final_prompt
         
@@ -667,12 +666,13 @@ class ChatEndpointHandler(EndpointHandler):
             
     @classmethod
     def handle_streaming(cls, model_name, final_prompt, format_spec, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text):
-        """Handle streaming chat response. Returns the stream, or a (response, status) tuple
-        if the client left before the stream started; raises the worker timeout error
-        (ApiError) if the worker sent nothing before the stream started. ``prompt_text`` is the
-        rendered chat prompt (for a text-only request final_prompt holds its tokens; with images
-        final_prompt is this same text): with thinking on, whether it ends
-        with the opening think tag decides how the answer is split (new_thinking_parser)."""
+        """Returns the streamed Response, or a (response, status) tuple if the client left before the
+        first message of the worker. Raises the worker timeout error if that message does not come in
+        time.
+
+        ``prompt_text`` is the rendered prompt. ``final_prompt`` holds its tokens, or the same text for
+        a request with images. With thinking on, the end of ``prompt_text`` decides whether the answer
+        starts as thinking (new_thinking_parser)."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         if not images:
@@ -703,18 +703,20 @@ class ChatEndpointHandler(EndpointHandler):
             
             thread_finished = False
 
-            max_token_to_wait_for_tool_call = 100 if tools else 1 # Max tokens to wait for tool call definition
+            # With tools, the answer tokens before this count are held back and searched for a
+            # <tool_call> tag. If the count is reached without one, the answer goes out as text, also
+            # with a later tag
+            max_token_to_wait_for_tool_call = 100 if tools else 1
             tool_calls = False
             tag_index = None
             
             think_parser = new_thinking_parser(enable_thinking, prompt_text)
-            response_tokens = [] # What goes to the client: one or two (thinking, answer) pairs for each token that gave text
-            final_response_tokens = [] # The answer text of those pairs
-            sent = 0 # How many of response_tokens are already sent to the client
+            response_tokens = [] # (thinking, answer) pairs for the client
+            final_response_tokens = [] # The answer texts. They count for the hold
+            sent = 0 # How many of response_tokens are sent
 
             def flush(tool_calls=None, upto=None):
-                # Send the tokens not sent yet, each token once (issue #192); with upto only those
-                # before response_tokens[upto]
+                # Send each pair that is not sent yet. With ``upto``, only those before that index
                 nonlocal sent
                 end = len(response_tokens) if upto is None else upto
                 while sent < end:
@@ -736,12 +738,10 @@ class ChatEndpointHandler(EndpointHandler):
                     trace.set_outcome(TIMED_OUT)
                     logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                     parent_pipe.close()
-                    # The stream has started (status 200 is sent): end it with an error line and no final
-                    # chunk, so the client cannot take it for a finished answer (Ollama errors.mdx,
-                    # "Errors that occur while streaming"), after the tokens it still held back (issue #100):
-                    # with a pending tool call only the text before the token that holds the <tool_call>
-                    # tag; the tag and what follows are dropped (only when one token holds the whole
-                    # tag: a tag split over several tokens is not detected, its tokens go out as text)
+                    # The status 200 can no longer change, so the stream ends with an error line and no
+                    # final chunk (Ollama docs/api/errors.mdx, "Errors that occur while streaming").
+                    # The held pairs go out first, but not the one with the <tool_call> tag and those
+                    # after it
                     yield from flush(upto=tag_index)
                     yield f"{json.dumps({'error': worker_timeout_message(model_name, timeout)})}\n"
                     return
@@ -772,19 +772,21 @@ class ChatEndpointHandler(EndpointHandler):
                         prompt_eval_time = time.time()
 
                     if think_parser is None:
-                        # A lone </think> token is no answer token (it does not count toward the tool-call hold and is not searched for tool calls)
+                        # A lone </think> does not count for the hold, and is not searched for calls
                         parts = [("", token, token != "</think>")]
                     else:
                         thinking_text, answer_text = think_parser.add_content(token)
                         if tools and thinking_text and answer_text:
-                            # The thinking goes out now; the answer enters the hold for a tool call
+                            # The thinking goes out now, and the answer enters the hold
                             parts = [(thinking_text, "", False), ("", answer_text, True)]
                         else:
                             parts = [(thinking_text, answer_text, bool(answer_text))]
 
                     for thinking_text, text, is_answer_token in parts:
                         if think_parser is not None and not thinking_text and not text:
-                            continue  # The parser holds the text back until it can tell a tag from text
+                            # For example a think tag, the whitespace after it, or a possible part of a
+                            # tag. Ollama sends no chunk either (server/routes.go, ChatHandler)
+                            continue
 
                         complete_text += text
                         response_tokens.append((thinking_text, text))
@@ -793,17 +795,19 @@ class ChatEndpointHandler(EndpointHandler):
                             final_response_tokens.append(text)
 
                         if not tool_calls:
-                            # A token of the thinking phase (no answer token seen yet) goes out live with tools too
-                            # (issue #194): every earlier token was sent then, so sent = len(response_tokens) holds
+                            # The thinking is not held back, also with tools: it can be long, and in a
+                            # started stream the server notices a client that left only at a write
                             thinking_phase = not is_answer_token and not final_response_tokens
                             if len(final_response_tokens) > max_token_to_wait_for_tool_call or not tools or thinking_phase:
                                 chunk = cls.format_streaming_chunk(model_name=model_name, token=text, thinking=thinking_text)
+                                # Each earlier pair is already sent here
                                 sent = len(response_tokens)
                                 yield f"{json.dumps(chunk)}\n"
                             elif len(final_response_tokens) == max_token_to_wait_for_tool_call:
                                 yield from flush()
                             elif is_answer_token and len(final_response_tokens)  < max_token_to_wait_for_tool_call:
-                                # Check if tool call founded in th first tokens in the response (a tag in the thinking is no call)
+                                # Finds the tag only if one answer text holds all of it. The think-tag parser
+                                # can join tokens
                                 tool_calls = "<tool_call>" in text
                                 if tool_calls:
                                     tag_index = len(response_tokens) - 1
@@ -814,7 +818,8 @@ class ChatEndpointHandler(EndpointHandler):
                     if tools:
                         json_tool_calls = get_tool_calls("".join(final_response_tokens), tools)
                         
-                        # Last check for non standard <tool_call> token and tools calls only when finished before the wait token time
+                        # If the whole answer is still held, it can become a call without a tag, or
+                        # with a tag that was split over several tokens
                         if len(final_response_tokens) < max_token_to_wait_for_tool_call:
                             if not tool_calls and json_tool_calls:
                                 tool_calls = True
@@ -824,6 +829,7 @@ class ChatEndpointHandler(EndpointHandler):
                         tool_calls = False
                         yield from flush()
                     elif tools and tool_calls:
+                        # The held text beside the calls is dropped
                         chunk_tool_call = cls.format_streaming_chunk(model_name=model_name, token=json_tool_calls, tool_calls=tool_calls)
                         yield f"{json.dumps(chunk_tool_call)}\n"
                     elif len(final_response_tokens)  < max_token_to_wait_for_tool_call: 
@@ -858,9 +864,9 @@ class ChatEndpointHandler(EndpointHandler):
 
     @classmethod
     def handle_complete(cls, model_name, final_prompt, format_spec, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text):
-        """Handle complete non-streaming chat response. A worker timeout raises the worker
-        timeout error (issue #46), never the timeout text as the model's answer. ``prompt_text``
-        is the rendered chat prompt, as in handle_streaming."""
+        """Returns (response, 200) for a complete answer. A worker error, a worker timeout and a client
+        that left raise ApiError, and the text so far is dropped. ``final_prompt`` and ``prompt_text``:
+        see handle_streaming."""
         trace = _trace if _trace is not None else NULL_TRACE
         
         start_time = time.time()
@@ -893,7 +899,7 @@ class ChatEndpointHandler(EndpointHandler):
             else:
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)
-                trace.tokens = count  # answer tokens read before the timeout, never the timeout itself (issue #44)
+                trace.tokens = count  # If no token came, the end line shows 0 and not "-" (not known)
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                 parent_pipe.close()
                 raise worker_timeout_error(model_name, timeout)
@@ -939,10 +945,10 @@ class ChatEndpointHandler(EndpointHandler):
         tool_calls = None
         tool_call_content = ""
         if tools:
-            # Only the answer is searched: a call the model drafts while thinking is not a call
+            # The answer without the thinking: a call that the model drafts there is not a call
             tool_calls, content_without_calls, used_xml = extract_tool_calls(complete_text, tools)
-            # The XML form (Qwen3.5) keeps the text around the parsed blocks; the JSON form keeps
-            # today's empty content
+            # If at least one call has the XML form (Qwen3.5), the text beside the calls stays as the
+            # content. With only JSON calls, the content is empty
             tool_call_content = content_without_calls if used_xml else ""
         if format_spec and complete_text and not tool_calls:
             success, parsed_data, error, cleaned_json = validate_format_response(complete_text, format_spec)
