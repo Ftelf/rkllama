@@ -4,7 +4,7 @@ import pytest
 
 from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server
 
-LOADED_CTX = 2048  # not one of the fixed values that show_model_info has for some families
+LOADED_CTX = 2048
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ def _show(server, monkeypatch, tmp_path, model_name, model_file, modelfile=None)
     return json.loads(response.response)["model_info"]
 
 
-# The name selects the family. Each of these families has a fixed context length in show_model_info
+# The name selects the family
 @pytest.mark.parametrize("model_name", ["plain-model", "Qwen2.5-3B", "Mistral-7B", "Llama-3-8B"])
 def test_gguf_model_reports_no_context_length(server, monkeypatch, tmp_path, model_name):
     model_info = _show(server, monkeypatch, tmp_path, model_name, "model-q4_0.gguf")
@@ -49,3 +49,16 @@ def test_rkllm_model_reports_the_context_it_loads_with(server, monkeypatch, tmp_
     model_info = _show(server, monkeypatch, tmp_path, model_name, "model.rkllm")
 
     assert model_info[f"{family}.context_length"] == LOADED_CTX
+
+
+@pytest.mark.parametrize("model_name, family", [("plain-model", "llama"), ("Qwen2.5-3B", "qwen2"),
+                                                ("Mistral-7B", "mistral"), ("Llama-3-8B", "llama3"),
+                                                ("Llama-2-7B", "llama2"), ("Phi-3", "phi")])
+@pytest.mark.parametrize("model_file, known", [("model.rkllm", ["context_length"]), ("model-q4_0.gguf", [])],
+                         ids=["rkllm", "gguf"])
+def test_model_info_has_no_invented_values(server, monkeypatch, tmp_path, model_name, family, model_file, known):
+    model_info = _show(server, monkeypatch, tmp_path, model_name, model_file)
+
+    assert model_info["general.architecture"] == family
+    assert [key for key in model_info if not key.startswith("general.")] == [f"{family}.{key}" for key in known]
+    assert not {"general.file_type", "general.quantization_version"} & set(model_info)

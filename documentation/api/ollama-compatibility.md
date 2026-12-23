@@ -210,6 +210,7 @@ Enter selection (1-2):
 - `/api/show`, `.rkllm` model: `model_info["<family>.context_length"]` is the context the model loads with (Modelfile `NUM_CTX`, else `default_num_ctx`), not the length the model was trained with as in Ollama.
 - `/api/show`, `capabilities`: `thinking` is listed for an rkllm model whose local chat template reads `enable_thinking`, with no `thinking` object (see "Thinking"). A `.gguf` model never lists it: rkllama does not read its template.
 - `/api/show`, `.gguf` model: `model_info` has no `<family>.context_length`. llama-server sets the context (`config.ini`, else its own default) and rkllama does not know it, so it reports none rather than a wrong number. Ollama reports the trained length from the GGUF file here; a client that needs the key falls back to its own default.
+- `/api/show`, `model_info`: rkllama does not read the architecture from the model file. So the other `<family>.*` keys of Ollama, the `tokenizer.ggml.*` keys, `general.file_type` and `general.quantization_version` are not there.
 - `/api/ps` (and `/current_models`): `context_length` is the context a loaded `.rkllm` model runs with. For a loaded `.gguf` or RKNN model the context is unknown to rkllama and the field is left out, never `null` (Ollama types it as an integer and does not require it).
 
 ## Other fields of /api/ps
