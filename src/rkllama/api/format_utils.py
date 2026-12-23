@@ -1420,13 +1420,8 @@ def get_tool_calls(response, tools=None):
 
 
 def get_base64_image_from_pil(image: Image.Image, output_format) -> str:
-    """Convert a PIL Image to a base64-encoded string.
-    Args:
-        image (PIL.Image.Image): The PIL Image to convert.
-        output_format (str): The desired output format, either "png" or "jpg".
-    Returns:
-        str: The base64-encoded string representation of the image.
-    """
+    """The image file as base64 text. ``output_format`` is the name of a Pillow format, for example
+    "png" or "jpeg". "jpg" is only a file extension and raises KeyError."""
     buffered = io.BytesIO()
 
     image.save(buffered, format=output_format)
@@ -1437,15 +1432,9 @@ def get_base64_image_from_pil(image: Image.Image, output_format) -> str:
 
 
 def get_url_image_from_pil(image: Image.Image, model_name, output_dir, output_format) -> str:
-    """Convert a PIL Image to a base64-encoded string.
-    Args:
-        image (PIL.Image.Image): The PIL Image to convert.
-        output_dir (str): The directory to save the image file.
-        output_format (str): The desired output format, either "png" or "jpg".
-    Returns:
-        str: The url string representation of the image.
-    """
-
+    """Save the image in ``output_dir`` and return its URL. The URL finds the image only if
+    ``output_dir`` is the directory images of the model, because GET
+    /files/<model_name>/images/<file_name> reads only there."""
     os.makedirs(output_dir, exist_ok=True)
 
     file_name= f"out_image_{int(time.time())}_{uuid.uuid4().hex}.{output_format.lower()}"
@@ -1460,6 +1449,11 @@ def get_url_image_from_pil(image: Image.Image, model_name, output_dir, output_fo
 
 
 class OpenAIToOllamaStreamConverter:
+    """Turns the lines of one /v1/chat/completions stream of llama-server into chunks of /api/chat.
+
+    A chunk of Ollama has the arguments of a tool call as an object (api/types.go,
+    ToolCallFunctionArguments), so the pieces of a call stay here until the finish_reason tool_calls.
+    If it does not come, they are lost silently."""
 
     def __init__(self):
         self.model = None
@@ -1467,7 +1461,6 @@ class OpenAIToOllamaStreamConverter:
 
         self.tool_calls = {}
 
-        # A finished tool call: the done line comes with [DONE]
         self.tool_call_sent = False
 
         self.sent_done = False
@@ -1485,19 +1478,8 @@ class OpenAIToOllamaStreamConverter:
         }
 
     def process_line(self, line: str):
-        """
-        Input:
-            data: {...}
-
-        Output:
-            list[dict]
-
-        Usage:
-
-            for line in response.iter_lines(decode_unicode=True):
-                for chunk in converter.process_line(line):
-                    yield json.dumps(chunk) + "\\n"
-        """
+        """The chunks for one line, as dicts. The list is empty if the line gives none, also for a data
+        line that is not valid JSON."""
 
         if not line:
             return []
@@ -1516,6 +1498,8 @@ class OpenAIToOllamaStreamConverter:
 
             self.sent_done = True
 
+            # The last finish_reason was tool_calls, or there was none. In Ollama, only /v1 has the
+            # reason tool_calls: openai/openai.go, FinishChunk, makes it from stop
             return [{
                 **self._base_chunk(),
                 "message": {
@@ -1657,6 +1641,12 @@ class OpenAIToOllamaStreamConverter:
         return results
 
 def ollama_to_openai_chat(req):
+    """An /api/chat request in the shape of /v1/chat/completions. A field or an option that is not
+    mapped here is dropped silently, and so is a JSON schema in format.
+
+    The tool calls get new ids. The tool results get these ids in order, because their own
+    tool_call_id and tool_name are not read. A result in another order, or one that comes after a
+    call without a result, can get the id of the wrong call."""
     req = copy.deepcopy(req)
 
     openai_req = {
@@ -1720,9 +1710,8 @@ def ollama_to_openai_chat(req):
 
             else:
 
-                # Cannot reconstruct OpenAI tool_call_id.
-                # Degrade to plain text.
-
+                # No tool call is left for this result, and a tool message needs a tool_call_id (OpenAI
+                # openapi.yaml, ChatCompletionRequestToolMessage)
                 messages.append({
                     "role": "user",
                     "content":
