@@ -24,12 +24,9 @@ CYAN = "\033[36m"
 PORT = rkllama.config.get("server", "port")
 API_URL = f"http://127.0.0.1:{PORT}/"
 
-# The legacy /pull route needs username/repo_id/model_file.rkllm; the client
-# splits off the last part as the custom name.
 PULL_USAGE = "username/repo_id/model_file.rkllm/custom_model_name"
 
 
-# Displays the help menu with all available commands.
 def print_help():
     print(f"{CYAN}{BOLD}Available commands:{RESET}")
     print(f"{YELLOW}help{RESET}                     : Displays this help menu.")
@@ -58,7 +55,6 @@ def print_help_chat():
     print(f"{YELLOW}exit{RESET}            : Exits the conversation.\n")
 
 
-# Check status of rkllama API
 def check_status():
     try:
         response = requests.get(API_URL)
@@ -66,7 +62,6 @@ def check_status():
     except:
         return 500
 
-# Retrieves the list of available templates from the server.
 def list_models():
     try:
         response = requests.get(API_URL + "models")
@@ -80,7 +75,6 @@ def list_models():
     except requests.RequestException as e:
         print(f"{RED}Query error: {e}{RESET}")
 
-# Retrieves the list of running models in the server.
 def list_running_models():
     try:
         response = requests.get(API_URL + "api/ps")
@@ -132,7 +126,6 @@ def list_running_models():
         print(f"{RED}Query error: {e}{RESET}")
 
 
-# Loads a specific template on the server.
 def load_model(model_name, From=None, huggingface_path=None):
 
     if From != None and huggingface_path != None:
@@ -153,7 +146,6 @@ def load_model(model_name, From=None, huggingface_path=None):
         return False
 
 
-# Unloads the currently loaded model.
 def unload_model(model_name):
     try:
         response = requests.post(API_URL + "unload_model", json={"model_name": model_name})
@@ -168,7 +160,7 @@ def unload_model(model_name):
 def _print_verbose(usage, model_name="?", finish_reason="?", timings=None):
     """Display a formatted verbose statistics block after a response. The server sends the
     timings of an rkllm model only with a stream."""
-    W = 49  # inner visible width
+    W = 49
 
     prompt_tokens     = usage.get("prompt_tokens", 0)
     completion_tokens = usage.get("completion_tokens", 0)
@@ -202,14 +194,11 @@ def _print_verbose(usage, model_name="?", finish_reason="?", timings=None):
     print(sep_bot)
 
 
-# Sends a message to the loaded model and displays the response.
 def send_message(model, message):
     global HISTORY
 
     HISTORY.append({"role": "user", "content": message})
 
-    # if VERBOSE == True:
-    #     print(HISTORY)
 
     payload = {
         "model" : model,
@@ -262,7 +251,6 @@ def send_message(model, message):
 
                     HISTORY.append({"role": "assistant", "content": assistant_message})
 
-                    # Return to line after last token
                     print("\n")
 
                 else:
@@ -291,7 +279,6 @@ def send_message(model, message):
     except requests.RequestException as e:
         print(f"{RED}Query error: {e}{RESET}")
 
-# Function for remove model
 def remove_model(model):
     try:
         response_rm = requests.delete(API_URL + "rm", json={"model": model})
@@ -310,17 +297,14 @@ def remove_model(model):
         print(f"{RED}Error removing model: {response_rm.status_code} - {error}{RESET}")
 
 
-# Function for download model
 def pull_model(model):
 
     if model is None or model == "":
         repo = input(f"{CYAN}Repo ID{RESET} ( example: punchnox/Tinnyllama-1.1B-rk3588-rkllm-1.1.4 ): ")
         filename = input(f"{CYAN}File{RESET} ( example: TinyLlama-1.1B-Chat-v1.0-rk3588-w8a8-opt-0-hybrid-ratio-0.5.rkllm ): ")
         model_name = input(f"{CYAN}Custom Model Name{RESET} ( example: tinyllama-chat:1.1b ): ")
-        # Construct the repo and filename of the model choosed
         model = repo.strip() + "/" + filename.strip()
     else:
-        # Received format: punchnox/Tinnyllama-1.1B-rk3588-rkllm-1.1.4/TinyLlama-1.1B-Chat-v1.0-rk3588-w8a8-opt-0-hybrid-ratio-0.5.rkllm/tinyllama-chat:1.1b
         if len(model.split("/")) < 4:
             print(f"{RED}Error: Use pull {PULL_USAGE}{RESET}")
             return
@@ -335,7 +319,7 @@ def pull_model(model):
             return
 
         def update_progress(progress):
-            bar_length = 50  # Length of the progress bar
+            bar_length = 50
             block = int(round(bar_length * progress / 100))
             text = f"\r{GREEN}Progress:{RESET} [{CYAN}{'#' * block}{RESET}{'-' * (bar_length - block)}] {progress:.2f}%"
             sys.stdout.write(text)
@@ -351,14 +335,14 @@ def pull_model(model):
                 if line.startswith("Error"):
                     failed = True
                     print(f"\n{RED}{line}{RESET}")
-                elif line.endswith('%'):  # Checks if the line contains a percentage
+                elif line.endswith('%'):
                     try:
                         progress = int(line.strip('%'))
                         update_progress(progress)
                     except ValueError:
-                        print(f"\n{line}")  # Displays non-numeric messages
+                        print(f"\n{line}")
                 else:
-                    print(f"\n{line}")  # Displays other messages
+                    print(f"\n{line}")
 
         if not failed:
             print(f"\n{GREEN}Download complete.{RESET}")
@@ -366,7 +350,6 @@ def pull_model(model):
         print(f"Error connecting to server: {e}")
 
 
-# Interactive function for chatting with the model.
 def chat(model):
     global VERBOSE, STREAM_MODE, HISTORY, PREFIX_MESSAGE
     os.system("clear")
@@ -402,21 +385,18 @@ def chat(model):
             PREFIX_MESSAGE = f"<|im_start|>{system_prompt}<|im_end|> <|im_start|>user"
             print(f"{GREEN}System message successfully modified!")
         else:
-            # If content is not a command, then send content to template
             send_message(model, user_input)
 
 def update():
     README_URL   = "https://raw.githubusercontent.com/NotPunchnox/rkllama/refs/heads/main/README.md"
     INSTALL_URL  = "git+https://github.com/NotPunchnox/rkllama.git"
 
-    # current installed version
     try:
         import importlib.metadata
         current_version = importlib.metadata.version("rkllama")
     except Exception:
         current_version = "unknown"
 
-    # fetch README and extract remote version
     try:
         readme_response = requests.get(README_URL, timeout=10)
         readme_response.raise_for_status()
@@ -431,7 +411,6 @@ def update():
 
     remote_version = match.group(1)
 
-    # version comparison
     def parse_version(v):
         try:
             return tuple(int(x) for x in str(v).split("."))
@@ -444,13 +423,12 @@ def update():
     else:
         status_text = f"{YELLOW}Update available{RESET}"
 
-    # Pretty table display
     _ansi_re = re.compile(r'\033\[[0-9;]*m')
 
     def visible_len(s):
         return len(_ansi_re.sub('', str(s)))
 
-    W = 76  # inner visible width
+    W = 76
 
     def row(label, value):
         prefix = f"  {label:<18} "
@@ -473,13 +451,11 @@ def update():
 
     print(f"\n{GREEN}A new version is available: {BOLD}{remote_version}{RESET}{GREEN} (current: {current_version}){RESET}")
 
-    # confirmation
     confirm = input(f"{CYAN}Update now? [y/N]:{RESET} ").strip().lower()
     if confirm not in ("y", "yes"):
         print(f"{RED}Update cancelled.{RESET}")
         return
 
-    # install
     print(f"\n{YELLOW}Installing latest version...{RESET}")
     install = subprocess.run([sys.executable, "-m", "pip", "install", INSTALL_URL])
     if install.returncode == 0:
@@ -490,22 +466,19 @@ def update():
 
 def show_model_info(model_name):
     try:
-        # Préparer les données pour la requête POST
         data = {"name": model_name}
         
-        # Envoyer la requête POST à l'endpoint /api/show
         response = requests.post(API_URL + "api/show", json=data)
         
         if response.status_code == 200:
             model_info = response.json()
             
-            # Display model information as an English table
             _ansi_re = re.compile(r'\033\[[0-9;]*m')
 
             def visible_len(s):
                 return len(_ansi_re.sub('', str(s)))
 
-            W = 80  # inner visible width
+            W = 80
 
             def row(label, value):
                 prefix = f"  {label:<20} "
@@ -543,7 +516,6 @@ def show_model_info(model_name):
             print(row("Template", f"{template}"))
             print(sep_mid)
 
-            # Hugging Face info (if present)
             hf = model_info.get("huggingface")
             if hf:
                 hf_repo = hf.get("repo_id", "?")
@@ -560,11 +532,9 @@ def show_model_info(model_name):
                 print(row("HF likes", f"{hf_likes}"))
                 print(sep_mid)
 
-            # Advanced model info
             print(row("Advanced info", ""))
             for i, (k, v) in enumerate(model_meta.items()):
                 label = f"  {k}"
-                # For long values, convert to short string
                 val_str = str(v)
                 if len(val_str) > W - 30:
                     val_str = val_str[:W - 33] + "..."
@@ -588,8 +558,7 @@ def main():
     use_no_conda = "--no-conda" in sys.argv
     sys.argv = [arg for arg in sys.argv if arg != "--no-conda"]
 
-    # Parse host and port from command line arguments
-    host = "127.0.0.1"  # default host
+    host = "127.0.0.1"
     filtered_args = []
     
     for arg in sys.argv:
@@ -600,13 +569,10 @@ def main():
         else:
             filtered_args.append(arg)
     
-    # Update sys.argv with filtered arguments
     sys.argv = filtered_args
 
-    # Update API_URL with the correct host and port
     API_URL = f"http://{host}:{PORT}/"
 
-    # Check minimum number of entries
     if len(sys.argv) < 2:
         print_help()
         return
@@ -617,7 +583,6 @@ def main():
         print(f"{RED}Error: Server not started or not accessible at {API_URL}!\n{RESET}rkllama serve{CYAN} command to start the server.{RESET}")
         sys.exit(0)
 
-    # Start of condition sequence
     if command == "help":
         print_help()
 
@@ -678,6 +643,5 @@ def main():
         print_help()
 
 
-# Launching the main function: program start
 if __name__ == "__main__":
     main()
