@@ -175,7 +175,6 @@ def test_get_property_without_a_modelfile_is_none(server, tmp_path):
                                   '#HUGGINGFACE_PATH="o/x"\nHUGGINGFACE_PATH=\'o/r\''])
 def test_show_reports_the_repository_that_a_load_uses(server, monkeypatch, tmp_path, line):
     _model(tmp_path, "a", f"FROM=a.rkllm\n{line}\n")
-    monkeypatch.setattr(server, "find_rkllm_model_name", lambda model_dir: None)
     monkeypatch.setattr(server, "extract_model_details", lambda model_file: {})
     monkeypatch.setattr(server, "get_huggingface_model_info", lambda repo: None)
     monkeypatch.setattr(server, "request", FakeRequest("/api/show", {"model": "a"}))

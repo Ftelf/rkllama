@@ -10,7 +10,6 @@ LOADED_CTX = 2048  # not one of the fixed values that show_model_info has for so
 @pytest.fixture
 def server(monkeypatch, tmp_path):
     mod = _load_server(monkeypatch, tmp_path, FakeManager())
-    monkeypatch.setattr(mod, "find_rkllm_model_name", lambda model_dir: None)
     monkeypatch.setattr(mod, "extract_model_details", lambda model_file: {})
     monkeypatch.setattr(mod, "modelfile_context_length", lambda model_name, models_dir: LOADED_CTX)
     return mod

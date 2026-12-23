@@ -38,7 +38,7 @@ class StopHere(Exception):
     pass
 
 
-FS_HELPERS = ("is_gguf_model", "get_property_modelfile", "get_model_full_options", "find_rkllm_model_name",
+FS_HELPERS = ("is_gguf_model", "get_property_modelfile", "get_model_full_options", "find_model_file",
               "send_file", "load_model", "forward_request_to_llama_cpp_worker")
 
 
@@ -121,10 +121,10 @@ def test_show_rejects_a_name_outside_the_models_dir(server, monkeypatch, tree, s
 
 @pytest.mark.parametrize("name", ["good", "ns/good"])
 def test_show_still_looks_up_a_valid_name_in_the_models_dir(server, monkeypatch, tree, spies, name):
-    spies["find_rkllm_model_name"].raises = StopHere()
+    spies["find_model_file"].raises = StopHere()
     with pytest.raises(StopHere):
         _call(server, monkeypatch, "show_model_info", ShowRequest({"model": name}))
-    assert spies["find_rkllm_model_name"].calls == [(str(tree / "models" / "good"),)]
+    assert spies["find_model_file"].calls == [("good",)]
 
 
 @pytest.mark.parametrize("name", ["", ".", "..", "a\0b", *LONG_BAD])

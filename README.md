@@ -538,12 +538,14 @@ The structure of a GGUF model is similar to rkllm models. You need a folder with
    ```
    ~/RKLLAMA/models/
        └── qwen3.5-4b:q8_0
-           └── model.gguf (can have any name but must end in .gguf)
+           └── model.gguf (can have any name without 'mmproj', but must end in .gguf)
            └── config.ini (optional)
-           └── mmproj.gguf (optional - can have any name but is recommended tu include substring 'mmproj' in the name. Must end in .gguf. Only apply for multimodal models for vision capabilities)
+           └── mmproj.gguf (optional - the vision projector of a multimodal model. It needs the `mmproj` entry in config.ini)
            
           
    ```
+
+   rkllama loads the first .gguf file by name as the model. It skips a file with 'mmproj' in its name, and the files that the `mmproj`, `model-draft` and `spec-draft-model` entries in `[ARGS]` of config.ini name. For images, always set the `mmproj` entry (see the examples below), because llama-server gets the projector only through this entry.
 
    The contents of the config.ini are llama.cpp environment vars for RKNPU inference explained by the author of the fork: https://github.com/invisiofficial/rk-llama.cpp/tree/rknpu2/ggml/src/ggml-rknpu2 (RKNPU_DOMAINS variable is skipped because rkllama handles it) and llama.cpp arguments for the llama-server process: https://github.com/invisiofficial/rk-llama.cpp/blob/rknpu2/tools/server/README.md (Your are only allowed to use arguments that starts with '--')
 

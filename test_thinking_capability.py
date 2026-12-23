@@ -234,7 +234,6 @@ def test_the_400_names_the_model_as_the_client_sent_it(server, monkeypatch, tmp_
 @pytest.fixture
 def show_server(monkeypatch, tmp_path):
     mod = show_harness._load_server(monkeypatch, tmp_path, show_harness.FakeManager())
-    monkeypatch.setattr(mod, "find_rkllm_model_name", lambda model_dir: None)
     monkeypatch.setattr(mod, "extract_model_details", lambda model_file: {})
     monkeypatch.setattr(mod, "modelfile_context_length", lambda model_name, models_dir: show_harness.LOADED_CTX)
     return mod

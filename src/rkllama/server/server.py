@@ -16,7 +16,7 @@ from rkllama.api.format_utils import strtobool, openai_to_ollama_chat_request, o
 from rkllama.api.model_utils import (
     extract_model_details, 
     get_huggingface_model_info,
-    read_modelfile, get_property_modelfile, get_model_full_options, modelfile_context_length, find_rkllm_model_name, is_rkllm_model, is_gguf_model, get_gguf_model_path
+    read_modelfile, get_property_modelfile, get_model_full_options, modelfile_context_length, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path
 )
 from rkllama.api.worker import WorkerManager
 from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI
@@ -431,57 +431,34 @@ def _rfc3339(local_time):
     return local_time.astimezone().isoformat(timespec="milliseconds")
 
 
+def _model_format(file_path):
+    return "rkllm" if file_path.endswith(".rkllm") else "gguf"
+
+
 @app.route('/current_models', methods=['GET'])
 @app.route('/api/ps', methods=['GET'])
 def get_current_models():
     
-    models_dir = rkllama.config.get_path("models")
-    models_info = {}
-    for subdir in os.listdir(models_dir):
-        subdir_path = os.path.join(models_dir, subdir)
-        if os.path.isdir(subdir_path):
-            for file in os.listdir(subdir_path):
-                if file.endswith(".rkllm") or file.endswith(".gguf"):
-                    size = os.path.getsize(os.path.join(subdir_path, file))
-                    
-                    model_details = extract_model_details(file)
-                    
-                    models_info[subdir] = {
-                        "name": subdir,
-                        "model": subdir,
-                        "modified_at": datetime.datetime.fromtimestamp(
-                            os.path.getmtime(os.path.join(subdir_path, file))
-                        ).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-                        "size": size,
-                        "digest": "",  # Ollama always sends it (api/types.go, ProcessModelResponse)
-                        "details": {
-                            "format": "rkllm" if file.endswith(".rkllm") else "gguf",
-                            "family": "llama",
-                            "parameter_size": model_details.get("parameter_size", "Unknown"),
-                            "quantization_level": model_details.get("quantization_level", "Unknown")
-                        }
-                    }
-                    break
-
     models_running = []
-    for model in variables.worker_manager_rkllm.workers.keys():
-        worker_model_info = variables.worker_manager_rkllm.workers[model].worker_model_info
+    for model, worker in list(variables.worker_manager_rkllm.workers.items()):
+        worker_model_info = worker.worker_model_info
+        file_path = find_model_file(model)
+        model_details = extract_model_details(file_path)
+        family = "llama" if file_path else "rockchip"
         model_info = {
                     "name": model,
                     "model": model,
                     "size": worker_model_info.size,
                     # The NPU uses the system memory, so there is no separate value
                     "size_vram": worker_model_info.size,
-                    "digest": models_info[model]["digest"] if model in models_info.keys() else "",
+                    "digest": "",  # Ollama always sends it (api/types.go, ProcessModelResponse)
                     "details": {
                         "parent_model": "",
-                        "format": models_info[model]["details"]["format"] if model in models_info.keys() else "rknn",
-                        "family": models_info[model]["details"]["family"] if model in models_info.keys() else "rockchip",
-                        "families": [
-                            models_info[model]["details"]["family"] if model in models_info.keys() else "rockchip"
-                        ],
-                        "parameter_size": models_info[model]["details"]["parameter_size"] if model in models_info.keys() else "Unknown",
-                        "quantization_level": models_info[model]["details"]["quantization_level"] if model in models_info.keys() else "Unknown"
+                        "format": _model_format(file_path) if file_path else "rknn",
+                        "family": family,
+                        "families": [family],
+                        "parameter_size": model_details.get("parameter_size", "Unknown"),
+                        "quantization_level": model_details.get("quantization_level", "Unknown")
                     },
                     "expires_at": _rfc3339(worker_model_info.expires_at),
                     "context_length": worker_model_info.num_ctx,
@@ -549,30 +526,25 @@ def list_ollama_models():
 
     models = []
     for subdir in os.listdir(models_dir):
-        subdir_path = os.path.join(models_dir, subdir)
-        if os.path.isdir(subdir_path):
-            for file in os.listdir(subdir_path):
-                if file.endswith(".rkllm") or file.endswith(".gguf"):
-                    size = os.path.getsize(os.path.join(subdir_path, file))
-                    
-                    model_details = extract_model_details(file)
-                    
-                    models.append({
-                        "name": subdir,
-                        "model": subdir,
-                        "modified_at": datetime.datetime.fromtimestamp(
-                            os.path.getmtime(os.path.join(subdir_path, file))
-                        ).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-                        "size": size,
-                        "digest": "",  # Ollama always sends it (api/types.go, ListModelResponse)
-                        "details": {
-                            "format": "rkllm" if file.endswith(".rkllm") else "gguf" ,
-                            "family": "llama",
-                            "parameter_size": model_details.get("parameter_size", "Unknown"),
-                            "quantization_level": model_details.get("quantization_level", "Unknown")
-                        }
-                    })
-                    break
+        file_path = find_model_file(subdir)
+        if file_path:
+            model_details = extract_model_details(file_path)
+
+            models.append({
+                "name": subdir,
+                "model": subdir,
+                "modified_at": datetime.datetime.fromtimestamp(
+                    os.path.getmtime(file_path)
+                ).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                "size": os.path.getsize(file_path),
+                "digest": "",  # Ollama always sends it (api/types.go, ListModelResponse)
+                "details": {
+                    "format": _model_format(file_path),
+                    "family": "llama",
+                    "parameter_size": model_details.get("parameter_size", "Unknown"),
+                    "quantization_level": model_details.get("quantization_level", "Unknown")
+                }
+            })
 
     return jsonify({"models": models}), 200
 
@@ -592,7 +564,12 @@ def show_model_info():
     if not os.path.isdir(model_dir):
         return jsonify({"error": f"Model '{model_name}' not found"}), 404
 
-    model_rkllm = find_rkllm_model_name(model_dir)
+    file_path = find_model_file(model_name)
+    if not file_path:
+        return jsonify({"error": f"Model file not found in '{model_name}' directory"}), 404
+
+    model_format = _model_format(file_path)
+    size = os.path.getsize(file_path)
 
     modelfile_path = os.path.join(model_dir, "Modelfile")
     modelfile_content = ""
@@ -624,19 +601,7 @@ def show_model_info():
                 except ValueError:
                     pass
     
-    model_file = None
-    for file in os.listdir(model_dir):
-        if file.endswith(".rkllm") or file.endswith(".gguf"):
-            model_file = file
-            break
-    
-    if not model_file:
-        return jsonify({"error": f"Model file not found in '{model_name}' directory"}), 404
-    
-    file_path = os.path.join(model_dir, model_file)
-    size = os.path.getsize(file_path)
-    
-    model_details = extract_model_details(model_rkllm)
+    model_details = extract_model_details(file_path)
     parameter_size = model_details.get("parameter_size", "Unknown")
     quantization_level = model_details.get("quantization_level", "Unknown")
     
@@ -725,8 +690,7 @@ def show_model_info():
     ollama_modelfile += f"# FROM {model_name}\n\n"
     
     if DEBUG_MODE:
-        model_blob_path = f"{model_dir}/{model_file}"
-        ollama_modelfile += f"FROM {model_blob_path}\n"
+        ollama_modelfile += f"FROM {file_path}\n"
     else:
         ollama_modelfile += f"FROM {model_name}\n"
     
@@ -860,7 +824,7 @@ def show_model_info():
             "mistral.feed_forward_length": 14336
         })
     
-    if model_file.endswith(".gguf"):
+    if model_format == "gguf":
         # llama-server sets the context length of a .gguf model, and rkllama does not know it
         model_info.pop(f"{family}.context_length", None)
     else:
@@ -882,7 +846,7 @@ def show_model_info():
     capabilities = ["completion"]
     if family in ["qwen2", "phi", "llama3", "mistral"]:
         capabilities.append("tools")
-    if not model_file.endswith(".gguf") and _thinking_capability(model_name):
+    if model_format == "rkllm" and _thinking_capability(model_name):
         capabilities.append("thinking")
 	
     response = {
@@ -894,7 +858,7 @@ def show_model_info():
         "name": model_name,
         "details": {
             "parent_model": huggingface_path or "",
-            "format": "rkllm",
+            "format": model_format,
             "family": family,
             "families": families,
             "parameter_size": parameter_size,
@@ -1927,7 +1891,10 @@ def forward_request_to_llama_cpp_worker(request):
     if not empty:
         data = adapter.request(data)
 
-    gguf_full_path = Path(get_gguf_model_path(model_name))
+    gguf_path = get_gguf_model_path(model_name)
+    if gguf_path is None:
+        raise ApiError(500, f"No model file found in '{model_name}' directory")
+    gguf_full_path = Path(gguf_path)
     data['model'] =  gguf_full_path.name
 
     from rkllama.api.server_utils import load_and_begin_request_or_error, UNEXPECTED_STREAM_ERROR_MESSAGE

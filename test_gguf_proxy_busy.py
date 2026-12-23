@@ -1,6 +1,6 @@
-"""The real server.py is loaded by file path. The modules of rkllama.api are stubs, except errors.py
-and read_modelfile, because the package loads the RKLLM runtime, an AArch64 library. flask, flask_cors and
-huggingface_hub are stubs too, because they can be missing off-device. Other test files use this
+"""The real server.py is loaded by file path. The modules of rkllama.api are stubs, except errors.py,
+read_modelfile and find_model_file, because the package loads the RKLLM runtime, an AArch64 library. flask,
+flask_cors and huggingface_hub are stubs too, because they can be missing off-device. Other test files use this
 harness too."""
 import importlib.util
 import json
@@ -152,11 +152,12 @@ def _load_server(monkeypatch, tmp_path, manager):
                  openai_answer=None, handle_ollama_embedding_response=None, ollama_empty_answer=None,
                  ollama_chat_to_generate=None, openai_embeddings_to_ollama=None,
                  ollama_stream_error_to_openai=None, OPENAI_STREAM_DONE=None)
+    model_utils = _real_model_utils()
     _stub_module(monkeypatch, "rkllama.api.model_utils", extract_model_details=None,
                  get_huggingface_model_info=None, get_property_modelfile=None, get_model_full_options=None,
-                 modelfile_context_length=None, find_rkllm_model_name=None, is_rkllm_model=None,
+                 modelfile_context_length=None, find_model_file=model_utils.find_model_file, is_rkllm_model=None,
                  is_gguf_model=None, get_gguf_model_path=lambda name: f"/models/{name}/{name}.gguf",
-                 read_modelfile=_real_model_utils().read_modelfile)
+                 read_modelfile=model_utils.read_modelfile)
     _stub_module(monkeypatch, "rkllama.api.worker", WorkerManager=lambda: manager)
 
     def load_and_begin_request_or_error(model_name, options=None, request_id=None):
