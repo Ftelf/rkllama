@@ -4,7 +4,8 @@ import sys
 
 import pytest
 
-from test_request_log import END, FINISHED, ScriptedManager as _ScriptedManager, ScriptedPipe, request_lines
+from test_request_log import (END, FINISHED, ScriptedManager as _ScriptedManager, ScriptedPipe, one_start_and_one_end,
+                              request_lines)
 from test_tool_calls import _server_utils, answer_of, route_answer
 
 
@@ -29,14 +30,14 @@ def sm(monkeypatch, caplog):
     return module
 
 
-def call(sm, name, manager, openai):
+def call(sm, name, manager, openai, stream=True):
     sm.variables.worker_manager_rkllm = manager
     api = "openai" if openai else "ollama"
     if name == "chat":
         return answer_of(sm, lambda: route_answer(sm.ChatEndpointHandler.handle_request(
-            "qwen-test", [{"role": "user", "content": "q"}], stream=True, api=api), openai, True, is_chat=True), openai)
+            "qwen-test", [{"role": "user", "content": "q"}], stream=stream, api=api), openai, stream, is_chat=True), openai)
     return answer_of(sm, lambda: route_answer(sm.GenerateEndpointHandler.handle_request(
-        "qwen-test", "q", stream=True, api=api), openai, True, is_chat=False), openai)
+        "qwen-test", "q", stream=stream, api=api), openai, stream, is_chat=False), openai)
 
 
 def read_stream(result, openai):
@@ -85,6 +86,28 @@ def test_a_stream_that_times_out_before_its_first_token_answers_the_worker_timeo
     pipe = manager.pipes[0]
     assert pipe.aborts == 1 and pipe.closed
     assert end_line(caplog)["outcome"] == "timed out"
+
+
+@pytest.mark.parametrize("ending, message, outcome", [
+    ("error", "the model failed", "error"),
+    ("dead", "The model worker closed the connection without a result. Check the rkllama server log.", "worker dead"),
+], ids=["error", "dead-worker"])
+@pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)
+def test_a_stream_whose_first_message_is_a_worker_error_answers_like_a_complete_answer(sm, caplog, name, openai,
+                                                                                       ending, message, outcome):
+    manager = ScriptedManager([], ending)
+    result = call(sm, name, manager, openai)
+
+    assert isinstance(result, tuple), "the stream started although the worker sent no token"
+    response, code = result
+    error = {"message": message, "type": "api_error", "param": None, "code": None} if openai else message
+    assert (code, json.loads(response.get_data())) == (500, {"error": error})
+    assert (manager.pipes[0].closed, manager.pipes[0].aborts, manager.ended) == (True, 0, 1)
+    _, end = one_start_and_one_end(caplog)
+    assert (end["outcome"], end["tokens"]) == (outcome, "-")
+
+    complete, complete_code = call(sm, name, ScriptedManager([], ending), openai, stream=False)
+    assert (complete_code, complete.get_data()) == (code, response.get_data())
 
 
 @pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)

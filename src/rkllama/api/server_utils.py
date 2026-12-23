@@ -230,9 +230,10 @@ def client_left_nonstream_error(parent_pipe, model_name, trace, tokens_read, sta
 
 def wait_for_first_message(parent_pipe, model_name, trace, prompt_tokens=None):
     """Wait for the first message of a streamed answer. The response has not started yet, so a timeout
-    can still answer its HTTP status. Returns (first message, None), or (None, answer) if the client
-    left. Raises the worker timeout error. In the last two cases, the run is aborted and the pipe
-    closed."""
+    or a worker error can still answer its HTTP status (Ollama server/routes.go, streamResponse).
+    Returns (first message, None), or (None, answer) if the client left. Raises the worker timeout
+    error, or ApiError 500 for a worker error. In all cases but the first, the pipe is closed, and a
+    run that has not ended is aborted."""
     timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
     started = time.monotonic()
     waited = wait_for_worker_message(parent_pipe, timeout)
@@ -249,6 +250,12 @@ def wait_for_first_message(parent_pipe, model_name, trace, prompt_tokens=None):
     if waited == WAIT_MESSAGE:
         first_message = EndpointHandler.receive_worker_message(parent_pipe)
         variables.worker_manager_rkllm.update_expiration_date_for_model(model_name)
+        worker_error = worker_error_message(first_message)
+        if worker_error is not None:
+            trace.set_outcome(WORKER_DEAD if getattr(parent_pipe, "worker_gone", False) else ERROR)
+            logger.error(f"Inference failed for model {model_name}: {worker_error}")
+            parent_pipe.close()
+            raise ApiError(500, worker_error)
         return first_message, None
     parent_pipe.request_abort()
     trace.set_outcome(TIMED_OUT)
@@ -668,7 +675,7 @@ class ChatEndpointHandler(EndpointHandler):
     def handle_streaming(cls, model_name, final_prompt, format_spec, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text):
         """Returns the streamed Response, or a (response, status) tuple if the client left before the
         first message of the worker. Raises the worker timeout error if that message does not come in
-        time.
+        time, and ApiError 500 if it is a worker error.
 
         ``prompt_text`` is the rendered prompt. ``final_prompt`` holds its tokens, or the same text for
         a request with images. With thinking on, the end of ``prompt_text`` decides whether the answer
@@ -1095,7 +1102,7 @@ class GenerateEndpointHandler(EndpointHandler):
     def handle_streaming(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text):
         """Returns the streamed Response, or a (response, status) tuple if the client left before the
         first message of the worker. Raises the worker timeout error if that message does not come in
-        time.
+        time, and ApiError 500 if it is a worker error.
 
         ``prompt_text`` is the rendered prompt or the raw prompt. ``final_prompt`` holds its tokens, or
         the same text for a request with images. With thinking on, the end of ``prompt_text`` decides
