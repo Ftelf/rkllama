@@ -1,6 +1,5 @@
 import sys, os, subprocess, resource, argparse, shutil, time, requests, json, datetime, logging
 import re
-from dotenv import load_dotenv
 from huggingface_hub import hf_hub_url, HfFileSystem
 from flask import Flask, request, jsonify, Response, stream_with_context, send_file
 from flask_cors import CORS
@@ -17,7 +16,7 @@ from rkllama.api.format_utils import strtobool, openai_to_ollama_chat_request, o
 from rkllama.api.model_utils import (
     extract_model_details, 
     get_huggingface_model_info,
-    get_property_modelfile, get_model_full_options, modelfile_context_length, find_rkllm_model_name, is_rkllm_model, is_gguf_model, get_gguf_model_path
+    read_modelfile, get_property_modelfile, get_model_full_options, modelfile_context_length, find_rkllm_model_name, is_rkllm_model, is_gguf_model, get_gguf_model_path
 )
 from rkllama.api.worker import WorkerManager
 from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI
@@ -104,18 +103,6 @@ def _request_model_name(name):
         raise ApiError(400, "Invalid model name", type="invalid_request_error", param="model")
     _model_dir(model)
     return model
-
-
-def _modelfile_value(modelfile_lines, key):
-    """The value of the last `key=` line of a Modelfile without its quotes, or None if there is no
-    such line. The last line counts, as in load_model, which reads the Modelfile with python-dotenv."""
-    lines = [line for line in modelfile_lines if line.startswith(key + '=')]
-    if not lines:
-        return None
-    value = lines[-1].split('=', 1)[1].strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
-        value = value[1:-1].strip()
-    return value
 
 
 def _modelfile_system(modelfile_content):
@@ -217,10 +204,8 @@ def load_model(model_name, huggingface_path=None, system="", From=None, request_
             create_modelfile(huggingface_path=huggingface_path, From=From, system=system, model_name=model_name)
             time.sleep(0.1)
         
-        load_dotenv(os.path.join(model_dir, "Modelfile"), override=True)
-        
-        from_value = os.getenv("FROM")
-        huggingface_path = os.getenv("HUGGINGFACE_PATH")
+        from_value = get_property_modelfile(model_name, "FROM", rkllama.config.get_path("models"))
+        huggingface_path = get_property_modelfile(model_name, "HUGGINGFACE_PATH", rkllama.config.get_path("models"))
         
         print_color(f"FROM: {from_value}\nHuggingFace Path: {huggingface_path}", "green")
         
@@ -622,9 +607,7 @@ def show_model_info():
             if license_match:
                 license_text = license_match.group(1).strip()
             
-            hf_path_match = re.search(r'HUGGINGFACE_PATH="(.*?)"', modelfile_content, re.DOTALL)
-            if hf_path_match:
-                huggingface_path = hf_path_match.group(1).strip()
+            huggingface_path = read_modelfile(modelfile_content).get("HUGGINGFACE_PATH")
             
             temp_match = re.search(r'TEMPERATURE=(\d+\.?\d*)', modelfile_content)
             if temp_match:
@@ -956,11 +939,8 @@ def create_model():
 
     # All checks come before the first write, so a request that gets a 400 creates no directory and
     # leaves an existing Modelfile unchanged
-    modelfile_lines = modelfile.strip().split('\n')
-    from_value = _modelfile_value(modelfile_lines, 'FROM')
-    huggingface_path = _modelfile_value(modelfile_lines, 'HUGGINGFACE_PATH')
-
-    if not from_value or not huggingface_path:
+    values = read_modelfile(modelfile)
+    if not values.get("FROM") or not values.get("HUGGINGFACE_PATH"):
         return jsonify({"error": "Invalid Modelfile: missing FROM or HUGGINGFACE_PATH"}), 400
 
     os.makedirs(model_dir, exist_ok=True)

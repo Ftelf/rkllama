@@ -470,7 +470,7 @@ class EndpointHandler:
         if not os.path.isdir(local_tokenizer_path):
             logger.debug("Local Tokenizer doesn't exists!")
 
-            model_in_hf = get_property_modelfile(model_name, "HUGGINGFACE_PATH", rkllama.config.get_path("models")).replace('"', '').replace("'", "")
+            model_in_hf = get_property_modelfile(model_name, "HUGGINGFACE_PATH", rkllama.config.get_path("models"))
             logger.info(f"Download the tokenizer only one time from Hugging face repo: {model_in_hf}")
             
             tokenizer = AutoTokenizer.from_pretrained(model_in_hf, trust_remote_code=True)

@@ -226,25 +226,43 @@ def detect_family(text: str) -> str:
                  for p in patterns if re.search(p, text)), "llama")
 
 
-def get_property_modelfile(model_name: str, property: str, models_path: str = "models"):
-    """The text after the "=" in the last `property=` line of the Modelfile, with its quotes. None if
-    there is no such line (a space before the "=" also hides it) or no Modelfile. Raises if the
-    Modelfile exists but cannot be read."""
-    modelfile = os.path.join(models_path, model_name, "Modelfile")
+# The value is quoted or plain. In a quoted value, the first alternative ends on the same line and can
+# have unescaped quotes inside, the second can span lines
+_MODELFILE_LINE = re.compile(r"""
+    ^[^\S\n]*(?:export[^\S\n]+)?([^\s=\#]+)[^\S\n]*=[^\S\n]*
+    (?:(["'])((?:\\[^\n]|[^\\\n])*?|(?:\\.|(?!\2)[^\\])*)\2[^\S\n]*(?:\#[^\n]*)?
+    |((?:[^\s"'][^\n]*)?))$""", re.M | re.S | re.X)
 
-    modelfile_dict = {}
+
+def read_modelfile(text: str) -> dict:
+    r"""The values of the KEY=value lines of a Modelfile, stripped. The last line of a key wins. A line
+    that does not parse is skipped. An unclosed quote takes the following lines up to the
+    next such quote if that quote ends its line. If not, only its own line is skipped.
+
+    A value in quotes can span lines. Its only escapes are the backslash and the quote itself, so \n
+    stays as written. An unescaped quote inside is kept if the value is on one line. A comment after a
+    plain value needs a space before the #. Without a value there is no comment: "K= # a" gives "# a"."""
+    values = {}
+    for key, quote, quoted, plain in _MODELFILE_LINE.findall(text):
+        if quote:
+            value = re.sub(r"\\([\\" + quote + "])", r"\1", quoted)
+        else:
+            value = re.split(r"\s#", plain, maxsplit=1)[0]
+        values[key] = value.strip()
+    return values
+
+
+def get_property_modelfile(model_name: str, property: str, models_path: str = "models"):
+    """The value of `property` in the Modelfile (read_modelfile). None if there is no such line or no
+    Modelfile. Raises if the Modelfile exists but cannot be read."""
+    modelfile = os.path.join(models_path, model_name, "Modelfile")
 
     try:
         with open(modelfile, 'r') as file:
-            for line in file:
-                line = line.strip()
-                if '=' in line:
-                    key, value = line.split('=', 1)
-                    modelfile_dict[key] = value
+            return read_modelfile(file.read()).get(property)
     except FileNotFoundError:
         logger.error(f"Error: File '{modelfile}' not found.")
-
-    return modelfile_dict.get(property, None)
+        return None
 
 def prompt_too_long_message(n_prompt_tokens: int, max_context: int) -> str:
     return (
@@ -265,7 +283,7 @@ def get_model_full_options(model_name: str, models_path: str = "models", request
     overrides nothing.
 
     The keys are lower case. The values from the Modelfile and the request are unchecked strings. Each
-    Modelfile line with a "=" and a value becomes an option, also FROM. num_predict of the request
+    Modelfile key with a value becomes an option, also FROM. num_predict of the request
     becomes max_new_tokens, the name in the RKLLM runtime. A NUM_PREDICT line keeps its name
     and has no effect."""
     default_options = {
@@ -286,12 +304,9 @@ def get_model_full_options(model_name: str, models_path: str = "models", request
     
     if os.path.exists(modelfile) and os.path.isfile(modelfile):
        with open(modelfile, 'r') as file:
-            for line in file:
-                line = line.strip()
-                if '=' in line:
-                    key, value = line.split('=', 1)
-                    if value is not None and str(value).strip() != "":
-                        default_options[key.lower().strip()] = str(value).strip()
+            for key, value in read_modelfile(file.read()).items():
+                if value:
+                    default_options[key.lower()] = value
     
     if request_options and isinstance(request_options, dict):
         for option, value in request_options.items():
