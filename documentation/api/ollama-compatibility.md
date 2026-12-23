@@ -265,6 +265,7 @@ The OpenAI API accepts token ids (a list of integers, or a list of such lists) a
 
 rkllama sends these requests to the llama-server of the model and returns the answer in the Ollama format.
 
+- A `.gguf` model answers one request at a time by default, on `/api` and `/v1`, as in Ollama (`envconfig/config.go`, `NumParallel`; `server/sched.go`, `load`). Other requests to the model wait. A request that gets nothing from llama-server for 120 s answers **HTTP 500**. For a non-stream request, this time includes the wait and the whole generation. With one slot, llama-server also refuses a `/v1` request with `n` above 1. To change the number of parallel requests, see "EXPERIMENTAL - GGUF models on NPU" in the README.
 - `/api/generate`: the prompt becomes one user message, so llama-server applies the chat template of the model to it. `system`, `images`, `stream` and `"format": "json"` work too.
 - The `options` that reach llama-server from `/api/generate` and `/api/chat` are `temperature`, `top_p`, `seed`, `frequency_penalty`, `presence_penalty`, `stop` and `num_predict`. rkllama ignores all other options, such as `top_k` and `num_ctx`. Set them in config.ini.
 - `/api/generate` ignores `think`, `suffix`, `template`, `context`, `raw` and a JSON schema in `format`.

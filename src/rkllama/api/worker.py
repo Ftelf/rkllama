@@ -638,7 +638,12 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
         configuration.read(config_file)
 
         # Format of RKNPU_DOMAINS: rk-llama.cpp, ggml/src/ggml-rknpu2/ggml-rknpu2.cpp, parse_domain_list
-        rk_llama_cpp_env = { "RKNPU_DOMAINS": ",".join(str(domain) for domain in base_domain_id)}
+        rk_llama_cpp_env = {
+            "RKNPU_DOMAINS": ",".join(str(domain) for domain in base_domain_id),
+            # With more than one slot, rk-llama.cpp at commit e1862168d can answer overlapping
+            # requests to a Qwen3.5 model with wrong text and no error
+            "LLAMA_ARG_N_PARALLEL": "1",
+        }
         if configuration is not None and "ENV" in configuration.keys():
             for var in configuration["ENV"].keys():
                 var = var.upper()
