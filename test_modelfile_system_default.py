@@ -21,16 +21,19 @@ def server(monkeypatch, tmp_path):
     return _load_server(monkeypatch, tmp_path, FakeManager())
 
 
+def _write_modelfile(server, tmp_path, system_line):
+    server.create_modelfile("org/m", "m.rkllm", MODEL)
+    modelfile = tmp_path / MODEL / "Modelfile"
+    text = modelfile.read_text()
+    assert 'SYSTEM=""' in text
+    modelfile.write_text(text.replace('SYSTEM=""', system_line))
+
+
 def _modelfile(server, tmp_path, kind):
     if kind == "none":
         (tmp_path / MODEL).mkdir()
         return
-    server.create_modelfile("org/m", "m.rkllm", DEFAULT if kind == "default" else "", MODEL)
-    if kind == "no-line":
-        modelfile = tmp_path / MODEL / "Modelfile"
-        text = modelfile.read_text()
-        assert 'SYSTEM=""' in text
-        modelfile.write_text(text.replace('SYSTEM=""', ""))
+    _write_modelfile(server, tmp_path, {"default": f'SYSTEM="{DEFAULT}"', "empty": 'SYSTEM=""', "no-line": ""}[kind])
 
 
 def _modelfile_replace(server, tmp_path, kind):
@@ -149,18 +152,32 @@ def test_chat_without_a_modelfile_system_is_unchanged(server, monkeypatch, tmp_p
     assert _handler_kwargs(server, monkeypatch, path, body) == without_modelfile
 
 
-@pytest.mark.parametrize("value, expected", [("  padded  ", "padded"), ("line 1\nline 2", "line 1\nline 2")],
-                         ids=["padded", "multi-line"])
-def test_routes_use_the_system_value_api_show_reports(server, monkeypatch, tmp_path, value, expected):
-    server.create_modelfile("", "m.rkllm", value, MODEL)
+@pytest.mark.parametrize("line, expected", [
+    ('SYSTEM="  padded  "', "padded"),
+    ('SYSTEM="line 1\nline 2"', "line 1\nline 2"),
+    ('SYSTEM="line 1 \\"a\\"\nTOP_K=1\nline 3"', 'line 1 "a"\nTOP_K=1\nline 3'),
+    ('SYSTEM="say \\"hi\\" first"', 'say "hi" first'),
+    ('SYSTEM="say "hi" first"', 'say "hi" first'),
+    ("SYSTEM='text'", "text"),
+    ("SYSTEM = text", "text"),
+    ('#SYSTEM="old"\nSYSTEM="new"', "new"),
+    ('SYSTEM="old"\nSYSTEM="new"', "new"),
+    ('#SYSTEM="old"', ""),
+], ids=["padded", "multi-line", "multi-line-with-quotes", "escaped-quotes", "quotes", "single-quoted", "plain",
+        "comment-before", "last-line-wins", "only-a-comment"])
+def test_routes_use_the_system_value_api_show_reports(server, monkeypatch, tmp_path, line, expected):
+    _write_modelfile(server, tmp_path, line)
     (tmp_path / MODEL / "m.rkllm").write_bytes(b"\0" * 16)
     monkeypatch.setattr(server, "find_rkllm_model_name", lambda model_dir: None)
     monkeypatch.setattr(server, "extract_model_details", lambda model_file: {})
+    monkeypatch.setattr(server, "get_huggingface_model_info", lambda repo: None)
     monkeypatch.setattr(server, "modelfile_context_length", lambda model_name, models_dir: 2048)
     monkeypatch.setattr(server, "request", FakeRequest("/api/show", {"model": MODEL}))
     response, status = server.show_model_info()
     assert status == 200
-    assert json.loads(response.response)["system"] == expected
+    shown = json.loads(response.response)
+    assert shown["system"] == expected
+    assert (f'SYSTEM """{expected}"""\n' in shown["modelfile"]) == bool(expected)
 
     assert _handler_kwargs(server, monkeypatch, "/api/generate", {"prompt": "P"})["system"] == expected
     assert _handler_kwargs(server, monkeypatch, "/api/chat", {"messages": [USER]})["system"] == expected

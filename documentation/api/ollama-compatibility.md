@@ -196,7 +196,7 @@ Enter selection (1-2):
 ## Important Differences from Ollama
 
 1. **Model Format**: RKLLAMA uses `.rkllm` files optimized for Rockchip NPUs, not Ollama's format
-2. **Modelfile Requirements**: RKLLAMA Modelfiles require a `HUGGINGFACE_PATH` parameter. They have `KEY=value` lines, not Ollama's instructions. Also accepted: `export KEY=value`, spaces around the `=`, a value in `"` or `'` (it can span lines, with `\"` and `\\` as escapes), and a comment on its own line or after a value (`KEY=value # comment`). There is no `${VAR}`, and the last line of a key wins. `SYSTEM`, `TEMPLATE` and `LICENSE` are read only as `KEY="value"` without an escape: the first match counts, also in a comment
+2. **Modelfile Requirements**: RKLLAMA Modelfiles require a `HUGGINGFACE_PATH` parameter. They have `KEY=value` lines, not Ollama's instructions. Also accepted: `export KEY=value`, spaces around the `=`, a value in `"` or `'` (it can span lines, with `\"` and `\\` as escapes), and a comment on its own line or after a value (`KEY=value # comment`). There is no `${VAR}`, and the last line of a key wins. `TEMPLATE` and `LICENSE` are read only as `KEY="value"` without an escape: the first match counts, also in a comment
 3. **NPU Acceleration**: RKLLAMA runs on NPU hardware rather than CPU/GPU
 4. **External Tokenizers**: RKLLAMA uses HuggingFace tokenizers, fetched once from the repository in `HUGGINGFACE_PATH` and saved in the model's `tokenizer/` directory, or read from that directory when it already exists
 5. **`/api/create` fields**: only `model` (or the legacy `name`) and `modelfile` are read; the Modelfile needs `FROM=` (the `.rkllm` file name) and `HUGGINGFACE_PATH=`. Ollama's `from` (an existing model to create from), `files`, `template`, `system`, `parameters`, `messages`, `license`, `quantize`, `renderer`, `parser`, `draft_files`, `draft_quantize`, `requires` and `capabilities` are not implemented. When `modelfile` is missing, null, not a string, empty or only whitespace, a request with one of them (not `null`) answers **HTTP 400** `{"error": "Unsupported field: <name>"}`, naming the first present one in that order, and writes nothing. With a `modelfile` they are ignored, as are other fields such as `stream`
@@ -285,7 +285,7 @@ rkllama sends these requests to the llama-server of the model and returns the an
 
 ## System prompt
 
-The `SYSTEM="..."` line in the Modelfile of an `.rkllm` model is the default system prompt, as in Ollama (`server/routes.go`). `/api/show` reports the same text as `system`.
+The `SYSTEM` value in the Modelfile of an `.rkllm` model is the default system prompt, as in Ollama (`server/routes.go`). `/api/show` reports the same text as `system`. In a text on several lines, write each `"` as `\"`. With a plain `"` inside, rkllama can cut the text or ignore it. On one line, the backslash is necessary only if a `#` comes after the `"`, with or without spaces between them. The triple quotes of Ollama (`"""`) are not supported in an rkllama Modelfile.
 
 - `/api/generate`, `/v1/completions`: rkllama uses a non-empty `system` of the request, else the default. An `/api/generate` request with `"raw": true` gets no system prompt. `/v1/completions` has no `system` field, so it always gets the default.
 - `/api/chat`, `/v1/chat/completions`: a `system` message at the start of `messages` replaces the default, also when its content is empty.
