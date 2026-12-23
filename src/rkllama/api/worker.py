@@ -1403,28 +1403,20 @@ class WorkerManager:
     def _create_worker(self, model_name, base_domain_ids, model_path, model_dir, options, loaded_by) -> bool:
         """Create and register the worker for a model on base_domain_ids. Caller must
         hold self._load_lock, not self._workers_cond: the process starts without it."""
-        # Add the worker to the dictionary of workers
         worker_model = Worker(model_name,base_domain_ids[0],loaded_by=loaded_by)
 
-        # Check if available meory in server
         if not self.is_memory_available_for_model(worker_model.worker_model_info.size):
-            # Unload the oldest model until memory avilable
             self.unload_oldest_models_from_memory(worker_model.worker_model_info.size)
 
         # Ensure free space in first base domain (0) for rknn load (only 4GB allowed by rknn)
         if not is_rkllm_model(model_name) and not is_gguf_model(model_name) and not self.is_memory_available_for_rknn_model(worker_model.worker_model_info.size):
-            # Unload the oldest RKNN models until memory avilable in first base domain 
             self.unload_oldest_rknn_models_from_memory(worker_model.worker_model_info.size)
 
-        # Initializae de worker/model
         model_loaded = worker_model.create_worker_process(base_domain_ids, model_path, model_dir, options)
 
-        # Check the load of the model
         if not model_loaded:
-            # Error loading the model
             return False
         else:    
-            # Add the worker to the dictionary of workers
             with self._workers_cond:
                 self.workers[model_name] = worker_model
                 self._state_changed_locked()
@@ -1438,15 +1430,11 @@ class WorkerManager:
         Args:
             memory_required (int) -> Size of memory need by the model to load
         """
-        # From the dictionary of workers, we create an array of worker info that holds the size of each one
         with self._workers_cond:
             worker_rknn_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if self._is_rknn_worker(self.workers[model].worker_model_info) and not self.is_busy(model)]
 
-        # Calculate the current
-        # Loop over the array by the oldest worker RKNN model
         for worker_rknn_model_info in sorted(worker_rknn_models_info, key=attrgetter('last_call')):
             logger.info(f"Unloading RKNN model {worker_rknn_model_info.model} to gain free memory (at least {memory_required})")
-            # Stop the first oldest model in memory, unless a request started on it since the snapshot
             if not self._stop_if_idle(worker_rknn_model_info.model, reason="memory"):
                 logger.info(f"RKNN model {worker_rknn_model_info.model} is busy or already unloaded: not unloaded for memory")
                 continue
@@ -1454,7 +1442,6 @@ class WorkerManager:
             # Wait a second to refresh memory system
             time.sleep(1)
 
-            # CHeck if now memory available for the new RKNN model to load 
             if self.is_memory_available_for_rknn_model(memory_required):
                 break
 
@@ -1465,14 +1452,11 @@ class WorkerManager:
         Args:
             memory_required (int) -> Size of memory need by the model to load
         """
-        # From the dictionary of workers, we create an array of worker info that holds the size of each one
         with self._workers_cond:
             worker_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if not self.is_busy(model) ]
 
-        # Loop over the array by the oldest worker model
         for worker_model_info in sorted(worker_models_info, key=attrgetter('last_call')):
             logger.info(f"Unloading model {worker_model_info.model} to gain free memory (at least {memory_required})")
-            # Stop the first oldest model in memory, unless a request started on it since the snapshot
             if not self._stop_if_idle(worker_model_info.model, reason="memory"):
                 logger.info(f"Model {worker_model_info.model} is busy or already unloaded: not unloaded for memory")
                 continue
@@ -1480,7 +1464,6 @@ class WorkerManager:
             # Wait a second to refresh memory system
             time.sleep(1)
 
-            # CHeck if now memory available for the new model to load 
             if self.is_memory_available_for_model(memory_required):
                 break
 
@@ -1490,15 +1473,12 @@ class WorkerManager:
         Unload all the idle rknn models from memory (a model with a running request stays)
         """
 
-        # From the dictionary of workers, we create an array of RKNN worker names
         with self._workers_cond:
             rknn_worker_models = [ model for model in self.workers.keys() if self._is_rknn_worker(self.workers[model].worker_model_info) and not self.is_busy(model) ]
 
-        # Loop over the array by the RKNN workers model
         for model_name in rknn_worker_models:
             
             logger.info(f"Unloading RKNN model {model_name} to gain free memory in RKNN domain")
-            # Stop the RKNN model in memory, unless a request started on it since the snapshot
             if not self._stop_if_idle(model_name, reason="memory"):
                 logger.info(f"RKNN model {model_name} is busy or already unloaded: not unloaded for memory")
                 continue
@@ -1508,14 +1488,9 @@ class WorkerManager:
 
 
     def is_memory_available_for_model(self, model_size) -> bool:
-        """
-        Check if exist memory available for model load
-        Args:
-            model_size (int) -> Size of the model to load
-        """
         # "available" (MemAvailable) already includes "free" (MemFree) plus reclaimable cache;
         # adding "free" again overstated the RAM by MemFree and delayed eviction (OOM risk without swap)
-        return psutil.virtual_memory().available > (model_size * 1.20) # Include 20% more memory required than the model size
+        return psutil.virtual_memory().available > (model_size * 1.20)
     
 
     @staticmethod
@@ -1534,21 +1509,16 @@ class WorkerManager:
             model_size (int) -> Size of the RKNN model to load
         """
 
-        # Get the current RKNN models loaded in memory
         rknn_worker_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if self._is_rknn_worker(self.workers[model].worker_model_info) ]
 
-        # Sum the memory used by the RKNN models
         current_used_memory_by_rknn = 0
         for rknn_model_info in rknn_worker_models_info:
             current_used_memory_by_rknn = current_used_memory_by_rknn + rknn_model_info.size
 
-        # CHeck the required RKNN model size Include 20% more memory required than the model size 
         logger.debug(f"Current memory used by RKNN models loaded: {current_used_memory_by_rknn}")
-        if  model_size >  (4000000000 - current_used_memory_by_rknn): # 4GB in Bytes
-            # Memory not available
+        if  model_size >  (4000000000 - current_used_memory_by_rknn):
             return False
         else:
-            # Memory available
             return True
 
 
@@ -1572,17 +1542,13 @@ class WorkerManager:
         """send_task to this worker object (not looked up again by model name).
         An RKLLM task of a request carries the request id as the optional last element
         of the tuple (run_rkllm_worker); RKNN workers get no id."""
-        # Declare the pipe for the current task to return
         parent_conn, child_conn = Pipe()
 
-        # Send the TASK to the model with the task queue and the pipe to send the response
         worker.task_queue.put((child_conn,) + task + ((request_id,) if request_id is not None else ()))
         _log_request(request_id, "queued", model_name)
 
-        # Update the worker model info with the invocation
         self.update_last_call_for_model(model_name)
 
-        # Return the request parent pipe
         return parent_conn
 
     
