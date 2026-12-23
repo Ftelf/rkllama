@@ -39,11 +39,12 @@ class _LockedPipeLog:
         self.handler.setFormatter(logging.Formatter("%(message)s"))
         logger.addHandler(self.handler)
         self.data = bytearray()
+        self._writer = None
         self._drainer = None
 
     def hold_lock(self):
-        writer = threading.Thread(target=self.logger.warning, args=("x" * (1 << 20),), daemon=True)
-        writer.start()
+        self._writer = threading.Thread(target=self.logger.warning, args=("x" * (1 << 20),), daemon=True)
+        self._writer.start()
         # A full pipe shows that the thread is inside write() and holds the lock of the stream
         deadline = time.monotonic() + 5
         while select.select([], [self.stream.fileno()], [], 0)[1]:
@@ -71,6 +72,15 @@ class _LockedPipeLog:
 
     def close(self):
         self.logger.removeHandler(self.handler)
+        if self._drainer is None:
+            self.drain()  # the blocked writer ends only when something reads the pipe
+        if self._writer is not None:
+            self._writer.join(CHILD_TIMEOUT)
+            assert not self._writer.is_alive()
+        self.stream.close()
+        self._drainer.join(CHILD_TIMEOUT)
+        assert not self._drainer.is_alive()
+        os.close(self.read_fd)
 
 
 @pytest.fixture
