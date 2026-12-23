@@ -1,0 +1,180 @@
+import datetime
+import json
+import os
+import types
+
+import pytest
+
+from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server, _real_model_utils
+
+# Not UTF-8, so a read as text raises
+NOT_TEXT = b"FROM=\xff\xfe\n"
+
+
+@pytest.fixture
+def manager():
+    return FakeManager()
+
+
+@pytest.fixture
+def utils():
+    return _real_model_utils()
+
+
+@pytest.fixture
+def server(monkeypatch, tmp_path, manager, utils):
+    mod = _load_server(monkeypatch, tmp_path, manager)
+    monkeypatch.setattr(mod, "extract_model_details", utils.extract_model_details)
+    monkeypatch.setattr(mod, "modelfile_context_length", lambda model_name, models_dir: 2048)
+    monkeypatch.setattr(mod, "get_huggingface_model_info", lambda repo: None)
+    return mod
+
+
+@pytest.fixture(params=[False, True], ids=["ascending", "descending"])
+def listing_order(request, monkeypatch):
+    listdir, walk = os.listdir, os.walk
+
+    def ordered_walk(top):
+        for root, dirs, files in walk(top):
+            dirs.sort(reverse=request.param)
+            yield root, dirs, sorted(files, reverse=request.param)
+
+    monkeypatch.setattr(os, "listdir", lambda path: sorted(listdir(path), reverse=request.param))
+    monkeypatch.setattr(os, "walk", ordered_walk)
+
+
+def _model(tmp_path, files, name="m", **texts):
+    """`files` maps the name of a model file to its size in bytes."""
+    for file, size in files.items():
+        path = tmp_path / name / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" * size)
+    for file, content in texts.items():
+        (tmp_path / name / file.replace("_", ".")).write_bytes(content if isinstance(content, bytes) else content.encode())
+
+
+def _show(server, monkeypatch, name="m", expected_status=200):
+    monkeypatch.setattr(server, "request", FakeRequest("/api/show", {"model": name}))
+    response, status = server.show_model_info()
+    assert status == expected_status
+    return json.loads(response.response)
+
+
+def _tags(server):
+    return {entry["name"]: entry for entry in json.loads(server.list_ollama_models()[0].response)["models"]}
+
+
+def _ps(server, manager, name="m"):
+    now = datetime.datetime(2026, 7, 1)
+    manager.workers[name] = types.SimpleNamespace(worker_model_info=types.SimpleNamespace(
+        size=1, expires_at=now, loaded_at=now, last_call=now, num_ctx=None, base_domain_id=[0], loaded_by="test"))
+    return json.loads(server.get_current_models()[0].response)["models"][0]
+
+
+TWO_RKLLM = {"a-1.5b_w4a16.rkllm": 11, "b-3b_w8a8.rkllm": 22}
+MODEL_AND_PROJECTOR = {"zoo-4b.gguf": 40, "mmproj-9b-F16.gguf": 7}
+
+
+@pytest.mark.parametrize("files, texts, size, expected", [
+    (TWO_RKLLM, {"Modelfile": 'FROM="b-3b_w8a8.rkllm"\n'}, 22,
+     {"format": "rkllm", "parameter_size": "3B", "quantization_level": "Q8_0"}),
+    (MODEL_AND_PROJECTOR, {}, 40, {"format": "gguf", "parameter_size": "4B", "quantization_level": "Unknown"}),
+], ids=["rkllm", "gguf"])
+def test_the_model_routes_describe_the_file_that_loads(server, manager, monkeypatch, tmp_path, listing_order, files,
+                                                       texts, size, expected):
+    _model(tmp_path, files, **texts)
+    show, tags, ps = _show(server, monkeypatch), _tags(server)["m"], _ps(server, manager)
+
+    assert (show["size"], tags["size"]) == (size, size)
+    for answer in (show, tags, ps):
+        assert {key: answer["details"][key] for key in expected} == expected
+
+
+@pytest.mark.parametrize("modelfile, expected", [
+    ("FROM = 'b.rkllm' # new\n", "b.rkllm"), ("FROM=sub/c.rkllm\n", "sub/c.rkllm"), ("FROM=\n", "a.rkllm"),
+    ("TOP_K=1\n", "a.rkllm"), ("FROM=gone.rkllm\n", "a.rkllm"), ("FROM=notes.txt\n", "a.rkllm"),
+    (NOT_TEXT, "a.rkllm"), (None, "a.rkllm")],
+    ids=["from", "subfolder", "empty", "no-from", "missing-file", "other-type", "not-text", "no-modelfile"])
+def test_rkllm_file_is_from_or_the_first_by_name(server, utils, tmp_path, listing_order, modelfile, expected):
+    _model(tmp_path, {"b.rkllm": 1, "a.rkllm": 1, "0.gguf": 1, "notes.txt": 1, "sub/c.rkllm": 1},
+           **({} if modelfile is None else {"Modelfile": modelfile}))
+    assert utils.find_model_file("m") == str(tmp_path / "m" / expected)
+
+
+@pytest.mark.parametrize("files, config, expected", [
+    (["model.gguf", "MMPROJ-F16.gguf"], None, "model.gguf"),
+    (["model.gguf", "b.gguf"], None, "b.gguf"),
+    (["z/model.gguf", "y/model.gguf"], None, "y/model.gguf"),
+    (["model.gguf", "a-vision.gguf"], "[ARGS]\nmmproj = a-vision.gguf\n", "model.gguf"),
+    (["model.gguf", "sub/a.gguf", "a-draft.gguf"], "[ARGS]\nmodel-draft = a-draft.gguf\n", "model.gguf"),
+    (["model.gguf", "mmproj.gguf"], "[ARGS]\nmmproj =\nmodel-draft =\n", "model.gguf"),
+], ids=["projector", "two-models", "subfolders", "config-projector", "config-draft", "empty-entries"])
+def test_gguf_file_does_not_depend_on_the_listing_order(server, utils, tmp_path, listing_order, files, config, expected):
+    _model(tmp_path, dict.fromkeys(files, 1), **({"config_ini": config} if config else {}))
+    assert utils.get_gguf_model_path("m") == str(tmp_path / "m" / expected)
+    assert utils.find_model_file("m") == str(tmp_path / "m" / expected)
+
+
+@pytest.mark.parametrize("config", ["mmproj = x\n", NOT_TEXT], ids=["no-section", "not-text"])
+def test_a_broken_config_ini_does_not_hide_the_model(server, utils, tmp_path, config):
+    _model(tmp_path, MODEL_AND_PROJECTOR, config_ini=config)
+    assert utils.find_model_file("m") == str(tmp_path / "m" / "zoo-4b.gguf")
+
+
+def test_an_unreadable_modelfile_gives_the_first_file_by_name(server, utils, monkeypatch, tmp_path):
+    def denied(*args):
+        raise PermissionError
+
+    _model(tmp_path, TWO_RKLLM, Modelfile="FROM=b-3b_w8a8.rkllm\n")
+    monkeypatch.setattr(utils, "get_property_modelfile", denied)
+    assert utils.find_model_file("m") == str(tmp_path / "m" / "a-1.5b_w4a16.rkllm")
+
+
+def test_tags_and_ps_answer_with_a_modelfile_that_is_not_text(server, manager, tmp_path):
+    _model(tmp_path, {"a.rkllm": 5}, name="broken", Modelfile=NOT_TEXT)
+    _model(tmp_path, {"b.rkllm": 6}, name="good", Modelfile="FROM=b.rkllm\n")
+
+    assert {name: entry["size"] for name, entry in _tags(server).items()} == {"broken": 5, "good": 6}
+    assert _ps(server, manager, "broken")["details"]["format"] == "rkllm"
+
+
+@pytest.mark.parametrize("files", [["decoder.rknn"], ["mmproj.gguf"]], ids=["rknn", "only-a-projector"])
+def test_a_folder_without_a_model_file_has_no_model(server, monkeypatch, utils, tmp_path, files):
+    _model(tmp_path, dict.fromkeys(files, 1))
+    assert utils.find_model_file("m") is None
+    assert _tags(server) == {}
+    assert _show(server, monkeypatch, expected_status=404) == {"error": "Model file not found in 'm' directory"}
+
+
+def test_a_broken_link_in_a_subfolder_is_not_the_model(server, utils, tmp_path):
+    _model(tmp_path, {"sub/z.gguf": 3})
+    (tmp_path / "m" / "sub" / "a.gguf").symlink_to(tmp_path / "gone.gguf")
+    assert utils.find_model_file("m") == str(tmp_path / "m" / "sub" / "z.gguf")
+    assert _tags(server)["m"]["size"] == 3
+
+
+def test_a_request_to_a_folder_with_only_a_projector_names_the_cause(server, manager, monkeypatch, utils, tmp_path):
+    _model(tmp_path, {"mmproj.gguf": 1})
+    monkeypatch.setattr(server, "get_gguf_model_path", utils.get_gguf_model_path)
+    request = FakeRequest("/api/chat", {"model": "m", "messages": [{"role": "user", "content": "x"}]})
+    monkeypatch.setattr(server, "GGUF_ADAPTERS", {"/api/chat": types.SimpleNamespace(
+        stream=False, is_empty=lambda data: False, request=lambda data: data)})
+    with pytest.raises(server.ApiError) as info:
+        server.forward_request_to_llama_cpp_worker(request)
+    assert (info.value.status, info.value.message) == (500, "No model file found in 'm' directory")
+    assert manager.begin_calls == 0
+
+
+def test_ps_answers_while_another_model_loads(server, manager, monkeypatch):
+    now = datetime.datetime(2026, 7, 1)
+    worker = types.SimpleNamespace(worker_model_info=types.SimpleNamespace(
+        size=1, expires_at=now, loaded_at=now, last_call=now, num_ctx=None, base_domain_id=[0], loaded_by="t"))
+    manager.workers = {"m": worker}
+
+    def find_model_file(name):
+        manager.workers["loaded-meanwhile"] = worker
+
+    monkeypatch.setattr(server, "find_model_file", find_model_file)
+    response, status = server.get_current_models()
+    assert status == 200
+    assert [m["name"] for m in json.loads(response.response)["models"]] == ["m"]

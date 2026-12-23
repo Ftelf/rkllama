@@ -19,14 +19,14 @@ class RawRequest(FakeRequest):
 
 
 @pytest.fixture
-def listed(server, monkeypatch):
+def listed(server, monkeypatch, tree):
     calls = []
 
-    def find(model_dir):
-        calls.append(model_dir)
-        return "good.rkllm"
+    def find(model_name):
+        calls.append(model_name)
+        return str(tree / "models" / "good" / "good.rkllm")
 
-    monkeypatch.setattr(server, "find_rkllm_model_name", find)
+    monkeypatch.setattr(server, "find_model_file", find)
     monkeypatch.setattr(server, "extract_model_details", lambda model_file: {})
     monkeypatch.setattr(server, "modelfile_context_length", lambda model_name, models_dir: 2048)
     return calls
@@ -67,7 +67,7 @@ def test_show_looks_up_model_first_then_the_legacy_name(server, monkeypatch, tre
     response, status = _show(server, monkeypatch, body)
 
     assert status == 200
-    assert listed == [str(tree / "models" / shown)]
+    assert listed == [shown]
 
 
 def test_show_answers_404_for_a_missing_model_before_listing_anything(server, monkeypatch, listed):

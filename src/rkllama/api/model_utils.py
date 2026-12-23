@@ -144,18 +144,37 @@ def get_huggingface_model_info(model_path):
         return None
 
 
-def find_rkllm_model_name(model_dir):
-    """Return the name of an .rkllm file in the folder, or None. If there is more than one, the order
-    of os.listdir decides, not FROM= in the Modelfile."""
-    for file in os.listdir(model_dir):
-        if file.endswith(".rkllm") and os.path.isfile(os.path.join(model_dir, file)):
-            return file
+def find_model_file(model_name):
+    """The path of the .rkllm or .gguf file that load_model loads, or None if there is none.
+
+    If FROM= names no .rkllm file, or if the Modelfile or config.ini cannot be read, the model cannot
+    load. It then gets the first file by name in the model folder, because /api/tags lists it."""
+    models_dir = rkllama.config.get_path("models")
+    model_dir = os.path.join(models_dir, model_name)
+    is_rkllm = is_rkllm_model(model_name)
+    if not is_rkllm and not is_gguf_model(model_name):
+        return None
+
+    try:
+        if not is_rkllm:
+            return get_gguf_model_path(model_name)
+        if os.path.isfile(os.path.join(model_dir, "Modelfile")):
+            path = os.path.join(model_dir, get_property_modelfile(model_name, "FROM", models_dir) or "")
+            if path.endswith(".rkllm") and os.path.isfile(path):
+                return path
+    except (OSError, UnicodeDecodeError, configparser.Error) as e:
+        logger.warning(f"Cannot read the Modelfile or config.ini of model {model_name}: {e}")
+
+    for file in sorted(os.listdir(model_dir)):
+        path = os.path.join(model_dir, file)
+        if file.endswith(".rkllm" if is_rkllm else ".gguf") and "mmproj" not in file.lower() and os.path.isfile(path):
+            return path
     return None
 
 
 def extract_model_details(model_name):
     """Guess parameter_size and quantization_level from the name of a model file. A value that the name
-    does not give is "Unknown", and so are both values for None (find_rkllm_model_name found no file).
+    does not give is "Unknown", and so are both values for None.
 
     quantization_level is an RKLLM type (w8a8), translated to a GGUF-style name (Q8_0). The type in
     the name of a .gguf file (Q4_K_M) is not recognized."""
@@ -389,11 +408,12 @@ def is_gguf_model(model_name) -> int:
     return False
 
 def get_gguf_model_path(model_name) -> str:
-    """The path of the .gguf file to load as the model: the first file of os.walk whose path does not
-    contain the text of the mmproj entry or of the draft model entry in config.ini. None if there is
-    no such file.
+    """The path of the .gguf file to load as the model: the first one by name, in the model folder before
+    its subfolders. None if there is no such file. Raises if config.ini cannot be parsed.
 
-    Without these entries, it can be the projector or the draft model."""
+    It skips a file with "mmproj" in its name, and a file whose path contains the text of the mmproj
+    entry or of the draft model entry in config.ini. Without these entries, the result can be the draft
+    model, or a projector without "mmproj" in its name."""
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
@@ -415,9 +435,10 @@ def get_gguf_model_path(model_name) -> str:
                 expected_mtp_subname = configuration["ARGS"]["--spec-draft-model"] if "--spec-draft-model" in configuration["ARGS"].keys() else configuration["ARGS"]["spec-draft-model"]
             
         for root, dirs, files in os.walk(model_path):
-            for file in files:
+            dirs.sort()
+            for file in sorted(files):
                 file_path = os.path.join(root, file)
-                if file_path.lower().endswith(".gguf") and all((x is None) or (x not in file_path) for x in [expected_mmproj_subname, expected_mtp_subname]):
+                if file_path.lower().endswith(".gguf") and "mmproj" not in file.lower() and os.path.isfile(file_path) and all((not x) or (x not in file_path) for x in [expected_mmproj_subname, expected_mtp_subname]):
                     return file_path
 
     return None

@@ -201,6 +201,10 @@ Enter selection (1-2):
 4. **External Tokenizers**: RKLLAMA uses HuggingFace tokenizers, fetched once from the repository in `HUGGINGFACE_PATH` and saved in the model's `tokenizer/` directory, or read from that directory when it already exists
 5. **`/api/create` fields**: only `model` (or the legacy `name`) and `modelfile` are read; the Modelfile needs `FROM=` (the `.rkllm` file name) and `HUGGINGFACE_PATH=`. Ollama's `from` (an existing model to create from), `files`, `template`, `system`, `parameters`, `messages`, `license`, `quantize`, `renderer`, `parser`, `draft_files`, `draft_quantize`, `requires` and `capabilities` are not implemented. When `modelfile` is missing, null, not a string, empty or only whitespace, a request with one of them (not `null`) answers **HTTP 400** `{"error": "Unsupported field: <name>"}`, naming the first present one in that order, and writes nothing. With a `modelfile` they are ignored, as are other fields such as `stream`
 
+## Model file described by the model endpoints
+
+`/api/tags`, `/api/ps` and `/api/show` describe the file that rkllama loads: for an `.rkllm` model the `FROM=` file of the Modelfile, for a `.gguf` model the first `.gguf` file by name, in the model folder before its subfolders. A file with `mmproj` in its name does not count, and neither do the projector and the draft model that `config.ini` names (see "GGUF models on NPU" in the README). `details.format` is `"rkllm"` or `"gguf"`, and `"rknn"` for an RKNN model in `/api/ps`. If `FROM=` names no existing `.rkllm` file, they describe the first `.rkllm` file by name. In `/api/ps`, `size` is the size of all model files in the folder.
+
 ## Context length reported by the model endpoints
 
 - `/api/show`, `.rkllm` model: `model_info["<family>.context_length"]` is the context the model loads with (Modelfile `NUM_CTX`, else `default_num_ctx`), not the length the model was trained with as in Ollama.
