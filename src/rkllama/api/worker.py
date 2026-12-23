@@ -1705,23 +1705,15 @@ class WorkerManager:
 
 
     def inference(self, model_name, prompt_input, prompt_cache_file, options, request_id=None):
-        """
-        Send a inference task to the corresponding model worker
-        
-        Args:
-            model_name (str): Model name to invoke
-            prompt_input (str): Input of the model
-            prompt_cache_file (str): Prompt cache file
-
-        Returns:
-            Connection (Pipe): result parent connection pipe to receive the response.
-        """
+        """Queue an inference and return its pipe (_send_tracked_task). prompt_input is a list of token
+        ids. Raises RuntimeError if the model is not loaded."""
         if model_name in self.workers.keys():
             model_input = (prompt_input, prompt_cache_file)
             
             parent_conn = self._send_tracked_task(model_name, (WORKER_TASK_INFERENCE,RKLLMInferMode.RKLLM_INFER_GENERATE, RKLLMInputType.RKLLM_INPUT_TOKEN, model_input, options), request_id=request_id)
             
-            # Clear the cache to save memory. Load Prompt caching file is enable before the new inference
+            # Queued behind the inference, so the worker clears the KV cache after this answer. With a
+            # prompt_cache_file, the next turn of the chat can load the cache from the saved file
             self.clear_cache_worker(model_name)
 
             return parent_conn
@@ -1730,17 +1722,8 @@ class WorkerManager:
 
 
     def embedding(self, model_name, text_input, prompt_cache_file = None, options = None, request_id=None):
-        """
-        Send a prepare embedding task to the corresponding model worker
-        
-        Args:
-            model_name (str): Model name to invoke
-            text_input (str): Input of the model
-            prompt_cache_file (str): Prompt cache file
-
-        Returns:
-            Connection (Pipe): result parent connection pipe to receive the response.
-        """
+        """Queue an embedding of a text and return its pipe (_send_tracked_task). Raises RuntimeError
+        if the model is not loaded."""
         if model_name in self.workers.keys():
             model_input = (text_input, prompt_cache_file)
 
@@ -1751,20 +1734,8 @@ class WorkerManager:
         raise RuntimeError(f"Model '{model_name}' is not loaded (it may have been unloaded for another model). Try again.")
 
     def multimodal(self, model_name, prompt_input, images, prompt_cache_file, options, video = None, request_id=None):
-        """
-        Send a inference task to the corresponding model worker for multimodal input
-        
-        Args:
-            model_name (str): Model name to invoke
-            prompt_input (str): Input of the model
-            image_embed (np.ndarray): Image embedding
-            n_image_tokens (int): Number of image tokens
-            image_width (int): Width of the image
-            image_height (int): Height of the image
-            prompt_cache_file (str): Prompt cache file
-        Returns:
-            Connection (Pipe): result parent connection pipe to receive the response.
-        """
+        """inference() for a text prompt with images. Runs the vision encoder first and waits for it.
+        Raises RuntimeError also if the model has no vision encoder or if the encoder fails."""
 
         if model_name in self.workers.keys():
 
@@ -1793,7 +1764,7 @@ class WorkerManager:
                 request_id=request_id,
             )
             
-            # Clear the cache to save memory. Load Prompt caching file is enable before the new inference
+            # Queued behind the inference, see inference()
             self.clear_cache_worker(model_name)
             
             return parent_conn
@@ -1802,16 +1773,10 @@ class WorkerManager:
 
 
     def get_images_embed(self, model_name, model_encoder_path, images, image_width, image_height) -> None:
-        """
-        Send a vision encoder task to the corresponding model worker
-        
-        Args:
-            model_name (str): Model name to invoke
-            model_encoder_path (str): Path of the vision encoder model
-            images (list): List of image paths/base64/urls
-            image_width (int): Width of the image
-            image_height (int): Height of the image
-        """
+        """Run the vision encoder in the worker of the model and return the image embedding. Returns
+        None if the encoder fails or gives no answer in time, or if the model is not loaded. The
+        caller must hold the busy mark of the model, because the unload for memory in this method
+        skips only busy models."""
         if model_name in self.workers.keys():
             
             model_encoder_size = os.path.getsize(model_encoder_path)
@@ -1820,9 +1785,7 @@ class WorkerManager:
 
             model_input = (model_encoder_path, images, image_width, image_height)
 
-            # Send the Encoder task of the image. The pipe watches the worker's process, so a
-            # worker that exits ends the wait at once (issue #25). The caller's request holds
-            # the busy mark, so this pipe releases nothing
+            # No release function: the busy mark belongs to the request of the caller
             worker = self.workers[model_name]
             parent_pipe = TrackedConnection(
                 self._send_task_to(worker, model_name, (WORKER_TASK_VISION_ENCODER,None, None, model_input, None)),
@@ -1848,24 +1811,12 @@ class WorkerManager:
 
 
     def generate_image(self, model_name,model_dir, prompt, size, num_images, seed, num_inference_steps, guidance_scale) -> None:
-        """
-        Send a generate image task to the corresponding model worker
-        
-        Args:
-            model_name (str): Worker name to send the task.
-            model_dir (str): Model directory name to invoke
-            prompt (str): Prompt to generate the image
-            stream (bool): If true, stream the response
-            size (str): Size of the image
-            num_images (int): Number of images to generate
-            seed (int): Seed for the random number generator
-            num_inference_steps (int): Number of inference steps
-            guidance_scale (float): Guidance scale for the generation
-        """
+        """Generate the images one after the other, each in a new process (run_rknn_process). Returns
+        None if one of them fails."""
 
         image_list = []
 
-        # Image Generation required all memory available in RKNN domain (4096 mb). Release rknn models from memory
+        # Make room in NPU domain 0, which the image models share with the RKNN workers
         self.unload_all_rknn_models_from_memory()
 
         for image in range(num_images):
@@ -1886,10 +1837,11 @@ class WorkerManager:
 
 
     def _run_rknn_task(self, model_name, task, what):
-        """Send an RKNN task and return the worker's answer (issue #25). The model stays busy
-        until this returns or raises: the pipe is closed on every path. Raises TimeoutError when the worker does not answer within
-        max_seconds_waiting_worker_response, and RuntimeError when the model is not loaded,
-        the worker reports an error, or the worker exits without a result."""
+        """Send an RKNN task and return the answer of the worker. The busy mark of this task ends when
+        the method returns or raises, also after a timeout, when the worker can still run the task.
+        Raises TimeoutError if no answer comes within max_seconds_waiting_worker_response, and
+        RuntimeError if the model is not loaded, the worker reports an error or the worker exits
+        without a result."""
         timeout = int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))
         parent_pipe = self._send_tracked_task(model_name, task)
         try:
@@ -1910,38 +1862,17 @@ class WorkerManager:
         return answer
 
     def generate_speech(self, model_name, model_dir, input,voice,response_format,stream_format,speed):
-        """
-        Send a generate speech task to the corresponding model worker and return the audio.
-        Raises as _run_rknn_task does.
-
-        Args:
-            model_name (str): Worker name to send the task.
-            model_dir (str): Model directory name to invoke
-        """
+        """Returns the audio bytes and their media type. Raises like _run_rknn_task."""
         model_input = (model_dir, input,voice,response_format,stream_format,speed)
         return self._run_rknn_task(model_name, (WORKER_TASK_GENERATE_SPEECH, model_input), "speech")
 
     def generate_transcription(self, model_name, model_dir, file, language, response_format):
-        """
-        Send a generate transcription task to the corresponding model worker and return the text.
-        Raises as _run_rknn_task does.
-
-        Args:
-            model_name (str): Worker name to send the task.
-            model_dir (str): Model directory name to invoke
-        """
+        """Returns the text. Raises like _run_rknn_task."""
         model_input = (model_dir, file, language)
         return self._run_rknn_task(model_name, (WORKER_TASK_GENERATE_TRANSCRIPTION, model_input), "transcription")
 
     def generate_translation(self, model_name, model_dir, file, language, response_format):
-        """
-        Send a generate translation task to the corresponding model worker and return the text.
-        Raises as _run_rknn_task does.
-
-        Args:
-            model_name (str): Worker name to send the task.
-            model_dir (str): Model directory name to invoke
-        """
+        """Returns the text. Raises like _run_rknn_task."""
         model_input = (model_dir, file, language)
         return self._run_rknn_task(model_name, (WORKER_TASK_GENERATE_TRANSLATION, model_input), "translation")
 
