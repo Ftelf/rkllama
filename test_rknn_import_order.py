@@ -1,17 +1,6 @@
-"""
-Off-device regression test for issue #215: the RKNN worker must import the
-audio models (whisper, transformers, torch) before rknnlite.
-
-On the board the level name WARNING is missing in the worker once rknnlite is
-in use (which rknnlite step removes it is unverified), and torch's import-time
-logger.setLevel('WARNING') then raises ValueError, so every speech request of
-an MMS-TTS worker failed with HTTP 500. The fakes below replay that mechanism:
-importing the fake rknnlite removes the name WARNING, importing the fake audio
-package calls setLevel('WARNING'). Import order is recorded too.
-
-Uses the fake-module harness from test_worker_pipe_guard.py; the worker runs
-in-process (its fork-only setup steps are no-ops here).
-"""
+"""The fakes copy what happens on the board: after rknnlite is in use, the level name WARNING is
+missing in the process. The import of torch calls setLevel("WARNING") and then raises ValueError. Which
+step of rknnlite removes the name is not known. The fake removes it at the import."""
 import importlib.abc
 import importlib.util
 import logging
@@ -40,7 +29,7 @@ class _FakeRKNNLite:
 
 def _exec_audio(module, imported):
     imported.append(module.__name__)
-    # What torch/fx/passes/utils/matcher_utils.py does at import time
+    # As torch/fx/passes/utils/matcher_utils.py, _init_logger, which runs at the import of torch
     logging.getLogger("fake.torch.matcher_utils").setLevel("WARNING")
 
 
@@ -78,7 +67,7 @@ def worker(monkeypatch):
         monkeypatch.setattr(worker_mod, step, lambda: None)
     monkeypatch.setattr(worker_mod, "get_rknn_onnx_files_from_model", lambda model_dir: ["model.rknn"])
 
-    # Own copy of the level-name table, so the fake rewrite cannot leak into other tests
+    # A copy, so that the change of the fake rknnlite does not reach other tests
     monkeypatch.setattr(logging, "_nameToLevel", dict(logging._nameToLevel))
 
     models_pkg = types.ModuleType("rkllama.api.models")
@@ -94,8 +83,8 @@ def worker(monkeypatch):
         "onnxruntime": types.ModuleType("onnxruntime"),
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
-    # setitem first, so teardown also removes the fakes the finder puts there
-    # (delitem with raising=False records no undo for an absent key)
+    # setitem first, so that the teardown also removes the fakes that the finder adds: delitem with
+    # raising=False records no undo for an absent key
     for name in ("rkllama.api.models.audio", "rknnlite.api.rknn_lite"):
         monkeypatch.setitem(sys.modules, name, None)
         monkeypatch.delitem(sys.modules, name)
@@ -117,14 +106,14 @@ def test_rknn_worker_imports_audio_models_before_rknnlite(worker):
 
 
 def test_rknn_worker_reports_a_failed_audio_import_at_once(worker):
-    """A missing audio dependency must end the load with WORKER_TASK_ERROR, not kill the
-    process silently and leave the server waiting for the load timeout."""
+    """Without an answer, the load waits until max_seconds_waiting_worker_response, also if the process
+    is dead."""
     def broken_audio(module, imported):
         raise ImportError("No module named 'whisper'")
 
     worker.finder.execs["rkllama.api.models.audio"] = broken_audio
     task_queue, result_queue = queue.Queue(), queue.Queue()
-    # Lets a worker that did not fail leave its task loop, so the test cannot hang
+    # Ends the task loop of a worker that did not fail, so that the test cannot hang
     task_queue.put((None, worker.mod.WORKER_TASK_UNLOAD_MODEL, None))
 
     worker.mod.run_rknn_worker("mms-tts-eng", task_queue, result_queue, "unused")

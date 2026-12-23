@@ -46,8 +46,8 @@ def sockets(monkeypatch, sm):  # noqa: F811
 
 @pytest.fixture
 def fake_clock(monkeypatch, sm):  # noqa: F811
-    """A clock that moves one slice per reading, so a wait that never ends by itself reaches
-    the worker timeout at once instead of in real time."""
+    """The scripted poll() returns at once, so a wait for a silent worker would poll for the whole
+    worker timeout in real time. This clock moves one slice per reading."""
     clock = [0.0]
 
     def monotonic():
@@ -124,7 +124,7 @@ def test_a_client_still_connected_gets_the_unchanged_answer(sm, caplog, sockets,
     assert text_of_answer(response, name, openai) == "Hello"
     pipe = manager.pipes[0]
     assert pipe.aborts == 0
-    assert pipe.polls == [sm.FIRST_MESSAGE_POLL_SLICE] * 3   # two tokens and the final message, each waited for in a slice
+    assert pipe.polls == [sm.FIRST_MESSAGE_POLL_SLICE] * 3   # two tokens and the final message
     assert end_lines(caplog)[0]["outcome"] == "finished"
     assert manager.ended == 1
 
@@ -162,8 +162,8 @@ def test_a_connected_client_waits_in_slices_until_the_worker_timeout(sm, caplog,
     assert code == 504
     pipe = manager.pipes[0]
     timeout = int(sm.rkllama.config.get("model", "max_seconds_waiting_worker_response"))
-    # the first message is ready at once (one poll); the silent wait after it takes one slice per
-    # clock reading until the timeout: timeout / slice polls in all (the fake clock moves one slice per reading)
+    # One poll for the token. The wait after it ends at the deadline without a poll, so it makes
+    # timeout / slice - 1 polls
     assert len(pipe.polls) == int(timeout / sm.FIRST_MESSAGE_POLL_SLICE)
     assert all(0 < t <= sm.FIRST_MESSAGE_POLL_SLICE for t in pipe.polls)
     ends = end_lines(caplog)
@@ -172,8 +172,8 @@ def test_a_connected_client_waits_in_slices_until_the_worker_timeout(sm, caplog,
 
 @pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)
 def test_a_client_that_shuts_down_only_its_sending_side_is_taken_as_gone(sm, caplog, sockets, name, openai):  # noqa: F811
-    """The documented false positive of _peer_closed: a half-closed client that still reads
-    gets 499 for a non-stream request, also when the worker's first message is ready."""
+    """Such a client can still read the answer, but on the socket it looks like one that left
+    (_peer_closed)."""
     sockets.shutdown(socket.SHUT_WR)
     manager = ScriptedManager(["Hel", "lo"], "finished", pipe_class=RecordingPipe)
 

@@ -4,7 +4,7 @@ import pytest
 
 from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server
 
-LOADED_CTX = 2048  # differs from every per-family constant
+LOADED_CTX = 2048  # not one of the fixed values that show_model_info has for some families
 
 
 @pytest.fixture
@@ -30,6 +30,7 @@ def _show(server, monkeypatch, tmp_path, model_name, model_file, modelfile=None)
     return json.loads(response.response)["model_info"]
 
 
+# The name selects the family. Each of these families has a fixed context length in show_model_info
 @pytest.mark.parametrize("model_name", ["plain-model", "Qwen2.5-3B", "Mistral-7B", "Llama-3-8B"])
 def test_gguf_model_reports_no_context_length(server, monkeypatch, tmp_path, model_name):
     model_info = _show(server, monkeypatch, tmp_path, model_name, "model-q4_0.gguf")

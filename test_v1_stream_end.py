@@ -1,29 +1,18 @@
-"""
-Off-device tests for issue #227: how a /v1 stream ends.
-
-Ollama v0.40.21 ends a /v1 stream that fails after it started with the error frame and then
-`data: [DONE]` (middleware/openai.go, writeMidStreamError), and the frame's type is
-openai.NewError's for a 500, `api_error` (openai/openai.go, NewError). Before the fix rkllama
-sent the frame with type `server_error` and no [DONE]. A converter also ran again for a line
-after the error, so a stray line could still go out.
-
-Each case goes through the REAL format_utils.handle_ollama_response (the loader of
-test_tool_calls.py) with a fake streamed Response. The answer's own generator records when it
-ends, because its finally block writes the request end line (request_log.traced_stream): the
-/v1 stream must read it to its end at once, not leave it to garbage collection.
-"""
+"""The end of a /v1 stream: [DONE], also after an error (Ollama middleware/openai.go,
+writeMidStreamError). Nothing follows it, also if the source has more lines."""
 import json
 
 import pytest
 
-from test_tool_calls import fu  # noqa: F401  (fixture: the REAL format_utils.py)
+from test_tool_calls import fu  # noqa: F401
 
 DONE = "data: [DONE]\n\n"
 ERROR_FRAME = {"error": {"message": "the model failed", "type": "api_error", "param": None, "code": None}}
 
 
 class StreamedAnswer:
-    """The Ollama stream lines of a Flask Response. `closed` tells that its finally block ran."""
+    """`closed` stands for the end line of the request, which request_log.traced_stream writes in its
+    finally block. It is true after a read to the end and also after close()."""
 
     def __init__(self, lines):
         self.lines = lines
@@ -91,8 +80,7 @@ def test_an_error_as_the_first_line_gives_only_the_error_frame_and_done(fu, rout
 @pytest.mark.parametrize("include_usage", [False, True])
 @pytest.mark.parametrize("route", ["chat", "generate"])
 def test_a_finished_stream_ends_with_its_finish_chunk_and_done(fu, route, include_usage):
-    """Tokens, the finish chunk, the usage chunk if the request asked for it (issue #102), [DONE].
-    A stray line after the done line sends nothing, but the answer is still read to its end."""
+    """The usage chunk has no choices, so it gives [] in the list of the finish reasons."""
     line = LINE[route]
     answer = StreamedAnswer([line("Hel"), line("", done=True), line("stray")])
     frames = frames_of(fu, answer, route == "chat", include_usage)

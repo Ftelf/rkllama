@@ -1,21 +1,5 @@
-"""
-Off-device tests for issue #87: the client of a long prompt leaves before the first answer token.
-
-rkllm_abort cannot cut a running prefill short (measured on rk-sbox), so before this change the
-worker went on with a prompt nobody reads, and every other request to the model waited behind it.
-Now, when the client of an RKLLM text request leaves before the first answer token and the
-rendered prompt has at least `prefill_drop_kill_min_tokens` tokens (config section `model`,
-default 1000, 0 turns it off), the worker is killed without a graceful wait; the next request
-loads the model again. The kill is issued once, by the decorator `_with_loaded_model`, after the
-request released its busy marks, and only if no other request runs or waits on the model and the
-model still runs on the worker the request went to (`_stop_if_idle(..., timeout=0)`).
-
-The REAL server_utils.py runs on the REAL WorkerManager of test_model_loading.py (busy marks,
-`_stop_if_idle`, TrackedConnection): only the parent end of each request pipe is a scripted
-connection, and the process part of an unload (`_shut_down_worker`) is a recorder. The client
-sockets are real socket pairs, as in test_stream_client_drop.py and test_nonstream_client_drop.py.
-What the kill does to a real worker process on the NPU cannot be checked off-device.
-"""
+"""The handlers run on the real WorkerManager, so the busy marks and _stop_if_idle are real. The
+process part of an unload is a recorder: these tests do not show that a worker process ends."""
 import importlib.util
 import socket
 import sys
@@ -32,8 +16,8 @@ from test_tool_calls import answer_of, route_answer
 
 MODEL = "qwen-test"
 KEY = 5   # prefill_drop_kill_min_tokens of these tests
-# The rendered prompt text: with images it is what goes to the worker, and longer than KEY, so a
-# kill on a request with images would come from taking its characters for tokens
+# With images, this text goes to the worker in place of the token ids. It is longer than KEY, so a
+# count of its characters as tokens causes a kill
 PROMPT_TEXT = "x" * (KEY * 10)
 
 STREAMS = [True, False]
@@ -41,9 +25,8 @@ STREAM_IDS = ["stream", "non-stream"]
 
 
 class ScriptedConn:
-    """The parent end of a request pipe under the REAL TrackedConnection: replays ``messages``,
-    then nothing is ready (a worker still prefilling or decoding). ``after_recv`` runs after each
-    received message, ``on_poll`` before each poll."""
+    """The parent end of a request pipe under the real TrackedConnection. After ``messages``, nothing
+    is ready, as from a worker in the prefill or between two tokens."""
 
     def __init__(self, messages, after_recv=None, on_poll=None):
         self.messages = list(messages)
@@ -100,7 +83,7 @@ def drop(env, sm, monkeypatch, caplog):  # noqa: F811
     monkeypatch.setattr(sm.rkllama.config, "get", config_get)
     monkeypatch.setattr(env.manager, "_send_task_to", send_task_to)
     monkeypatch.setattr(env.manager, "_shut_down_worker", shut_down_worker)
-    # A request with images: the real path encodes them first (vision encoder files); here it only sends the task
+    # The real method first runs the vision encoder on the images
     monkeypatch.setattr(env.manager, "multimodal",
                         lambda model_name, prompt, images, cache, options, video=None, request_id=None:
                         env.manager._send_tracked_task(model_name, ("multimodal", prompt), request_id=request_id))
@@ -201,7 +184,7 @@ def test_a_request_with_images_has_no_token_count_and_is_not_killed(sm, drop, na
 
 @pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)
 def test_a_non_stream_drop_after_one_answer_token_is_not_killed(sm, drop, name, openai):  # noqa: F811
-    """The abort of issue #92 stays: the prefill is over, the worker can stop the decode itself."""
+    """After the first token the prefill is over, so the abort is enough to stop the run."""
     drop["tokens"] = KEY * 4
     drop["messages"] = ["Hel"]
     drop["after_recv"] = drop["client"].close
@@ -221,7 +204,7 @@ def test_a_stream_drop_after_one_answer_token_is_not_killed(sm, drop, name, open
     assert not isinstance(result, tuple), "the stream did not start although its first token came"
     body = iter(result.response)
     assert next(body)
-    body.close()               # the server closes the stream: the client left
+    body.close()               # as the server does when the client left
     assert drop["stops"] == []
     assert drop["manager"].workers[MODEL] is drop["worker"]
     (_, conn), = drop["conns"]
@@ -265,7 +248,7 @@ def test_a_model_loaded_again_meanwhile_keeps_its_new_worker(sm, env, drop, capl
 
     def end_request_then_load_again(model_name):
         real_end_request(model_name)
-        if manager.workers.get(MODEL) is drop["worker"]:   # unloaded and loaded again for another client
+        if manager.workers.get(MODEL) is drop["worker"]:   # another client unloaded and loaded it
             manager.workers[MODEL] = new_worker
 
     monkeypatch.setattr(manager, "end_request", end_request_then_load_again)
@@ -285,9 +268,8 @@ def _abort_message():
 
 
 def test_the_key_defaults_to_1000_tokens():
-    """The schema default (the source of the config keys), read by file path: the live config
-    also reads the ini files and RKLLAMA_MODEL_PREFILL_DROP_KILL_MIN_TOKENS, which must not
-    decide this test."""
+    """Reads the schema and not rkllama.config, because an ini file or an environment variable can
+    override the default there."""
     path = Path(__file__).parent / "src" / "rkllama" / "config" / "config_schema.py"
     spec = importlib.util.spec_from_file_location("_test_prefill_drop_kill_config_schema", str(path))
     schema = importlib.util.module_from_spec(spec)
@@ -300,7 +282,7 @@ def test_a_drop_without_a_token_count_records_no_kill(sm):  # noqa: F811
     record = {}
     context = sm._prefill_drop.set(record)
     try:
-        sm.note_prefill_drop(object(), None)
+        sm.note_prefill_drop(object(), None)   # to record a drop, the pipe needs a worker
     finally:
         sm._prefill_drop.reset(context)
     assert record == {}
@@ -308,13 +290,11 @@ def test_a_drop_without_a_token_count_records_no_kill(sm):  # noqa: F811
 
 def test_a_drop_outside_a_request_records_nothing(sm):  # noqa: F811
     assert sm._prefill_drop.get() is None
-    sm.note_prefill_drop(object(), 10 ** 6)   # a pipe without a worker: it is never read
+    sm.note_prefill_drop(object(), 10 ** 6)   # to record a drop, the pipe needs a worker
 
 
 def test_requests_on_two_threads_keep_their_own_drop_record(sm, monkeypatch):  # noqa: F811
-    """Two requests at the same time, each on its own Flask thread, both past the start of the
-    decorator before either notes its drop: each kill gets its own request's worker and count.
-    One record shared by the threads would hand both kills the same one."""
+    """The barriers make the two requests overlap: a drop record that the threads share fails here."""
     real_get = sm.rkllama.config.get
     monkeypatch.setattr(sm.rkllama.config, "get", lambda section, key, *args, **kwargs:
                         str(KEY) if (section, key) == ("model", "prefill_drop_kill_min_tokens")
@@ -342,7 +322,7 @@ def test_requests_on_two_threads_keep_their_own_drop_record(sm, monkeypatch):  #
     def run(name):
         try:
             assert handler(None, MODEL, pipes[name], tokens[name]) == "done"
-        except BaseException as e:   # an assertion in a thread would be lost otherwise
+        except BaseException as e:   # an exception in a thread does not fail the test
             errors.append(e)
             both_started.abort()
             both_noted.abort()

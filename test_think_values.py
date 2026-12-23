@@ -1,22 +1,8 @@
-"""
-Off-device tests for issue #233: the think value of a request, as the chat template gets it.
+"""The thinking switch of a request, from its value to the `enable_thinking` of the handler.
 
-Ollama v0.40.21 for a model without thinking metadata (rkllama has none): `think` is true,
-false, or one of the levels "low", "medium", "high", "max"; another string answers 400
-`invalid think value: ...` (api/types.go ValidateLegacyThinking, called in server/routes.go
-GenerateHandler and ChatHandler after the model lookup). Ollama rejects a number, object or
-array at JSON decoding (thinkingInputError, text not pinned); rkllama answers its own message. The
-template gets Think as a boolean (server/prompt.go, Think: think.Bool()): Qwen3.5's template tests
-`enable_thinking is true`, so a level string passed as it is rendered a closed think block
-while rkllama's stream counted the whole answer as thinking.
-
-/v1/chat/completions: Ollama maps `reasoning.effort` (a reasoning object wins, even with an
-empty effort) or else `reasoning_effort` (openai/openai.go ThinkingFromReasoningEffort and its
-caller): "" keeps the default, "none" is false, "minimal" is low, "xhigh" and "ultra" are max;
-any other value answers 400 `invalid reasoning value: ...`. `think` stays ignored on /v1.
-
-server.py runs on the stubbed-import harness of test_api_errors.py, with the REAL /v1
-converters; the handler is a spy that records its keyword arguments.
+As in Ollama for a model without thinking metadata, because rkllama has no such metadata: on /api,
+api/types.go, ValidateLegacyThinking; on /v1/chat/completions, openai/openai.go, FromChatRequest and
+ThinkingFromReasoningEffort. If the value is not a string, the error text is that of rkllama.
 """
 import pytest
 
@@ -52,6 +38,7 @@ def _rejected(server, monkeypatch, route, handler_name, path, body):
                          ids=["true", "false", "low", "medium", "high", "max"])
 def test_a_valid_think_reaches_the_template_as_a_boolean(server, monkeypatch, route, handler_name, path, body,
                                                          think, expected):
+    """The template of Qwen3.5-2B tests `enable_thinking is true`, which is false for a string."""
     value = _run(server, monkeypatch, route, handler_name, path, {**body, "think": think})
     assert value is expected
 
@@ -59,7 +46,7 @@ def test_a_valid_think_reaches_the_template_as_a_boolean(server, monkeypatch, ro
 @pytest.mark.parametrize("route, handler_name, path, body", ROUTES, ids=ROUTE_IDS)
 @pytest.mark.parametrize("extra", [{}, {"think": None}], ids=["absent", "null"])
 def test_no_think_keeps_the_modelfile_default(server, monkeypatch, route, handler_name, path, body, extra):
-    # The spy's Modelfile has no ENABLE_THINKING: the default is off
+    # The model has no ENABLE_THINKING and no chat template to check, so the default is off
     assert _run(server, monkeypatch, route, handler_name, path, {**body, **extra}) is False
 
 
@@ -76,7 +63,7 @@ def test_rkllamas_enable_thinking_key_is_normalised_too(server, monkeypatch, rou
                          ids=["enable-false-wins", "enable-level-wins", "think-not-checked"])
 def test_enable_thinking_wins_over_think_when_both_are_sent(server, monkeypatch, route, handler_name, path, body,
                                                             enable_thinking, think, expected):
-    """rkllama's own key wins when present (as before); only the winning value is checked."""
+    """`enable_thinking` is a key of rkllama, not of Ollama. Only the value that wins is checked."""
     value = _run(server, monkeypatch, route, handler_name, path,
                  {**body, "enable_thinking": enable_thinking, "think": think})
     assert value is expected
@@ -95,8 +82,7 @@ def test_any_other_think_is_400_before_the_handler(server, monkeypatch, route, h
 @pytest.mark.parametrize("route, handler_name, path", [r[:3] for r in ROUTES], ids=ROUTE_IDS)
 def test_the_unload_runs_before_the_think_check_and_the_load_after_it(server, manager, monkeypatch, tmp_path, route,
                                                                       handler_name, path):
-    """Issue #84, the order of Ollama's GenerateHandler and ChatHandler (server/routes.go): the unload,
-    ValidateLegacyThinking, then the load."""
+    """The order of Ollama (server/routes.go, GenerateHandler and ChatHandler)."""
     (tmp_path / "m").mkdir()
     stops = []
     manager.unload_when_idle = lambda *args, **kwargs: stops.append(args)
@@ -138,6 +124,9 @@ V1 = ("chat_ollama", "ChatEndpointHandler", "/v1/chat/completions", {"messages":
         "object-wins", "empty-object-wins", "empty-effort", "null-reasoning-falls-back", "null-reasoning",
         "null-effort", "absent", "think-ignored", "enable-thinking-ignored"])
 def test_v1_reasoning_effort_maps_to_think_as_ollama_does(server, monkeypatch, extra, expected):
+    """False is also the default of the model here. Only "none" means off, and the Modelfile tests below
+    check that. The other False rows mean the default, because no effort of the request counts
+    (server.py, _think_from_reasoning)."""
     route, handler_name, path, body = V1
     assert _run(server, monkeypatch, route, handler_name, path, {**body, **extra}) is expected
 
@@ -165,7 +154,7 @@ def _run_with_modelfile_on(server, monkeypatch, route, handler_name, path, body)
     calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {"model": "m", **body})
     monkeypatch.setattr(server, "get_property_modelfile",
                         lambda name, key, path: "true" if key == "ENABLE_THINKING" else "")
-    monkeypatch.setattr(server, "strtobool", lambda value: value.lower() == "true")   # stubbed by the harness
+    monkeypatch.setattr(server, "strtobool", lambda value: value.lower() == "true")   # None in harness
     getattr(server, route)()
     return calls["handler"][0]["enable_thinking"]
 

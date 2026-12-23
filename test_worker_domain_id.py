@@ -1,18 +1,6 @@
-"""
-Off-device guard for issue #153: the NPU domain a worker is created for reaches
-RKLLM.__init__ as base_domain_id.
-
-Worker.create_worker_process passes the domain positionally in the Process
-args to run_rkllm_worker, which passes it to RKLLM by keyword. If an argument
-is dropped from the Process args (or a parameter is added before
-base_domain_id) while the signature stays, the domain shifts into an earlier
-parameter such as options; base_domain_id then takes run_rkllm_worker's default 0 and
-the model silently loads on a domain another model may hold. The RKLLM half
-guards the keyword hand-off against the real signature.
-
-Uses the fake-module harness from test_worker_pipe_guard.py (no NPU, no ctypes
-runtime). The RKLLM call is bound against the signature of the REAL rkllm.py.
-"""
+"""create_worker_process passes the domain as a positional argument, and base_domain_id of
+run_rkllm_worker has the default 0. If the domain is missing or a new optional parameter comes before
+base_domain_id, the model can load into domain 0 of the RKNN models without an error."""
 import importlib.util
 import inspect
 import queue
@@ -24,7 +12,7 @@ from test_worker_pipe_guard import SRC, _install_fakes, _load_worker_module
 
 def _real_rkllm_signature(monkeypatch):
     try:
-        import numpy  # noqa: F401  (rkllm.py imports it; only the signature is read)
+        import numpy  # noqa: F401  (only the signature is read)
     except ImportError:
         monkeypatch.setitem(sys.modules, "numpy", types.ModuleType("numpy"))
     spec = importlib.util.spec_from_file_location("rkllama.api.rkllm_real", str(SRC / "rkllama" / "api" / "rkllm.py"))
@@ -43,9 +31,8 @@ def test_worker_domain_reaches_rkllm_as_base_domain_id(monkeypatch):
     started = []
 
     class FakeProcess:
-        """Stands in for the worker process (macOS spawns, and a spawned child
-        would not see the fake modules): records the target and its arguments
-        and reports a successful model load."""
+        """No real process, because a spawned child (the default on macOS) does not see the fake
+        modules."""
         def __init__(self, target, args=(), kwargs=None):
             self.target, self.args, self.kwargs = target, args, kwargs or {}
 
@@ -68,9 +55,9 @@ def test_worker_domain_reaches_rkllm_as_base_domain_id(monkeypatch):
     rkllm_calls, bind_errors = [], []
 
     class RecordingRKLLM:
-        """Binds the call against the real RKLLM.__init__ signature, then fails
-        the load so run_rkllm_worker returns instead of waiting for tasks. A bind
-        error is recorded too: run_rkllm_worker swallows it with the load error."""
+        """Checks the call against the signature of the real RKLLM.__init__. The error at the end lets
+        run_rkllm_worker return. It catches each exception of the load, so a wrong call is recorded
+        here."""
         def __init__(self, *args, **kwargs):
             try:
                 rkllm_calls.append(rkllm_signature.bind(self, *args, **kwargs).arguments)

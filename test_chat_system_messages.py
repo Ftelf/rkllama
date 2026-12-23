@@ -1,11 +1,8 @@
-"""
-Off-device tests for more than one system message in a chat request.
+"""More than one system message in a chat request.
 
-Ollama v0.40.21 keeps each system message at its place (server/routes.go, chatMessagesForRequest). rkllama joins them in front of the conversation on purpose: the chat template
-of Qwen3.5 raises "System message must be at the beginning." for a later one.
-
-The harness is the one of test_modelfile_system_default.py: the real route, the real /v1 converters
-and a spy endpoint handler.
+Ollama keeps each system message at its place (server/routes.go, chatMessagesForRequest). rkllama joins
+them in front of the conversation on purpose, because the chat template of Qwen3.5 raises "System
+message must be at the beginning." for a later one.
 """
 import pytest
 

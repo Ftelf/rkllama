@@ -17,7 +17,7 @@ def stops(env, monkeypatch):
 
 
 def _in_thread(call):
-    """Run call() in a daemon thread (a call stuck on a lock fails the test instead of hanging it)."""
+    """The thread is a daemon, so a call that hangs on a lock does not block the end of pytest."""
     outcome = {}
 
     def runner():
@@ -82,8 +82,8 @@ def test_ending_one_of_two_requests_keeps_the_model_busy(env, stops):
 
 
 def test_expiry_does_not_stop_a_model_that_was_refreshed_after_the_snapshot(env, stops, monkeypatch):
-    """A request that started and ended between the snapshot and the stop refreshed expires_at:
-    the model is idle again but no longer expired."""
+    """A request starts and ends between the snapshot and the stop: the model is idle again, but no
+    longer expired."""
     _loaded(env, "a", 1, 5)
     _expire(env, "a")
     real = env.manager._stop_if_idle
@@ -107,9 +107,8 @@ def test_expiry_fallback_does_not_delete_a_worker_that_replaced_the_expired_one(
     _expire(env, "a")
 
     def failing_shutdown(model_name, worker, timeout, reason):
-        # The old worker is already out of the dict; an entry of the same name is put back
-        # inline (a real load registers under _load_lock, after this unload; the test pins
-        # that the fallback checks the Worker's identity, not only its name)
+        # A real load can register the model only after the error released _load_lock. For the
+        # fallback, which looks after that, an entry made here is the same
         env.manager.workers["a"] = replacement
         raise RuntimeError("shutdown failed")
 
@@ -148,20 +147,20 @@ MEMORY_EVICTIONS = [
 
 
 def _domains(rkllm, second=False):
-    """The NPU domain of a fake worker: RKLLM models hold domains 1 and up, RKNN models share domain 0 (issue #95)."""
+    """The domain decides the type of a fake worker: a worker on domain 0 counts as an RKNN model."""
     return ((2 if second else 1),) if rkllm else (0,)
 
 
 def _evict(env, monkeypatch, method, rkllm, check):
-    monkeypatch.setattr(env.worker_mod.time, "sleep", lambda seconds: None)  # eviction waits 1 s per model
+    monkeypatch.setattr(env.worker_mod.time, "sleep", lambda seconds: None)  # 1 s per unloaded model
     if check is not None:
-        monkeypatch.setattr(env.manager, check, lambda size: False)  # never enough memory: tries every model
+        monkeypatch.setattr(env.manager, check, lambda size: False)  # tries each model
     getattr(env.manager, method)(*(() if check is None else (1,)))
 
 
 @pytest.mark.parametrize("method, rkllm, check", MEMORY_EVICTIONS)
 def test_memory_eviction_keeps_a_busy_model_and_stops_an_idle_one(env, stops, monkeypatch, method, rkllm, check):
-    _loaded(env, "busy-old", *_domains(rkllm), 30)  # the oldest: the first candidate
+    _loaded(env, "busy-old", *_domains(rkllm), 30)  # the oldest: only its busy mark protects it
     _loaded(env, "idle-new", *_domains(rkllm, second=True), 1)
     assert env.manager.begin_request("busy-old")
 
@@ -452,15 +451,14 @@ def test_a_stop_with_the_default_timeout_still_warns_about_a_worker_that_did_not
 
 
 class _AnsweringQueue:
-    """Task queue of a fake RKNN worker: answers the task on its pipe the moment it is queued,
-    and notes whether the model was busy then."""
+    """No worker process runs in these tests, so put() answers the task."""
 
     def __init__(self, manager, model_name, answer):
         self.manager = manager
         self.model_name = model_name
         self.answer = answer
         self.busy_when_queued = []
-        self.kept_ends = []  # the worker's end of each pipe: dropped, it would read as a closed pipe
+        self.kept_ends = []  # keeps the worker ends open: garbage collection closes a pipe
 
     def put(self, item):
         child_conn = item[0]
@@ -561,9 +559,7 @@ def test_a_busy_rknn_task_keeps_the_model_from_the_idle_expiry(env, stops, call)
 
 
 def test_stop_all_for_the_api_shares_one_deadline_between_the_models(env, monkeypatch):
-    """Each model gets what is left of max_seconds_waiting_worker_response, so /unload_models
-    answers within that limit however many busy models there are. A fake clock: each wait
-    uses 0.4 s of a 0.5 s budget."""
+    """Each wait uses 0.4 s of the 0.5 s limit on a fake clock, so the second model gets 0.1 s."""
     _loaded(env, "a", 1, 5)
     _loaded(env, "b", 2, 5)
     clock = [100.0]

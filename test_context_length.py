@@ -51,7 +51,7 @@ def test_context_length_uses_num_ctx_else_the_configured_default():
 
 @pytest.mark.parametrize("loaded, requested, n_tokens, rejected", [
     (16384, 4096, 8000, False),
-    (4096, 16384, 8000, True),    # request asks for more than loaded: reject now, not inside the stream
+    (4096, 16384, 8000, True),
     (8192, 8192, 8192, False),
     (8192, 8192, 8193, True),
     (None, 8192, 8000, False),
@@ -79,8 +79,7 @@ def test_worker_records_the_context_it_loads_the_model_with(monkeypatch):
     started = []
 
     class FakeProcess:
-        """Stands in for the worker process (macOS spawns, and a spawned child
-        would not see the fake modules): reports a successful model load."""
+        """macOS spawns a real process, and a spawned child does not see the fake modules."""
         def __init__(self, target, args):
             self.args = args
 
@@ -97,6 +96,7 @@ def test_worker_records_the_context_it_loads_the_model_with(monkeypatch):
     assert started, "no worker process was started"
     assert worker.worker_model_info.num_ctx == 12288
 
+    # The constructor replaces signal handlers and kills orphaned workers
     manager = worker_mod.WorkerManager.__new__(worker_mod.WorkerManager)
     manager.workers = {"fake-model": worker}
     assert manager.loaded_context_length("fake-model") == 12288
@@ -106,7 +106,7 @@ def test_worker_records_the_context_it_loads_the_model_with(monkeypatch):
 @pytest.mark.parametrize("modelfile, expected", [
     ('FROM="m.rkllm"\nNUM_CTX=16384\n', 16384),
     ('FROM="m.rkllm"\nNUM_CTX=8192\nTEMPERATURE=0.7\n', 8192),
-    ('FROM="m.rkllm"\nTEMPERATURE=0.7\n', None),   # no NUM_CTX: the configured default
+    ('FROM="m.rkllm"\nTEMPERATURE=0.7\n', None),   # None: the configured default
 ])
 def test_model_context_length_reads_the_modelfile(tmp_path, modelfile, expected):
     model_utils = _model_utils()

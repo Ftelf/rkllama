@@ -1,17 +1,7 @@
-"""
-Off-device tests for requests without a prompt or messages (issue #84).
-
-As Ollama v0.40.21 (docs/specs/ollama-v0.40.21): server/routes.go GenerateHandler and ChatHandler load
-the model for a request without prompt or messages, and unload it when keep_alive is 0. Both answer one
-JSON object, also with "stream": true, with done_reason "load" or "unload". /v1/completions goes to the
-generate handler without keep_alive (openai/openai.go, CompletionRequest), so it only loads.
-Before: /api/generate unloaded on any empty prompt and answered {"unload": true, "model": ...},
-/api/chat answered 500, and /v1/completions generated from the empty prompt.
-
-The REAL routes, handlers and converters run (harness of test_answer_at_route.py) for a .rkllm and a
-.gguf model. The one worker manager is a fake that records the loads and unloads and counts the busy
-marks. No threads, no network: a call to llama-server fails the test.
-"""
+"""On /api/generate and /api/chat, a request without a prompt or messages loads the model, or unloads
+it if keep_alive is 0. The answer is one JSON object, also with "stream": true (Ollama
+server/routes.go, GenerateHandler and ChatHandler). /v1/completions has no keep_alive, so it only loads
+(openai/openai.go, CompletionRequest)."""
 import json
 import logging
 import re
@@ -31,8 +21,7 @@ CREATED_AT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z")
 
 
 class LoadManager(ScriptedManager):
-    """``events`` has one entry for each load and unload. An unload while the request holds its own busy
-    mark would wait for itself, so it fails here."""
+    """An unload while the request holds its own busy mark would wait for itself, so it fails here."""
     def __init__(self, load_error=None):
         super().__init__(["a", "b"], "finished", load_error=load_error)
         self.events = []
@@ -83,7 +72,7 @@ def _client(monkeypatch, tmp_path, gguf=False, load_error=None):
                 answer, status = answer
         except server.ApiError as e:
             answer, status = server.handle_api_error(e)
-        if isinstance(answer, dict):        # Flask makes the JSON answer of a dict
+        if isinstance(answer, dict):        # Flask turns a dict into a JSON answer
             return status, json.dumps(answer)
         data = answer.response
         return status, data.decode() if isinstance(data, bytes) else "".join(data)
@@ -124,7 +113,9 @@ def test_a_request_without_text_and_with_keep_alive_0_unloads_the_model(ask, pat
     assert (ask.manager.events, ask.manager.busy) == (UNLOADED, 0)
 
 
-# As Go's Duration.UnmarshalJSON (api/types.go) and time.ParseDuration: whole nanoseconds
+# Zero in whole nanoseconds (Ollama api/types.go, Duration.UnmarshalJSON, and time.ParseDuration of
+# Go). A negative number means "keep loaded", but "-0.5ns" is 0. Unlike rkllama, Ollama refuses
+# 10 ** 400, because it does not fit a float64
 ZERO = [0, 0.0, -0.0, 1e-10, "0", "0s", "-0", "+0h", "0h0m0.0s", ".0s", "0.s", "0.5ns", "0.9ns0.9ns", "-0.5ns"]
 NOT_ZERO = [None, 1, -1, 0.5, -1e-10, 1e-9, 10 ** 400, "5m", "-1s", "1h30m", "1.5h", "1ns", "0.001us", "0.000001ms",
             "0.000000001s", "1\u00b5s", "1\u03bcs", "0s1ms", "-1ns"]
@@ -196,7 +187,8 @@ def test_a_generate_prompt_that_is_no_text_is_400_before_any_load_or_unload(ask,
 
 
 def test_a_chat_with_only_a_system_message_still_generates(monkeypatch, tmp_path):
-    """The route takes the system message out of the list, so the handler gets an empty list."""
+    """The route takes the system message out of the list. The handler then gets an empty list, which
+    must not count as a request without messages."""
     ask = _client(monkeypatch, tmp_path)
     status, body = ask("/api/chat", {"messages": [{"role": "system", "content": "s"}], "stream": False,
                                      "keep_alive": 0})
@@ -224,7 +216,8 @@ def test_a_gguf_model_unloaded_during_the_load_answer_is_500_and_released(monkey
 @pytest.mark.parametrize("path", ["/api/generate", "/api/chat"])
 @pytest.mark.parametrize("keep_alive", [{}, {"keep_alive": 0}], ids=["load", "unload"])
 def test_an_unknown_model_is_the_error_of_the_load(monkeypatch, tmp_path, path, keep_alive):
-    """Also with keep_alive 0: Ollama looks the model up before the unload."""
+    """Also with keep_alive 0: Ollama looks the model up before the unload (server/routes.go,
+    GenerateHandler and ChatHandler)."""
     ask = _client(monkeypatch, tmp_path, load_error="Model directory 'x' not found.")
     status, body = ask(path, {"model": "x", **keep_alive})
     assert (status, json.loads(body)) == (500, {"error": "Failed to load model 'x': Model directory 'x' not found."})
@@ -240,10 +233,8 @@ def test_a_load_is_one_finished_request_in_the_log(monkeypatch, tmp_path, caplog
     assert (end["outcome"], end["tokens"]) == ("finished", "0")
 
 
-# --- /v1/completions -------------------------------------------------------------------------
-# middleware/openai.go CompleteWriter: without stream one Completion, whose usage is always there. With
-# stream one chunk with the finish_reason, then [DONE]
-
+# Ollama middleware/openai.go, CompleteWriter: without stream, one Completion that always has a usage.
+# With stream, one chunk with the finish_reason, then [DONE]
 V1_CHOICES = [{"text": "", "index": 0, "logprobs": None, "finish_reason": "load"}]
 
 
@@ -271,7 +262,8 @@ def test_v1_completions_stream_without_a_prompt_is_one_chunk_and_done(ask, body)
 
 
 def test_v1_completions_stream_without_a_prompt_sends_the_usage_on_request(ask):
-    """Issue #102, as CompleteWriter: zeros on both chunks, and no timings (ToTimings gives nil)."""
+    """As CompleteWriter: a usage of zeros in both chunks. No timings, because ToTimings (Ollama
+    openai/openai.go) returns nil if all counts and durations are 0."""
     status, text = ask("/v1/completions", {"stream": True, "stream_options": {"include_usage": True}})
     *chunks, done, end = text.split("\n\n")
     assert (status, done, end) == (200, "data: [DONE]", "")
@@ -289,7 +281,8 @@ def test_v1_completions_without_a_prompt_refuses_bad_stream_options_before_the_l
 
 @pytest.mark.parametrize("keep_alive", [0, "bad"])
 def test_v1_chat_without_messages_stays_400_and_ignores_keep_alive(monkeypatch, tmp_path, keep_alive):
-    """Issue #114; Ollama's ChatMiddleware refuses it too."""
+    """Ollama refuses a request without messages (middleware/openai.go, ChatMiddleware). rkllama does
+    not use keep_alive on /v1/chat/completions, but Ollama does."""
     ask = _client(monkeypatch, tmp_path)
     status, body = ask("/v1/chat/completions", {"messages": [], "keep_alive": keep_alive})
     assert (status, json.loads(body)["error"]["message"], ask.manager.events) == (400, "Missing messages", [])

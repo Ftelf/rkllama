@@ -1,14 +1,8 @@
-"""
-Off-device tests for issue #169: a `developer` message on /v1/chat/completions is a system message.
+"""A `developer` message on /v1/chat/completions is a system message.
 
-OpenAI docs/specs openai openapi.yaml ``ChatCompletionRequestDeveloperMessage``: "With o1 models
-and newer, `developer` messages replace the previous `system` messages"; its content is a string
-or a list of text parts. The chat route of server.py takes only `role == 'system'` out of the
-messages as the system prompt, so the /v1 converter (format_utils.openai_to_ollama_chat_request)
-renames `developer` to `system`. The Ollama docs define no `developer` role: /api/chat is unchanged.
-
-The route runs on the stubbed-import harness of test_api_errors.py with the REAL /v1 converters
-and a spy endpoint handler.
+OpenAI openapi.yaml, ChatCompletionRequestDeveloperMessage: it replaces the system message for o1 and
+newer models. The roles in Ollama docs/openapi.yaml (ChatMessage) do not include it, so /api/chat
+leaves the message as it is.
 """
 import pytest
 

@@ -7,9 +7,9 @@ from test_worker_pipe_guard import _install_fakes, _load_worker_module
 
 
 class _RunInsideJoinThread:
-    """Stands in for threading.Thread in run_rkllm_worker: start() does nothing,
-    join() runs the target, so the model 'appends its tokens' only after the
-    worker's first drain and is finished when the worker next looks."""
+    """Stands in for threading.Thread in run_rkllm_worker. join() runs the target, so each token comes
+    after the worker looked for tokens and before the thread ends. A real model thread does this
+    only sometimes."""
 
     def __init__(self, target=None, args=(), kwargs=None, **_):
         self._target, self._args, self._kwargs = target, args, kwargs or {}
@@ -85,5 +85,5 @@ def test_a_cut_answer_leaves_no_token_for_the_next_request(monkeypatch):
 
 def test_tokens_left_from_an_earlier_run_are_not_sent(monkeypatch):
     worker_mod, callback = _worker_with_late_tokens(monkeypatch, [["The capital", " is Paris."]])
-    callback.global_text[:] = [" stale"]
+    callback.global_text[:] = [" stale"]   # an aborted or failed run can leave tokens there
     assert _run_inferences(worker_mod, 1) == ["The capital is Paris."]

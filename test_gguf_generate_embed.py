@@ -1,18 +1,7 @@
-"""
-Off-device tests for the .gguf proxy: /api/generate, /api/embed and /api/embeddings (issue #72),
-and the errors of llama-server on every route (issues #73 and #105).
-
-Before #72: the proxy ran the chat converter for every /api path. It keeps only `messages`, so the
-prompt and the embedding input were lost, and every answer had the /api/chat shape.
-Before #73 and #105: an HTTP error of llama-server became an empty 200 stream, or an empty finished
-answer on /api, and an error in a running stream had the shape of neither protocol.
-
-The tests go through forward_request_to_llama_cpp_worker (server.py on the harness of
-test_gguf_proxy_busy.py) with the REAL format_utils.py. requests.post is a fake that records
-the URL and the JSON body and answers as llama-server does. No threads, no network. The answer
-shapes are those of docs/specs/ollama-v0.40.21/api/types.go (GenerateResponse, EmbedResponse,
-EmbeddingResponse).
-"""
+"""The .gguf proxy of server.py with the real format_utils.py. The request fields and the answer shapes
+of /api are in Ollama api/types.go: GenerateRequest and GenerateResponse, EmbedRequest and
+EmbedResponse, EmbeddingRequest and EmbeddingResponse. Some requests have a field of another request
+type, which the route must ignore."""
 import json
 import logging
 import sys
@@ -38,14 +27,14 @@ class LlamaServerAnswer(FakeLlamaServerResponse):
 
 @pytest.fixture
 def proxy(monkeypatch, tmp_path):
-    """The proxy in front of a loaded model. ``proxy.ask(path, body, answer)`` returns what the
-    client gets for ``answer``; ``proxy.sent`` holds the (url, json) pairs sent to llama-server."""
+    """``proxy.ask(path, body, answer)`` returns what the client gets if llama-server sends ``answer``.
+    ``proxy.sent`` has the (url, json) of each call to llama-server."""
     fu = _load_format_utils(monkeypatch, "_test_gguf_generate_embed_format_utils")
     manager = FakeManager()
     manager.add_loaded_worker(MODEL, PORT)
     server = _load_server(monkeypatch, tmp_path, manager)
-    # server.py imported from the format_utils stub of _load_server: put the real functions there,
-    # and into the stub for the names that server.py imports inside a function
+    # _load_server gives server.py a stub of format_utils. The real functions go into server.py and
+    # into the stub, because server.py also imports some names inside a function
     stub = sys.modules["rkllama.api.format_utils"]
     for name in [name for name in vars(stub) if not name.startswith("__")]:
         monkeypatch.setattr(stub, name, getattr(fu, name))
@@ -87,7 +76,7 @@ STREAM = [_chunk(reasoning_content="hm"), _chunk(content="Hel"), _chunk(content=
 
 
 def _embeddings(*vectors):
-    """The OpenAI answer for these vectors, listed in reversed index order."""
+    # In reversed order, because the index and not the position gives the input of a vector
     data = [{"object": "embedding", "index": i, "embedding": vector} for i, vector in enumerate(vectors)]
     return {"object": "list", "model": GGUF_FILE, "data": data[::-1],
             "usage": {"prompt_tokens": 5, "total_tokens": 5}}
@@ -163,8 +152,7 @@ def test_legacy_embeddings_sends_the_prompt_and_answers_one_vector(proxy):
     ("/api/embeddings", {"prompt": None}, {"embedding": []}),
 ], ids=["embed-only-prompt", "embed-empty", "embed-empty-list", "legacy-only-input", "legacy-null"])
 def test_embed_without_its_own_text_loads_the_model_and_answers_no_vector(proxy, path, body, empty):
-    """As Ollama (server/routes.go, EmbedHandler and EmbeddingsHandler): each route reads only its
-    own field, and a request without text loads the model and answers 200 with an empty list."""
+    """As in Ollama (server/routes.go, EmbedHandler and EmbeddingsHandler)."""
     assert proxy.ask(path, body, LlamaServerAnswer(_embeddings([1.0]))) == (empty, 200)
     assert proxy.sent == []
     assert (proxy.manager.begin_calls, proxy.manager.end_calls) == (1, 1)
@@ -176,7 +164,7 @@ def test_embed_without_its_own_text_loads_the_model_and_answers_no_vector(proxy,
     ("/api/embed", {"input": ["a", 5]}, "invalid input type"),
 ], ids=["legacy-list", "embed-number", "embed-mixed-list"])
 def test_embed_text_of_a_wrong_type_answers_400_before_the_load(proxy, path, body, message):
-    """A list on /api/embeddings must not lose all vectors but the first one."""
+    """An answer of /api/embeddings has only one vector, so it cannot hold the vectors of a list."""
     with pytest.raises(proxy.ApiError) as info:
         proxy.ask(path, body, LlamaServerAnswer(_embeddings([1.0], [2.0])))
     assert (info.value.status, info.value.message) == (400, message)
@@ -208,10 +196,8 @@ def test_legacy_embeddings_ignores_stream(proxy):
 ], ids=["chat", "completions", "completions-token-ids", "completions-empty-list", "chat-stream-options",
         "completions-stream-options", "embeddings-empty-input"])
 def test_v1_stream_body_and_lines_pass_through(proxy, monkeypatch, path, body):
-    """Only the model name changes, also for an empty embedding input, a list as the prompt or
-    stream_options that rkllama refuses for a .rkllm model. A
-    /v1/completions request without prompt loads the model (test_empty_prompt.py). The client gets every line, with the blank ones that end an SSE event, and
-    every line keeps the model from expiring."""
+    """Also for bodies that rkllama refuses or changes for an .rkllm model: a list as the prompt, an
+    include_usage that is no boolean, an empty embedding input. The blank lines end the SSE events."""
     kept = []
     monkeypatch.setattr(proxy.manager, "update_expiration_date_for_model", kept.append)
     answer = LlamaServerAnswer()
@@ -232,9 +218,8 @@ def test_v1_stream_body_and_lines_pass_through(proxy, monkeypatch, path, body):
     ("/api/generate", {"prompt": "Why?"}, lambda line: line["response"]),
 ], ids=["chat", "generate"])
 def test_two_open_streams_do_not_share_state(proxy, monkeypatch, path, body, text):
-    """Two clients read in turns, and each one gets its own done line. The upstream sends no
-    finish_reason: [DONE] then makes the done line, and only once per converter, so a converter
-    shared by both streams would leave the second client without one."""
+    """The upstream sends no finish_reason, so [DONE] makes the done line. A converter makes that line
+    only once, so with a shared converter the second client would get none."""
     kept = []
     monkeypatch.setattr(proxy.manager, "update_expiration_date_for_model", kept.append)
     streams, lines = [], []
@@ -261,14 +246,15 @@ ROUTES = {**STREAM_ROUTES, "/api/embed": {"input": "a"}, "/api/embeddings": {"pr
 
 
 def _error_body(path, message, type):
-    """The error body of the protocol: api.StatusError on /api, openai.NewError on /v1."""
+    """Ollama api/types.go, StatusError, and openai/openai.go, NewError."""
     if path.startswith("/v1/"):
         return {"error": {"message": message, "type": type, "param": None, "code": None}}
     return {"error": message}
 
 
 def _stream_error(path, message):
-    """The end of a failed stream: an error line on /api, writeMidStreamError on /v1."""
+    """Ollama docs/api/errors.mdx, "Errors that occur while streaming", and middleware/openai.go,
+    writeMidStreamError."""
     body = json.dumps(_error_body(path, message, "api_error"))
     return f"data: {body}\n\ndata: [DONE]\n\n" if path.startswith("/v1/") else f"{body}\n"
 
@@ -285,14 +271,13 @@ def _error_log(caplog):
 def test_the_mimetype_of_a_stream_is_that_of_the_protocol(proxy, path):
     response = proxy.ask(path, {**STREAM_ROUTES[path], "stream": True}, LlamaServerAnswer(chunks=STREAM))
     assert response.mimetype == ("text/event-stream" if path.startswith("/v1/") else "application/x-ndjson")
-    assert proxy.streamed == [True]
+    assert proxy.streamed == [True]   # requests.post does not wait for the end of the answer
 
 
 @pytest.mark.parametrize("path", ROUTES)
 @pytest.mark.parametrize("stream", [False, True], ids=["non-stream", "stream"])
 def test_http_error_of_llama_server_answers_its_status_and_message(proxy, caplog, path, stream):
-    """Not an empty 200 stream and not an empty finished answer. The client gets the error body of
-    Ollama; the other fields of llama-server stay in the log."""
+    """The other fields of the llama-server error, such as n_ctx, go only to the log."""
     message = "request (5000 tokens) exceeds the available context size (4096 tokens)"
     error = {"error": {"code": 400, "message": message, "type": "exceed_context_size_error",
                        "n_prompt_tokens": 5000, "n_ctx": 4096}}
@@ -320,7 +305,7 @@ def test_http_error_of_llama_server_answers_its_status_and_message(proxy, caplog
 @pytest.mark.parametrize("path", ["/api/chat", "/v1/chat/completions"])
 @pytest.mark.parametrize("stream", [False, True], ids=["non-stream", "stream"])
 def test_http_error_message_and_type(proxy, path, stream, status, raw, message, type):
-    """The type follows the status (openai.NewError). A body that is no JSON error is the message."""
+    """The type depends only on the status (Ollama openai/openai.go, NewError)."""
     answer = LlamaServerAnswer(status=status)
     answer.content = raw
     assert proxy.ask_error(path, {**ROUTES[path], "stream": stream}, answer) == (
@@ -334,9 +319,8 @@ def test_http_error_message_and_type(proxy, path, stream, status, raw, message, 
 @pytest.mark.parametrize("more", [False, True], ids=["last", "more-lines"])
 @pytest.mark.parametrize("path", STREAM_ROUTES)
 def test_error_event_of_llama_server_ends_the_stream(proxy, caplog, path, more, error, message):
-    """llama-server sends {"error": {...}} as a data event into a running stream. The client gets it
-    in the shape of its protocol, and nothing after it: no done line on /api, one [DONE] on /v1.
-    llama-server ends its stream after the event ("last"); more lines would not be read."""
+    """llama-server ends a failed stream with the event data: {"error": {...}}, as in the case "last".
+    The case "more-lines" shows that the proxy sends none of the lines after the event."""
     answers = [LlamaServerAnswer(), LlamaServerAnswer()]
     answers[0]._lines = _events(_chunk(content="Hel"))
     answers[1]._lines = _events(_chunk(content="Hel"), error)
@@ -369,7 +353,7 @@ def test_unexpected_exception_ends_the_stream_without_its_text(proxy, caplog, pa
 
 @pytest.mark.parametrize("path", STREAM_ROUTES)
 def test_the_word_error_in_a_stream_is_no_error(proxy, caplog, path):
-    """Only a top-level "error" with a value ends the stream, not a text or a nested key of that name."""
+    """An "error" that is null, nested or part of a text does not end the stream."""
     texts = ["error", '{"error": "x"}']
     chunks = [_chunk(content=text) for text in texts] + [{**_chunk(content="end"), "timings": {"error": 1}, "error": None}, _chunk("stop")]
     answer = LlamaServerAnswer(chunks=chunks)

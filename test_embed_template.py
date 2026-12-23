@@ -1,21 +1,5 @@
-"""
-Off-device tests for the chat template an embedding runs with (issue #60).
-
-A multimodal run (image chat / generate) sets an empty chat template on the runtime
-handle, and the runtime has no getter to read the earlier one back. Embeddings are
-the only runs with text input (RKLLM_INPUT_PROMPT), which the runtime wraps in its
-template, so after the first image request every embedding on that model ran
-without it (measured on rk-sbox: 18 -> 6 prompt tokens for a 6-token input).
-
-Fix: on a model with a vision encoder (a *.rknn next to the .rkllm) every PROMPT run
-sets the same empty template first, so its vector no longer depends on whether an
-image request ran before. A model without an encoder gets no template call at all,
-so its vectors stay exactly as they are.
-
-The REAL rkllm.py runs with a fake runtime (test_prompt_context._real_rkllm): the
-fake set_chat_template keeps the handle's current template, the fake rkllm_run
-records the template each run sees.
-"""
+"""An image run leaves an empty chat template in the runtime, which has no function to read the
+template back. The vector of a text must not depend on such a run before it."""
 import ctypes
 import types
 
@@ -49,7 +33,8 @@ def runtime(monkeypatch, tmp_path):
 
     model.set_chat_template = fake_set_chat_template
     model.rkllm_run = fake_rkllm_run
-    # The multimodal branch only needs np.float32 and arr.ctypes.data_as(...)
+    # Fakes for numpy, which can be missing off-device. The multimodal branch of RKLLM.run needs only
+    # np.float32 and arr.ctypes.data_as
     monkeypatch.setitem(model.run.__func__.__globals__, "np", types.SimpleNamespace(float32="float32"))
 
     fake_image = types.SimpleNamespace(flatten=lambda: types.SimpleNamespace(

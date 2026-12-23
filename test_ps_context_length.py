@@ -36,6 +36,7 @@ def _running(server):
     return {entry["name"]: entry for entry in json.loads(response.response)["models"]}
 
 
+# piper-tts stands for an RKNN model, which has no .rkllm or .gguf file
 @pytest.mark.parametrize("model_name, model_file", [("gguf-model", "model-q4_0.gguf"), ("piper-tts", None)])
 def test_unknown_context_length_is_left_out(server, manager, tmp_path, model_name, model_file):
     _load(manager, tmp_path, model_name, model_file, num_ctx=None)

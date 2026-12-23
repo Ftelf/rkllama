@@ -1,14 +1,7 @@
-"""
-Off-device tests for the end reason of an answer (issue #109).
+"""The done_reason (/api) and the finish_reason (/v1) of an answer.
 
-As Ollama v0.40.21 (docs/specs/ollama-v0.40.21): done_reason is "length" for an answer that the token
-limit cut and "stop" for any other one, also after a tool call (server/routes.go; docs/api.md, "Chat
-request (with tools)"). /v1/chat/completions turns "stop" into "tool_calls" after a tool call, so
-"length" wins (openai/openai.go, ToChatCompletion and FinishChunk).
-Before: a cut answer said "stop", and a tool call on /api/chat said "tool_calls".
-
-The REAL handlers and converters run with a scripted worker (test_request_log.py). The worker reports
-5 tokens: the runtime counts one less than the limit at a cut, so a limit of 6 is a cut.
+The worker of ScriptedManager reports 5 answer tokens. For an answer that max_new_tokens cut, the
+runtime counts one token less than the limit, so a limit of 6 is a cut (request_log.hit_token_limit).
 """
 import json
 
@@ -24,7 +17,7 @@ API = pytest.mark.parametrize("openai", [False, True], ids=["api", "v1"])
 
 
 def answer(sm, handler, stream, openai, options, tokens=("a", "b"), **kwargs):
-    """(end reasons of all chunks, tool calls) of one answer. A non-stream answer is one chunk."""
+    """(end reasons of all chunks, tool calls). A non-stream answer counts as one chunk."""
     result = drain(handler(sm, ScriptedManager(list(tokens), "finished"), stream, options=options, openai=openai,
                            **kwargs), stream)
     if stream:
@@ -72,6 +65,8 @@ def test_a_run_that_the_worker_reports_as_aborted_is_no_token_limit(sm, handler,
     (False, None, "stop"), (True, None, "tool_calls"), (False, CUT, "length"), (True, CUT, "length"),
 ], ids=["api", "v1", "api-cut", "v1-cut"])
 def test_the_reason_after_a_tool_call(sm, stream, call, openai, options, reason):
+    """Only /v1 has the reason tool_calls, and only in place of stop (Ollama openai/openai.go,
+    ToChatCompletion and FinishChunk)."""
     reasons, calls = answer(sm, chat, stream, openai, options, tokens=[call], tools=WEATHER_TOOLS)
     assert_only_the_last(reasons, reason)
     assert [c["function"]["name"] for c in calls] == [PARIS_CALL[0]["function"]["name"]]

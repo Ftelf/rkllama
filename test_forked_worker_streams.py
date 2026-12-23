@@ -1,25 +1,6 @@
-"""
-Off-device regression tests for issue #41: after a cold load started by several
-simultaneous requests, the new model worker sometimes hung for good.
-
-Workers are forked from the multi-threaded server. When another server thread is in
-the middle of writing a log line at the moment of the fork, the child inherits that
-stream's buffer lock in the locked state, owned by a thread that does not exist in the
-child. ``logging`` re-creates its handler locks after a fork, but not the stream's lock.
-The worker then hangs in its first INFO log line, never runs a task and ignores the
-unload. On RK3588 (rk-sbox C-075) py-spy showed the stuck worker's only thread in
-``StreamHandler.emit`` -> ``stream.write``.
-
-Fix under test: ``_reopen_inherited_streams`` gives the forked worker new stream objects
-(fresh locks) on the same file descriptors before anything writes.
-
-The hang is made deterministic: a thread logs a line larger than a pipe's buffer into a
-pipe nobody reads yet, so it blocks inside ``write`` holding the stream's lock, and the
-fork happens while it is blocked there. Only then does a reader drain the pipe.
-
-Uses the fake-module harness from test_worker_pipe_guard.py (no NPU). Needs the
-``fork`` start method (Linux default; available on macOS).
-"""
+"""_reopen_inherited_streams guards against a fork while another thread writes to a log stream. The
+tests force that case: a thread blocks in write() on a full pipe during the fork. They ask for the fork
+start method, because macOS does not use it by default."""
 import logging
 import multiprocessing
 import os
@@ -34,9 +15,9 @@ from test_worker_pipe_guard import _install_fakes, _load_worker_module
 
 FORK = multiprocessing.get_context("fork")
 CHILD_TIMEOUT = 10
-HANG_PROBE = 1.5     # how long the control waits to call a child stuck (the lock is held forever)
+HANG_PROBE = 1.5     # a child that has not logged after this time counts as stuck
 
-# Python 3.12 warns on every fork of a multi-threaded process: that hazard is the subject here
+# Python 3.12 warns about a fork with more than one thread, which these tests do on purpose
 pytestmark = pytest.mark.filterwarnings("ignore:.*use of fork\\(\\) may lead to deadlocks:DeprecationWarning")
 
 
@@ -47,8 +28,8 @@ def worker_mod():
 
 
 class _LockedPipeLog:
-    """A logger whose handler writes to a pipe, plus a thread that holds the pipe
-    stream's lock: it logs a line larger than the pipe buffer while nobody reads."""
+    """A log handler that writes to a pipe. hold_lock() leaves a thread blocked in write() with the
+    lock of the stream, because its line is larger than the pipe buffer and nobody reads the pipe."""
 
     def __init__(self, logger):
         self.logger = logger
@@ -63,17 +44,16 @@ class _LockedPipeLog:
     def hold_lock(self):
         writer = threading.Thread(target=self.logger.warning, args=("x" * (1 << 20),), daemon=True)
         writer.start()
-        # The pipe is full once it no longer accepts a write: the thread is then blocked
-        # inside write(), holding the stream's lock
+        # A full pipe shows that the thread is inside write() and holds the lock of the stream
         deadline = time.monotonic() + 5
         while select.select([], [self.stream.fileno()], [], 0)[1]:
             assert time.monotonic() < deadline, "the writer thread never filled the pipe"
             time.sleep(0.01)
-        time.sleep(0.05)  # the pipe is full; let the writer settle into its blocking write
+        time.sleep(0.05)  # time for the writer to reach the write that blocks
 
     def drain(self):
-        """Start reading the pipe: the blocked writer completes; a child writing its own
-        new stream completes too, a child stuck on the inherited lock stays stuck."""
+        """Read the pipe, so the blocked writer can end. A child that still writes to the inherited
+        stream stays stuck, because the writer thread does not exist there."""
         def read():
             while True:
                 chunk = os.read(self.read_fd, 1 << 16)
@@ -123,9 +103,7 @@ def _stop(process):
 
 
 def test_control_without_the_fix_the_forked_child_hangs_in_its_first_log_line(worker_mod, locked_log):
-    """The instrument: without ``_reopen_inherited_streams`` the child really hangs on the
-    inherited lock even though the pipe is drained. If this ever passes through, the test
-    below would be green for the wrong reason."""
+    """Shows that the setup really locks the stream of the child, so the next test can fail."""
     locked_log.hold_lock()
     done = FORK.Queue()
     process = _start_child(_child_logs, worker_mod, locked_log.logger.name, False, done)
@@ -155,9 +133,8 @@ def _child_runs_worker(worker_mod, task_queue, result_queue):
 
 
 def test_forked_rkllm_worker_answers_although_the_log_stream_was_locked_at_the_fork(worker_mod, monkeypatch):
-    """The real worker entry point, forked like Worker.create_worker_process does: it logs
-    "Running inference" before its first run (where the board's worker hung) and must still
-    answer and exit on the unload."""
+    """The same for the real worker function. A worker that hangs in a log line gives no error: it
+    never answers and ignores the unload."""
     root = logging.getLogger()
     monkeypatch.setattr(root, "level", logging.INFO)
     log = _LockedPipeLog(root)
@@ -224,8 +201,7 @@ def test_a_log_file_is_reopened_by_name_in_append_mode(worker_mod, tmp_path):
 
 
 def test_in_process_call_changes_nothing(worker_mod):
-    """Called outside a multiprocessing child (worker functions run in-process in tests),
-    the caller's streams and handlers stay as they are."""
+    """Other tests call run_rkllm_worker in the test process, whose streams must stay."""
     before = (sys.stdout, sys.stderr, [h.stream for h in logging.getLogger().handlers if isinstance(h, logging.StreamHandler)])
     worker_mod._reopen_inherited_streams()
     after = (sys.stdout, sys.stderr, [h.stream for h in logging.getLogger().handlers if isinstance(h, logging.StreamHandler)])

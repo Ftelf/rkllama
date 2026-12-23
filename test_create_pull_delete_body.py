@@ -33,6 +33,7 @@ MISSING = [{}, {"model": None}, {"name": None}, {"model": None, "name": None}, {
            {"model": 5}, {"name": 5}, {"model": ["good"]}, {"model": {"x": 1}}]
 
 
+# Not for /api/pull: it does not use _model_or_name, and pull_model reads only `model`
 @pytest.mark.parametrize("body", MISSING, ids=[str(b) for b in MISSING])
 @pytest.mark.parametrize("route, path", [ROUTES[0], ROUTES[2]], ids=["/api/create", "/api/delete"])
 def test_a_missing_or_non_string_model_is_400(server, monkeypatch, tmp_path, manager, route, path, body):

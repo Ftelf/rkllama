@@ -62,9 +62,8 @@ AUDIO_ROUTES = [
 @pytest.mark.parametrize("route, path", AUDIO_ROUTES, ids=[p for _, p in AUDIO_ROUTES])
 def test_an_audio_route_loads_through_the_busy_marked_loader(server, manager, monkeypatch, spies,
                                                             rknn_handlers, route, path):
-    """load_and_begin_request loads the model again when its worker died; a check of the
-    registration alone (exists_model_loaded) sees the dead worker as loaded. The busy mark
-    is held while the handler runs, and released after it."""
+    """load_and_begin_request loads the model again if its worker is dead. exists_model_loaded is also
+    True for a dead worker, until the manager removes it."""
     busy_in_handler = []
     for handler in rknn_handlers.values():
         monkeypatch.setattr(handler, "handle_request", classmethod(
@@ -94,7 +93,8 @@ def test_an_audio_route_releases_the_model_when_the_handler_fails(server, manage
 @pytest.mark.parametrize("route, path", AUDIO_ROUTES, ids=[p for _, p in AUDIO_ROUTES])
 def test_an_audio_route_answers_a_failed_load_as_an_api_error(server, manager, monkeypatch, spies,
                                                               rknn_handlers, route, path):
-    """The load error is an ApiError, so /v1 answers an OpenAI error object, not Ollama's shape."""
+    """Only an ApiError gets the error object of /v1. For another exception, the route answers
+    {"error": "<text>"}."""
     monkeypatch.setattr(manager, "load_and_begin_request", lambda model_name, options=None, request_id=None: "no memory")
 
     with pytest.raises(server.ApiError) as info:
@@ -109,7 +109,7 @@ RKNN_CALLS = [
     pytest.param(lambda m: m.generate_translation("tts", "dir", b"audio", "en", "text"), id="translation"),
 ]
 
-TIMEOUT = 3   # seconds: a reader that does not watch the worker waits this long
+TIMEOUT = 3   # seconds, the wait of a reader that does not see the dead worker
 
 
 @pytest.fixture
@@ -153,7 +153,7 @@ def test_the_vision_encoder_wait_ends_at_once_when_its_worker_is_dead(dead_tts, 
     waited = time.monotonic() - started
 
     assert result is None
-    # The pipe saw the worker's exit: proof without timing (a plain pipe would only time out)
+    # A wait that only times out does not set this flag, so this check does not depend on the time
     assert dead_tts.manager.workers["tts"].pipe_closed_without_result is True
     assert waited < 1, f"the vision encoder waited {waited:.1f}s for a worker that is already dead"
 

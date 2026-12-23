@@ -1,10 +1,5 @@
-"""
-Off-device tests for prepare_prompt and the chat template of the tokenizer: a tokenizer without a template
-must give the error of transformers and no TypeError, and a template can refuse the system role.
-
-transformers is not installed off-device, so a fake tokenizer raises the error that transformers 4.57.6
-(the version in pyproject.toml) raises in get_chat_template.
-"""
+"""The off-device tests run without transformers, so the fake tokenizer raises the error that
+transformers 4.57.6 raises in get_chat_template. NO_TEMPLATE is the start of its text."""
 import pytest
 
 from test_thinking_output import FakeTokenizer, _server_utils

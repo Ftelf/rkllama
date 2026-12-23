@@ -1,22 +1,5 @@
-"""
-Off-device tests for the single WorkerManager (issue #177).
-
-The server builds exactly one WorkerManager, at startup (server.py), after logging is set up.
-Before issue #177, importing rkllama.api.variables built a second one at import time: its
-constructor ran twice (orphan reap, signal handlers, atexit, models monitor), and the orphan-kill
-log lines of the first instance were written before logging was configured.
-
-- the REAL variables.py, loaded by file path with a counting fake rkllama.api.worker: no
-  construction at import, worker_manager_rkllm is None;
-- the REAL server.py through test_gguf_proxy_busy._load_server with a counting factory:
-  exactly one construction, stored in variables.worker_manager_rkllm;
-- the REAL callback.py, loaded by file path with rkllama.api.variables blocked: it loads, so
-  callback.py no longer depends on variables and the cycle callback -> variables -> worker ->
-  callback is gone. (rkllama/api/__init__.py still star-imports variables when the package loads,
-  but variables.py imports nothing now.)
-
-Every stub is a monkeypatch item, so sys.modules is restored after each test. No fork, no threads.
-"""
+"""The constructor of WorkerManager acts on the whole process: it kills orphaned workers, sets signal
+handlers and starts the monitor thread. A second WorkerManager does all that again without an error."""
 import importlib.util
 import sys
 import types
@@ -73,7 +56,7 @@ def test_server_startup_builds_exactly_one_worker_manager(monkeypatch, tmp_path)
     real_stub_module = test_gguf_proxy_busy._stub_module
 
     def stub_module(mp, name, **attrs):
-        # _load_server's worker stub hands out ``manager`` without counting; count the calls instead
+        # The WorkerManager stub of _load_server does not count its calls
         if name == "rkllama.api.worker":
             attrs["WorkerManager"] = counting_factory
         return real_stub_module(mp, name, **attrs)
@@ -89,9 +72,9 @@ def test_server_startup_builds_exactly_one_worker_manager(monkeypatch, tmp_path)
 def test_callback_loads_without_variables(monkeypatch):
     _stub_api_package(monkeypatch)
     monkeypatch.setitem(sys.modules, "rkllama.api.classes", types.ModuleType("rkllama.api.classes"))
-    # numpy is only used for embeddings inside callback_impl; a stand-in keeps the real one out of sys.modules
+    # callback.py uses numpy only inside callback_impl, which this test does not call
     monkeypatch.setitem(sys.modules, "numpy", types.ModuleType("numpy"))
-    # A None entry makes any import of the module raise ImportError
+    # With None in sys.modules, an import of the module raises ImportError
     monkeypatch.setitem(sys.modules, "rkllama.api.variables", None)
 
     callback = _load_by_path(monkeypatch, "rkllama.api.callback", API / "callback.py")

@@ -1,21 +1,7 @@
-"""
-Off-device tests for issue #69: errors raised in the endpoint handlers answer /v1 clients
-with OpenAI's ErrorResponse, /api clients with Ollama's {"error": "..."} as before.
+"""The error answers of server_utils.py and server.py, in the shape of /api and of /v1.
 
-The handlers raise ApiError (src/rkllama/api/errors.py); one Flask error handler in
-server.py (handle_api_error, registered with app.register_error_handler) picks the body
-shape from the request path. Expected shapes: docs/specs openai openapi.yaml
-``ErrorResponse`` / ``Error`` (message, type, param, code, all required) for /v1, and
-docs/specs ollama docs/api/errors.mdx "Error messages" for /api.
-
-- errors.py is pure: loaded by file path, tested as plain functions.
-- Each error site of server_utils.py runs on the REAL module (harness of test_tool_calls.py,
-  scripted pipes of test_request_log.py): the raised ApiError gives the exact body of each
-  protocol, its status and headers.
-- server.py runs on the stubbed-import harness of test_gguf_proxy_busy.py: the registered
-  handler under a fake request path, the route catch-alls, and the .gguf proxy load.
-- Issue #70: the route-level errors of server.py (missing model / input, the catch-alls,
-  the .gguf proxy, /v1/models/<id>) raise ApiError too, on the same harness.
+The two modules load with stubbed imports (test_tool_calls.py, test_gguf_proxy_busy.py). The fake
+Flask does not call a registered error handler, so a test of a route gets the ApiError itself.
 """
 import importlib.util
 import inspect
@@ -131,6 +117,7 @@ def test_a_failed_load_is_500(sm):
 @pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
 def test_a_prompt_longer_than_the_context_is_400_invalid_request(sm, name, param, stream):
     call = chat(sm, stream) if name == "chat" else generate(sm, stream)
+    # The stubbed prompt has 3 tokens
     err = raised(sm, ScriptedManager([], "finished", context_length=2), call)
     assert_bodies(sm, err, 400, sm.prompt_too_long_message(3, 2),
                   {"type": "invalid_request_error", "param": param, "code": None})
@@ -286,8 +273,8 @@ def test_a_route_lets_an_api_error_through_to_the_handler(server, monkeypatch, r
 
 @pytest.mark.parametrize("route, handler_name, path, data", ROUTES, ids=[r[0] for r in ROUTES])
 def test_a_route_turns_any_other_exception_into_a_500_api_error(server, monkeypatch, route, handler_name, path, data):
-    """Issue #70: the catch-all raises ApiError(500, str(e)) from e. Also the positive control
-    that the stubs reach the handler call inside the route's try."""
+    """Proves too that the route calls the handler inside its `try`. So in the test above, the ApiError
+    goes through the `except ApiError` of the route."""
     boom = RuntimeError("boom")
     with pytest.raises(server.ApiError) as info:
         _route_with_handler(server, monkeypatch, route, handler_name, path, data, boom)
@@ -345,8 +332,7 @@ BAD_MODELS = [("missing", {}), ("null", {"model": None}), ("empty", {"model": ""
 
 
 def _model_route_spied(server, monkeypatch, route, handler_name, path, data):
-    """Run ``route`` with the REAL /v1 converters; record every .gguf lookup, .gguf proxy call
-    and endpoint handler call. Unlike _route, the .gguf lookup is a spy, not a silent stub."""
+    """Prepare ``route`` with the real /v1 converters. The caller runs it. Returns the calls."""
     from test_tool_calls import _load_format_utils
     format_utils = _load_format_utils(monkeypatch)
     calls = {"gguf_lookup": [], "gguf_proxy": [], "handler": []}
@@ -373,6 +359,8 @@ def _model_route_spied(server, monkeypatch, route, handler_name, path, data):
 @pytest.mark.parametrize("route, handler_name, path, body", MODEL_ROUTES, ids=[r[2] for r in MODEL_ROUTES])
 def test_a_missing_or_non_string_model_is_400_before_any_model_lookup(server, monkeypatch, route, handler_name,
                                                                       path, body, bad_id, bad):
+    """For "", is_gguf_model searches the whole models directory, so the .gguf file of any model makes
+    it true. For None, it raises."""
     calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {**body, **bad})
     with pytest.raises(server.ApiError) as info:
         getattr(server, route)()
@@ -393,7 +381,7 @@ def test_a_chat_model_that_is_only_a_namespace_is_400(server, monkeypatch, path)
 @pytest.mark.parametrize("route, handler_name, path, body", MODEL_ROUTES, ids=[r[2] for r in MODEL_ROUTES])
 def test_a_named_model_still_reaches_the_gguf_lookup_and_the_handler(server, monkeypatch, route, handler_name,
                                                                      path, body):
-    """Control: a valid model name passes the check; the spies see it."""
+    """Control for the empty records in the tests above."""
     calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {**body, "model": "m"})
     getattr(server, route)()
     assert calls["gguf_lookup"] == ["m"]
@@ -401,9 +389,9 @@ def test_a_named_model_still_reaches_the_gguf_lookup_and_the_handler(server, mon
 
 
 class RawBodyRequest:
-    """Werkzeug's get_json(force=True) on a raw body: invalid JSON (including an empty body)
-    raises its 400 BadRequest, an Exception, unless silent=True, which answers None; valid
-    JSON comes back as parsed, whatever its type."""
+    """Copies Werkzeug's get_json(force=True). Invalid JSON, also an empty body, raises, or gives None
+    with silent=True. The chat, generate and embed routes turn an exception into a 500. Valid JSON
+    comes back as parsed, also if it is not an object."""
 
     def __init__(self, path, raw):
         self.path = path
@@ -448,9 +436,8 @@ def test_a_raw_json_object_body_still_reaches_the_handler(server, monkeypatch, r
 @pytest.mark.parametrize("route, handler_name, path, body", BODY_ROUTES, ids=[r[2] for r in BODY_ROUTES])
 def test_the_handler_gets_the_name_without_its_namespace(server, monkeypatch, route, handler_name, path, body,
                                                          name, stripped):
-    """Issue #155: the routes strip the namespace once, with the same split as the name check
-    (_request_model_name). The old regex strip stopped at a newline ("ns/m\\nx" gave "m"),
-    so the handler got a name the check never saw. The .gguf lookup still gets the name as sent."""
+    """The newline case fails for a namespace regex such as ".*/(.*)", whose `.` stops at a newline:
+    the handler would get "m", a name that the name check did not see."""
     calls = _model_route_spied(server, monkeypatch, route, handler_name, path, {**body, "model": name})
     getattr(server, route)()
     assert calls["gguf_lookup"] == [name]
@@ -469,7 +456,7 @@ BAD_MESSAGES = [("missing", {}), ("empty", {"messages": []}), ("null", {"message
 
 
 def _chat_spied(server, manager, monkeypatch, path, data):
-    """_model_route_spied for chat_ollama, plus spies on the /v1 chat converter and stop_worker."""
+    """_model_route_spied for chat_ollama. "stop_worker" has the calls of unload_when_idle."""
     calls = _model_route_spied(server, monkeypatch, "chat_ollama", "ChatEndpointHandler", path, data)
     calls["converter"], calls["stop_worker"] = [], []
     converter = server.openai_to_ollama_chat_request
@@ -485,6 +472,8 @@ def _chat_spied(server, manager, monkeypatch, path, data):
 
 @pytest.mark.parametrize("bad_id, bad", BAD_MESSAGES, ids=[b[0] for b in BAD_MESSAGES])
 def test_v1_chat_without_messages_is_400_and_loads_nothing(server, manager, monkeypatch, bad_id, bad):
+    """Ollama middleware/openai.go, ChatMiddleware. On /api/chat, missing, null or empty messages load
+    the model."""
     calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions", {"model": "m", **bad})
     with pytest.raises(server.ApiError) as info:
         server.chat_ollama()
@@ -493,7 +482,7 @@ def test_v1_chat_without_messages_is_400_and_loads_nothing(server, manager, monk
 
 
 def _reasoning_messages(role, reasoning):
-    """The message under test comes second: a check of only the first message is not enough."""
+    """The message under test comes second, because the route must check each message."""
     return [{"role": "user", "content": "q"}, {"role": role, "content": "a", "reasoning": reasoning}]
 
 
@@ -502,12 +491,13 @@ def _reasoning_messages(role, reasoning):
 @pytest.mark.parametrize("role", ["system", "developer", "user", "assistant", "tool"])
 def test_v1_chat_with_a_message_reasoning_that_is_no_string_is_400_and_loads_nothing(server, manager, monkeypatch,
                                                                                      role, reasoning):
+    """Ollama openai/openai.go, Message: the reasoning is a string for each role."""
     calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions",
                         {"model": "m", "messages": _reasoning_messages(role, reasoning)})
     with pytest.raises(server.ApiError) as info:
         server.chat_ollama()
     assert_api_error(info.value, 400, "reasoning must be a string", "invalid_request_error", "messages")
-    assert (calls["converter"], calls["handler"]) == ([], [])      # the handler is what loads the model
+    assert (calls["converter"], calls["handler"]) == ([], [])      # the handler loads the model
     response, status = server.handle_api_error(info.value)
     assert (json.loads(response.response), status) == ({"error": {
         "message": "reasoning must be a string", "type": "invalid_request_error", "param": "messages", "code": None}}, 400)
@@ -524,7 +514,7 @@ def test_v1_chat_with_a_string_or_null_message_reasoning_reaches_the_handler(ser
 
 
 def test_api_chat_does_not_check_a_message_reasoning(server, manager, monkeypatch):
-    """Ollama's own Message (api/types.go) has no reasoning field: /api/chat ignores it."""
+    """Ollama api/types.go, Message, has no such field."""
     calls = _chat_spied(server, manager, monkeypatch, "/api/chat",
                         {"model": "m", "messages": _reasoning_messages("assistant", 5)})
     server.chat_ollama()
@@ -540,7 +530,7 @@ def test_v1_chat_for_a_gguf_model_leaves_the_message_reasoning_to_llama_server(s
 
 
 def test_v1_chat_without_model_and_messages_reports_the_model(server, manager, monkeypatch):
-    """The issue #91 model check runs first; OpenAI's Error has one param."""
+    """An error has only one `param`, so the first check decides which field it names."""
     _chat_spied(server, manager, monkeypatch, "/v1/chat/completions", {})
     with pytest.raises(server.ApiError) as info:
         server.chat_ollama()
@@ -549,7 +539,7 @@ def test_v1_chat_without_model_and_messages_reports_the_model(server, manager, m
 
 @pytest.mark.parametrize("data", [{"model": "m"}, {"model": "m", "messages": []}], ids=["missing", "empty"])
 def test_api_chat_with_no_messages_reaches_the_handler_as_a_load(server, manager, monkeypatch, data):
-    """Control: /api/chat follows Ollama's load convention (issue #84, test_empty_prompt.py)."""
+    """For messages=None, the handler only loads the model (Ollama server/routes.go, ChatHandler)."""
     calls = _chat_spied(server, manager, monkeypatch, "/api/chat", data)
     server.chat_ollama()
     assert ([c["messages"] for c in calls["handler"]], calls["stop_worker"]) == ([None], [])
@@ -559,8 +549,8 @@ def test_api_chat_with_no_messages_reaches_the_handler_as_a_load(server, manager
                          ids=["token-ids", "token-id-lists", "mixed-list", "texts", "empty-list", "number", "bool",
                               "object"])
 def test_v1_completions_with_a_prompt_that_is_no_text_is_400_before_the_load(server, monkeypatch, prompt):
-    """Issue #83: as Ollama v0.40.21 (openai/openai.go, CompletionRequest.Prompt is a string),
-    unlike OpenAI. The .gguf proxy runs before this check: llama-server decides there."""
+    """As in Ollama (openai/openai.go, CompletionRequest). OpenAI accepts lists of texts and token ids
+    (openapi.yaml, CreateCompletionRequest)."""
     calls = _model_route_spied(server, monkeypatch, "generate_ollama", "GenerateEndpointHandler", "/v1/completions",
                                {"model": "m", "prompt": prompt})
     with pytest.raises(server.ApiError) as info:
@@ -625,7 +615,7 @@ def test_a_gguf_model_without_llamacpp_is_404_server_error(server, manager, monk
         server.forward_request_to_llama_cpp_worker(_gguf_chat())
     assert_api_error(info.value, 404,
                      "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server",
-                     "server_error")    # kept as server_error on purpose until issue #104 decides the status and type
+                     "server_error")    # Not as Ollama: not_found_error (openai/openai.go, NewError)
     assert (manager.begin_calls, manager.end_calls) == (0, 0)
     assert [r.getMessage() for r in caplog.records if r.name == "rkllama.server"] == [
         "llama-server bin directory not exists defined"]
@@ -680,7 +670,7 @@ def models_dir(tmp_path):
 
 
 def test_an_openai_model_that_exists_is_returned(server, models_dir):
-    """Positive control: the route finds a model in the stubbed models directory."""
+    """Control for the 404 tests below."""
     response, status = server.list_openai_model("known")
     assert status == 200
     assert json.loads(response.response)["id"] == "known"
@@ -748,7 +738,7 @@ def test_a_failing_openai_conversion_ends_in_the_route_catch_all(server, monkeyp
     monkeypatch.setattr(server, "get_model_full_options", lambda name, path, options: options)
     monkeypatch.setattr(server, "openai_to_ollama_chat_request", lambda d: d)
     monkeypatch.setattr(server, "openai_to_ollama_generate_request", lambda d: d)
-    # Applies the route's convert as _with_loaded_model does
+    # Calls convert, as _with_loaded_model does
     monkeypatch.setattr(sys.modules["rkllama.api.server_utils"], handler_name,
                         types.SimpleNamespace(handle_request=lambda *a, convert=None, **kw: convert(("body", 200))),
                         raising=False)
@@ -768,9 +758,7 @@ def test_a_failing_openai_conversion_ends_in_the_route_catch_all(server, monkeyp
                          ids=[r[0] for r in CONVERTING_ROUTES])
 def test_a_failing_openai_conversion_is_logged_as_an_error(monkeypatch, tmp_path, caplog, route, handler_name,
                                                            path, converter, data):
-    """Issue #71: the /v1 conversion runs before the request's trace ends, so a conversion
-    that raises ends it with outcome=error, not with the handler's finished. REAL route,
-    _with_loaded_model and handler (harness of test_answer_at_route.py)."""
+    """The handler sets the outcome "finished" before the conversion, so the error must replace it."""
     from test_answer_at_route import MODEL as ROUTE_MODEL, _route
     caplog.set_level(logging.INFO, logger="rkllama.request")
     worker = EmbeddingManager([], "finished") if route == "embeddings_ollama" else ScriptedManager(["a"], "finished")

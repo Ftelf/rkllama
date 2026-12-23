@@ -30,7 +30,7 @@ def _load(server, monkeypatch, body):
 @pytest.mark.parametrize("sent, missing", [("from", "huggingface_path"), ("huggingface_path", "from")])
 def test_one_key_of_the_pair_answers_400_naming_the_missing_key(server, monkeypatch, tmp_path, manager, load_spy,
                                                                 sent, missing, value):
-    # "Present" means the key is in the body, whatever its value (a null value is issue #173's)
+    # The route checks only whether the key is in the body, so a key with a null value counts as sent
     before = _snapshot(tmp_path)
     status, body = _load(server, monkeypatch, {"model_name": "good", sent: PAIR[sent] if value else None})
     assert status == 400

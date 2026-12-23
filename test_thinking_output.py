@@ -22,8 +22,7 @@ def _drop_volatile(obj):
 
 def run(monkeypatch, tokens, *, kind="chat", stream=False, openai=False, tools=None, thinking=False,
         format_spec=None, prompt_text="prompt", volatile=False):
-    """One request through the REAL handler and, on /v1, the REAL converter, as the route sends it.
-    Non-stream: the parsed body. Stream: the list of parsed chunks (without the [DONE] marker)."""
+    """Returns the body of the answer, or for a stream the list of its chunks without [DONE]."""
     server_utils = _server_utils(monkeypatch, tokens, prompt_text)
     is_chat = kind == "chat"
     if is_chat:
@@ -85,8 +84,8 @@ def digest(answer):
     return hashlib.sha256(json.dumps(answer, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-# Taken from the code before the split, with the same scenarios (tokens name | mode name). For issue #102
-# the /v1 answers lost the usage chunk and the speed keys of the usage, and for issue #109 the /api tool-call answers end with done_reason "stop": nothing else changed
+# "<name in OFF_TOKENS>|<name in OFF_MODES>": the digest of the whole answer with thinking off, key
+# order included, without times and ids
 OFF_DIGESTS = {
     "plain|chat-complete":
         "95b9d0df2c7bfc7facf2d2cbe3c10c37814a0670c3dac01828065e76890c2deb",
@@ -382,18 +381,18 @@ def test_a_closing_tag_split_over_tokens_with_tools_is_found(monkeypatch):
 def test_a_token_with_the_closing_tag_and_answer_text_is_split(monkeypatch):
     tokens = ["thinking</think>answer"]
 
-    # without tools one chunk carries both, as Ollama's does
+    # One chunk with both, as Ollama (server/routes.go, ChatHandler)
     chunks = run(monkeypatch, tokens, stream=True, thinking=True, prompt_text=THINK_PROMPT)
     assert chat_pairs(chunks) == [("thinking", "answer")]
     body = run(monkeypatch, tokens, thinking=True, prompt_text=THINK_PROMPT)
     assert (body["message"]["thinking"], body["message"]["content"]) == ("thinking", "answer")
-    # with tools the thinking goes out at once and the answer enters the hold for a tool call
+    # With tools, the thinking is sent at once, but the answer is held back for a possible tool call
     chunks = run(monkeypatch, tokens, stream=True, tools=WEATHER_TOOLS, thinking=True, prompt_text=THINK_PROMPT)
     assert chat_pairs(chunks) == [("thinking", ""), ("", "answer")]
 
 
 def test_a_first_token_that_is_the_closing_tag_gives_no_thinking(monkeypatch):
-    # The model skipped its thinking: the prompt opened it, the first token closes it
+    # The prompt opens the thinking, but the model skips it
     chunks = run(monkeypatch, ["</think>", "answer"], stream=True, thinking=True, prompt_text=THINK_PROMPT)
 
     assert chat_pairs(chunks) == [("", "answer")]
@@ -403,8 +402,7 @@ def test_a_first_token_that_is_the_closing_tag_gives_no_thinking(monkeypatch):
 
 
 def test_a_prompt_that_does_not_end_with_the_opening_tag_gives_content_without_a_tag(monkeypatch):
-    # Ollama's parser waits for the model to open the thinking: other text first (whitespace aside) makes the
-    # whole answer content, kept as it is, later tags included
+    # As Ollama (thinking/parser.go, eat): an answer that does not start with the tag is all content
     tokens = [" plain ", "</think>answer"]
 
     assert chat_pairs(run(monkeypatch, tokens, stream=True, thinking=True, prompt_text="<|im_start|>assistant\n")) == \
@@ -412,7 +410,7 @@ def test_a_prompt_that_does_not_end_with_the_opening_tag_gives_content_without_a
 
 
 def test_a_partial_tag_at_the_end_of_the_answer_is_dropped_as_ollama_does(monkeypatch):
-    # Ollama's done chunk adds no parser text: "</thi" held at the end of the answer is never sent
+    # As Ollama (server/routes.go, ChatHandler): the done chunk does not send the held text
     chunks = run(monkeypatch, ["abc</thi"], stream=True, thinking=True, prompt_text=THINK_PROMPT)
     assert chat_pairs(chunks) == [("abc", "")]
     assert chunks[-1]["done"] is True and chunks[-1]["eval_count"] == 1
@@ -481,7 +479,8 @@ def test_generate_stream_sends_thinking_and_response_apart(monkeypatch):
     chunks = run(monkeypatch, ANSWER_AFTER_THINKING, kind="generate", stream=True, thinking=True,
                  prompt_text=THINK_PROMPT)
 
-    # a chunk goes out for every token, also for the ones the parser holds back (Ollama's generate does)
+    # As Ollama (server/routes.go, GenerateHandler): a chunk for each token, also if the parser returns
+    # no text for it
     assert generate_pairs(chunks) == [("Let me", ""), (" think.", ""), ("", ""), ("", ""), ("", "The "), ("", "answer.")]
     assert chunks[-1]["done"] is True and "thinking" not in chunks[-1]
 
@@ -551,7 +550,7 @@ def test_v1_chat_stream_splits_a_chunk_with_thinking_and_content_in_two(monkeypa
     chunks = run(monkeypatch, ["abc</think>def"], openai=True, stream=True, thinking=True, prompt_text=THINK_PROMPT)
 
     got = [c["choices"][0] for c in chunks if c["choices"]]
-    # reasoning first, with the role; then the content, with no reasoning and no role
+    # As Ollama (openai/openai.go, ToStreamChunks)
     assert got[0]["delta"] == {"role": "assistant", "reasoning": "abc"}
     assert got[1]["delta"] == {"content": "def"}
     assert got[0]["finish_reason"] is None
@@ -686,9 +685,8 @@ def test_prepare_prompt_maps_after_the_system_message_is_added(monkeypatch):
     assert got[1]["reasoning_content"] == "t"
 
 
-# /v1 input: an assistant message's "reasoning" becomes its "thinking" (Ollama openai/openai.go,
-# FromChatRequest: Thinking: msg.Reasoning); a "thinking" key sent to /v1 is not used.
-
+# As Ollama (openai/openai.go, FromChatRequest): the thinking of a /v1 message comes from its
+# "reasoning". A "thinking" key has no effect
 def _v1_messages(monkeypatch, messages):
     fu = _load_format_utils(monkeypatch, "_test_thinking_output_format_utils")
     return fu.openai_to_ollama_chat_request({"model": "m", "messages": messages})["messages"]
@@ -719,10 +717,8 @@ def test_v1_message_without_reasoning_has_no_thinking(monkeypatch, message):
     assert "thinking" not in out[1] and "reasoning" not in out[1]
 
 
-# Issue #103: with the cut done on text.lower(), each U+0130 in the thinking shifted the start of the
-# answer one character to the right, and the non-stream answer lost its call. The parser cuts the
-# text itself, so stream and non-stream find the same call.
-
+# str.lower() makes two characters of U+0130 (the dotted capital I), so an index from a lowered copy of
+# the text cuts the answer at the wrong place
 @pytest.mark.parametrize("call", [JSON_CALL, XML_CALL], ids=["json", "xml"])
 @pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
 @pytest.mark.parametrize("layout", ["one-token", "tag-with-thinking", "own-tokens"])
@@ -746,9 +742,8 @@ def test_a_thinking_with_dotted_capital_i_keeps_the_tool_call(monkeypatch, call,
         assert message["done_reason"] == "stop"
 
 
-# A request with images skips the tokenizer, and the rendered prompt
-# text (prepare_prompt's third value) is both the prompt and the text the opening-tag feed reads.
-
+# For a request with images, the worker gets the rendered text and not the token ids. The handler has a
+# separate branch for it, which must also use that text to find an opening tag at its end
 @pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
 @pytest.mark.parametrize("kind", ["chat", "generate"])
 def test_a_request_with_images_feeds_the_opening_tag_from_the_rendered_prompt(monkeypatch, kind, stream):
@@ -781,10 +776,8 @@ def test_a_request_with_images_feeds_the_opening_tag_from_the_rendered_prompt(mo
     assert content == "Sunny."
 
 
-# Thinking on and tools on, but the prompt does not end with "<think>" and
-# the model writes no tag. As Ollama's parser: no thinking, the whole text is the answer, and a
-# call in it is a call (thinking/parser.go, LookingForOpening -> ThinkingDone).
-
+# As Ollama (thinking/parser.go, eat): if neither the prompt nor the answer opens the thinking, the
+# whole answer is content
 @pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
 def test_thinking_on_without_any_tag_gives_the_answer_and_its_call(monkeypatch, stream):
     out = run(monkeypatch, [JSON_CALL], stream=stream, tools=WEATHER_TOOLS, thinking=True, prompt_text="prompt")

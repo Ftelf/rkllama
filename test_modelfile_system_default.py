@@ -1,17 +1,7 @@
-"""
-Off-device tests for the default system prompt: the SYSTEM line of the Modelfile.
-
-As Ollama v0.40.21 (server/routes.go): a non-empty request `system` wins
-on the generate routes, and on the chat routes a system message at the start wins, also an empty one.
-The `system` field of /api/chat is an extension of rkllama and wins too.
-
-The value is the one that /api/show reports. SYSTEM="" (what create_modelfile writes without a system
-prompt) or no SYSTEM line changes nothing.
-
-The routes run on the stubbed-import harness of test_api_errors.py with the REAL /v1 converters
-and a spy endpoint handler; the models dir is tmp_path, the Modelfiles are written by the REAL
-create_modelfile of server.py.
-"""
+"""The SYSTEM line of the Modelfile is the default system prompt. An empty `system` of /api/generate
+does not replace it. On the chat routes, a system message at the start replaces it, also an empty one
+(Ollama server/routes.go, GenerateHandler and chatMessagesForRequest). The `system` field of /api/chat
+is an extension of rkllama."""
 import json
 
 import pytest
@@ -91,8 +81,7 @@ def test_generate_reads_the_modelfile_of_the_name_without_namespace(server, monk
                          ids=["no-system", "null-system", "system"])
 @pytest.mark.parametrize("path", GENERATE_PATHS)
 def test_generate_without_a_modelfile_system_is_unchanged(server, monkeypatch, tmp_path, path, body, kind):
-    """The arguments are those of a model without any Modelfile, and system is the request's own
-    value (null stays null); the /v1 converter drops `system`."""
+    """The converter of /v1/completions drops the `system` of the request."""
     _modelfile(server, tmp_path, "none")
     without_modelfile = _handler_kwargs(server, monkeypatch, path, body)
     assert without_modelfile["system"] == (body.get("system", "") if path == "/api/generate" else "")
@@ -145,8 +134,7 @@ def test_api_chat_system_field_overrides_the_modelfile_system(server, monkeypatc
 @pytest.mark.parametrize("leading", [None, "Z", ""], ids=["no-system", "system", "empty-system"])
 @pytest.mark.parametrize("path", CHAT_PATHS)
 def test_chat_without_a_modelfile_system_is_unchanged(server, monkeypatch, tmp_path, path, leading, field, kind):
-    """The arguments are those of a model without any Modelfile, and system and messages are what
-    the request has (a null field stays null); the /v1 converter drops `system`."""
+    """The converter of /v1/chat/completions drops the `system` field of the request."""
     messages = [USER] if leading is None else [{"role": "system", "content": leading}, USER]
     body = {"messages": messages, **field}
     _modelfile(server, tmp_path, "none")

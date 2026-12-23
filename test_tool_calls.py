@@ -1,17 +1,6 @@
-"""
-Off-device tests for tool-call parsing (issue #28).
-
-The parser (format_utils.get_tool_calls) is loaded by file path under a private
-module name, with its heavy imports (flask, cv2, numpy, PIL) stubbed; nothing in
-it needs them for tool calls. The chat handler tests load the REAL server_utils.py
-with the REAL format_utils.py behind it, so the whole non-stream / stream / OpenAI
-path runs as on the board; only the model worker is a fake pipe that replays a
-fixed answer token by token (fake-module harness of test_worker_pipe_guard.py).
-
-The first part pins down how today's JSON tool calls are parsed and answered
-(characterisation, green before the XML parser was added): the XML change must
-not move any of it.
-"""
+"""The harness loads the real format_utils.py and server_utils.py by path, with stubs for flask, cv2,
+numpy, PIL and transformers. A fake worker manager sends the answer tokens, and prepare_prompt is also
+a fake by default. Other test files import this harness."""
 import importlib.util
 import json
 import logging
@@ -50,11 +39,12 @@ def _stub_module(monkeypatch, name, **attrs):
 
 
 def _load_format_utils(monkeypatch, module_name="_test_tool_calls_format_utils"):
-    """Load the REAL format_utils.py. Under a private name by default, so the
-    `rkllama.api.format_utils` stub of other test files is never replaced."""
+    """The default name is private, so that a stub of ``rkllama.api.format_utils`` that a test already
+    installed stays in place."""
     _stub_module(monkeypatch, "flask", jsonify=_jsonify, Response=FakeResponse, stream_with_context=lambda gen: gen)
     _stub_module(monkeypatch, "cv2")
     _stub_module(monkeypatch, "numpy")
+    # The annotations in format_utils.py use Image.Image
     pil_image = _stub_module(monkeypatch, "PIL.Image", Image=type("Image", (), {}))
     _stub_module(monkeypatch, "PIL", Image=pil_image)
     spec = importlib.util.spec_from_file_location(module_name, str(FORMAT_UTILS))
@@ -108,9 +98,8 @@ class FakeManager:
 
 
 def _server_utils(monkeypatch, tokens, prompt_text="prompt", patch_prepare_prompt=True):
-    """The REAL server_utils.py on top of the REAL format_utils.py; the model answers `tokens`.
-    `prompt_text` is the rendered chat prompt prepare_prompt returns (its third value); the
-    real prepare_prompt stays with patch_prepare_prompt=False."""
+    """``prompt_text`` is the rendered prompt that the fake prepare_prompt returns. Its end decides
+    whether an answer with thinking on starts inside the thinking."""
     _install_fakes()
     _load_format_utils(monkeypatch, "rkllama.api.format_utils")
     _stub_module(monkeypatch, "transformers", AutoTokenizer=object)
@@ -127,10 +116,8 @@ def _server_utils(monkeypatch, tokens, prompt_text="prompt", patch_prepare_promp
 
 
 def answer_of(server_utils, call, openai=False):
-    """What the client gets for ``call()``, a handler call on the REAL server_utils.py: its
-    return value, or for an ApiError it raises (issue #69) the (response, status) the server's
-    error handler (server.py handle_api_error) builds from it: the error body of the protocol
-    (errors.error_body), the error's headers and its status."""
+    """The return value of ``call()``, or the (response, status) that handle_api_error (server.py)
+    builds from the ApiError that it raises."""
     try:
         return call()
     except server_utils.ApiError as error:
@@ -141,16 +128,15 @@ def answer_of(server_utils, call, openai=False):
 
 
 def route_answer(answer, openai, stream, is_chat):
-    """``answer`` of the chat (``is_chat``) or generate handler as its route (server.py) sends it:
-    on /v1 converted by the REAL format_utils.openai_answer (issue #71), on /api as it is."""
+    """Converts a /v1 answer as the ``convert`` argument of the chat and generate routes (server.py)
+    does, but without include_usage. The tests call the handlers without that argument."""
     if not openai:
         return answer
     return sys.modules["rkllama.api.format_utils"].openai_answer(answer, stream, is_chat)
 
 
 def embed_route_answer(answer, openai):
-    """``answer`` (response, status) of the embed handler as its route (server.py) sends it: a /v1
-    200 body converted by the REAL format_utils.handle_ollama_embedding_response (issue #71)."""
+    """As route_answer, for the embed route."""
     response, code = answer
     if openai and code == 200:
         response = sys.modules["rkllama.api.format_utils"].handle_ollama_embedding_response(response)
@@ -158,9 +144,7 @@ def embed_route_answer(answer, openai):
 
 
 def _chat(monkeypatch, tokens, tools, stream=False, openai=False, enable_thinking=False, prompt_text="prompt"):
-    """Run one /api/chat (or /v1/chat/completions) request through ChatEndpointHandler.
-    Non-stream: the response body as a dict. Stream: the list of chunks (dicts for
-    Ollama NDJSON lines, dicts of the `data:` payloads for OpenAI SSE)."""
+    """Returns the body of the answer, or for a stream the list of its chunks without [DONE]."""
     server_utils = _server_utils(monkeypatch, tokens, prompt_text)
     result = route_answer(server_utils.ChatEndpointHandler.handle_request(
         "qwen-test", [{"role": "user", "content": "q"}], stream=stream, tools=tools,
@@ -276,6 +260,7 @@ def _xml_call(name, *params, before="\n", after="\n"):
     return f"<tool_call>{before}<function={name}>\n{body}</function>{after}</tool_call>"
 
 
+# The answer of Qwen3.5-2B on the board to "What is the weather in Paris right now?"
 XML_CALL = _xml_call("get_weather", ("city", "\nParis\n"))
 
 FORECAST_TOOLS = [{"type": "function", "function": {
@@ -290,7 +275,7 @@ NOTE_ARGUMENTS = {"text": "Don't forget the milk", "urgent": True, "due": None}
 
 
 def _same(actual, expected):
-    """Equal and of the same type (42 == 42.0 == True in Python)."""
+    # In Python, 1 == 1.0 == True
     return type(actual) is type(expected) and actual == expected
 
 
@@ -344,7 +329,7 @@ def test_xml_value_types_follow_the_schema(fu, raw, schema, expected):
     ('\n{"a": 1}\n', {"type": "array"}, '{"a": 1}'),
     ('\n{"a": NaN}\n', {"type": "object"}, '{"a": NaN}'),
     ('\n{"a": 1e999}\n', {"type": "object"}, '{"a": 1e999}'),
-    ("[" * 100000, {"type": "array"}, "[" * 100000),       # too deep for json.loads
+    ("[" * 100000, {"type": "array"}, "[" * 100000),       # json.loads raises RecursionError
     ("\nnan\n", {"type": ["number", "null"]}, "nan"),
     ("\nmaybe\n", {"anyOf": [{"type": "integer"}, {"type": "boolean"}]}, "maybe"),
 ])
@@ -354,7 +339,7 @@ def test_xml_value_that_does_not_convert_stays_a_string(fu, raw, schema, expecte
 
 @pytest.mark.parametrize("schema", [{"type": "integer"}, {"type": "number"}])
 def test_xml_integer_longer_than_int_accepts_stays_a_string(fu, schema):
-    # The int() digit limit exists only from Python 3.9.14 / 3.10.7 / 3.11 on, and 0 turns it off.
+    # 0 means that this Python has no limit, or that it is turned off
     limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
     if not limit:
         pytest.skip("this Python has no int() digit limit")
@@ -447,8 +432,8 @@ def test_several_blocks_give_several_calls_in_text_order(fu):
     assert fu.get_tool_calls(json_call + XML_CALL) == [calls[2], calls[0]]
 
 
-# Malformed XML blocks, each with a parameter value that looks like a JSON call: the block
-# must stay text, and the value must not become a call (the JSON code would find it).
+# Each parameter value looks like a JSON call. The search for JSON calls must not find it when the XML
+# block is malformed
 LOOKS_LIKE_JSON = '\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n'
 MALFORMED = {
     "unclosed-tool_call": ("<tool_call>\n<function=get_weather>\n<parameter=city>" + LOOKS_LIKE_JSON
@@ -482,11 +467,11 @@ def test_malformed_xml_block_stays_text(fu, caplog, case):
     assert calls == [] and used_xml is False
     assert content == answer.strip()
     rejected = [r.getMessage() for r in caplog.records if "XML tool call" in r.getMessage()]
-    if reason is None:   # no complete block: the XML parser is not reached
+    if reason is None:   # There is no complete block, so the XML parser does not run
         assert rejected == []
     else:
         assert rejected == [f"XML tool call block not parsed: {reason}; the block stays text"]
-    assert all('"' not in m and "Paris" not in m for m in rejected)   # reasons only, no answer text
+    assert all('"' not in m and "Paris" not in m for m in rejected)   # No answer text in the log
 
 
 @pytest.mark.parametrize("case", list(MALFORMED))
@@ -643,16 +628,10 @@ def test_openai_stream_arguments_already_a_string_pass_through(fu):
 
 
 def test_unclosed_tool_call_tags_are_scanned_in_linear_time(fu):
-    """A runaway answer full of <tool_call> tags without </tool_call> must not stall the
-    request thread. Each unclosed tag makes `<tool_call>(.*?)</tool_call>` scan to the end
-    of the text, so the scan is quadratic: about 3.5 s CPU for 10 000 tags (110 000 chars)
-    on a laptop, 4x per doubling; a linear scan takes milliseconds.
-
-    A time bound, because there is no implementation-neutral counter of scan work. CPU
-    time (not wall time) keeps scheduler noise out. Margins on a laptop: the quadratic scan
-    (before #32) took about 3.4 s, 14x above the bound; the linear scan takes about 0.01 ms,
-    far below it. A slower board widens both margins. The block boundaries themselves are
-    pinned by test_block_scan_finds_the_same_blocks_as_the_lazy_regex."""
+    """An answer full of unclosed tags must not stall the request thread. On a laptop, a quadratic scan
+    with the regex <tool_call>(.*?)</tool_call> takes about 3.4 s of CPU time for this answer, and the
+    linear scan less than 1 ms. The bound is CPU time, so that other load on the machine does not
+    count."""
     answer = "<tool_call>" * 10_000
 
     start = time.process_time()
@@ -662,8 +641,6 @@ def test_unclosed_tool_call_tags_are_scanned_in_linear_time(fu):
     assert (calls, content, used_xml) == ([], answer, False)
     assert elapsed < 0.25, f"scanning {len(answer)} chars took {elapsed:.2f} s CPU"
 
-
-# --- block boundaries -------------------------------------------------------------------
 
 _REFERENCE_BLOCK_RE = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
 
@@ -690,7 +667,7 @@ def test_block_scan_finds_the_same_blocks_as_the_lazy_regex(fu, text):
 
 
 def test_closed_call_after_an_unclosed_tag_is_found(fu):
-    # The unclosed tag opens the block, so its text is part of the block and leaves with the call
+    # The block starts at the unclosed tag, so "oops" leaves the content together with the call
     answer = "Let me check. <tool_call>oops " + JSON_CALL + " Done."
     calls, content, used_xml = fu.extract_tool_calls(answer, WEATHER_TOOLS)
     assert (calls, content, used_xml) == (PARIS_CALL, "Let me check.  Done.", False)
@@ -703,6 +680,7 @@ def test_closed_call_followed_by_unclosed_tags_is_found(fu):
 
 
 THINKING = "<think>\nThe user wants the weather in Paris.\n</think>\n\n"
+# The end of a rendered prompt of Qwen3.5 with thinking on
 THINK_PROMPT = "<|im_start|>assistant\n<think>\n"
 
 
@@ -746,8 +724,7 @@ def test_call_after_thinking_gives_the_same_result_stream_and_non_stream(monkeyp
 
 @pytest.mark.parametrize("call", [JSON_CALL, XML_CALL], ids=["json", "xml"])
 def test_thinking_without_end_tag_gives_no_call(monkeypatch, call):
-    # Thinking on and no </think>: the whole answer is thinking (the model ran out of tokens
-    # while thinking), so a call in it is not a call
+    # For example an answer that the token limit cuts inside the thinking: a call in it is only a draft
     tokens = ["<think>\nMaybe ", call, " later."]
 
     body = _chat(monkeypatch, tokens, WEATHER_TOOLS, enable_thinking=True)
@@ -773,10 +750,9 @@ def test_call_with_thinking_off_is_still_found_after_a_think_block(monkeypatch):
     assert (body["message"]["tool_calls"], body["done_reason"]) == (PARIS_CALL, "stop")
 
 
-# --- the 100-token wait for a tool call, streamed (issue #162) ---------------------------
-# With tools the stream holds the first 100 tokens (max_token_to_wait_for_tool_call) to see
-# whether a <tool_call> starts, replays them at the 100th token if none did, and streams
-# every later token as text. These pin the two branches that no other test reaches.
+# With tools, a stream holds the answer tokens back until the 100th (max_token_to_wait_for_tool_call in
+# server_utils.py), or to the end of the answer if a <tool_call> tag comes before it. The token counts
+# in the tests below are chosen around that number
 
 def test_a_long_text_answer_with_tools_streams_every_token_in_order(monkeypatch):
     tokens = [f"w{i} " for i in range(150)]
@@ -788,8 +764,8 @@ def test_a_long_text_answer_with_tools_streams_every_token_in_order(monkeypatch)
 
 
 def test_a_tool_call_start_in_the_first_tokens_gives_one_tool_chunk_whatever_follows(monkeypatch):
-    # more than 100 tokens after the start: the check at the end of the answer alone would
-    # not hide a broken check on the early tokens
+    # With fewer than 100 answer tokens, the search at the end of the answer also finds the call and
+    # hides a broken check of the first tokens
     tokens = ["<tool_call>", JSON_CALL[len("<tool_call>"):]] + [" "] * 120
 
     chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True)
@@ -806,7 +782,7 @@ def test_a_tool_call_start_in_the_first_tokens_gives_one_tool_chunk_whatever_fol
 ], ids=["held-past-100", "tag-without-call", "short"])
 def test_held_tokens_are_replayed_in_order_without_a_pause(monkeypatch, tokens):
     pauses = []
-    monkeypatch.setattr(time, "sleep", pauses.append)   # record, do not wait; the module under test shares this `time`
+    monkeypatch.setattr(time, "sleep", pauses.append)   # server_utils.py uses the same time module
 
     chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True)
 
@@ -819,6 +795,8 @@ def _pairs(chunks):
     return [(c["message"].get("thinking", ""), c["message"]["content"]) for c in chunks[:-1]]
 
 
+# No token of these answers counts as an answer token, so nothing is held back. The replay of held
+# tokens at the end of the answer must not send a token again
 @pytest.mark.parametrize("tokens, tools, thinking, sent", [
     (["a", " b"], None, True, [("a", ""), (" b", "")]),
     (["</think>"], None, False, [("", "</think>")]),
@@ -864,7 +842,7 @@ def test_a_tool_call_tag_inside_the_thinking_does_not_hold_the_stream(monkeypatc
 
 
 def test_a_tag_inside_the_thinking_and_a_call_after_100_answer_tokens_is_no_call(monkeypatch):
-    """Issue #193: a tag inside the thinking and a call after the 100th answer token give no tool_calls."""
+    # From the 100th answer token on, the stream sends the answer as text, also a later call
     call = ["<tool_call>", '{"name": "get_weather", "arguments": {"city": "Paris"}}', "</tool_call>"]
     tokens = THINKING_WITH_TAG + ["w "] * 100 + call
 
@@ -875,8 +853,8 @@ def test_a_tag_inside_the_thinking_and_a_call_after_100_answer_tokens_is_no_call
 
 
 def _stream_ending_in(monkeypatch, tokens, end, tools=WEATHER_TOOLS, openai=False):
-    """The chunks of a stream whose worker answers `tokens` and then ends as `end`: "timeout"
-    (silence: poll() is False) or "error" (the worker reports (WORKER_TASK_ERROR, "boom"))."""
+    """In place of the finished tuple, the worker sends nothing (``end`` is "timeout") or an error
+    message ("error")."""
     server_utils = _server_utils(monkeypatch, tokens)
     init = FakePipe.__init__
 
@@ -895,7 +873,7 @@ def _stream_ending_in(monkeypatch, tokens, end, tools=WEATHER_TOOLS, openai=Fals
     lines = [line for line in result.response]
     if openai:
         payloads = [line[len("data: "):].strip() for line in lines]
-        # the error frame, then one [DONE], as Ollama sends (issue #227)
+        # As Ollama (middleware/openai.go, writeMidStreamError)
         assert payloads[-1] == "[DONE]" and payloads.count("[DONE]") == 1, payloads
         return [json.loads(p) for p in payloads[:-1]]
     return [json.loads(line) for line in lines]
@@ -924,13 +902,13 @@ def test_held_tokens_are_sent_before_the_error_on_v1(monkeypatch, end, error):
 
     assert _openai_texts(chunks) == ["Hello ", "world "]
     assert error in chunks[-1]["error"]["message"]
-    assert chunks[-1]["error"]["type"] == "api_error"    # Ollama's type for a mid-stream error (issue #227)
+    assert chunks[-1]["error"]["type"] == "api_error"    # As Ollama (openai/openai.go, NewError)
 
 
 @pytest.mark.parametrize("count", [99, 100, 150])
 @pytest.mark.parametrize("end", ["timeout", "error"])
 def test_nothing_is_sent_twice_around_the_100th_token_replay(monkeypatch, end, count):
-    """Issue #100: held (99) or replayed (100, 150) tokens are each sent exactly once, then the error."""
+    # 99 tokens are still held when the error comes, 100 and 150 are already sent
     tokens = [f"w{i} " for i in range(count)]
     chunks = _stream_ending_in(monkeypatch, tokens, end)
 
@@ -955,7 +933,7 @@ def test_an_error_without_tools_ends_the_live_stream_unchanged(monkeypatch, end)
 
 
 def _stream_with_unread_count(monkeypatch, tokens, enable_thinking):
-    """(chunks, worker messages still unread when the first chunk was yielded) of a streamed chat with tools."""
+    """Returns the chunks, and how many worker messages were unread when the first chunk came."""
     server_utils = _server_utils(monkeypatch, tokens, THINK_PROMPT if enable_thinking else "prompt")
     pipes = []
     manager = sys.modules["rkllama.api.variables"].worker_manager_rkllm
@@ -999,7 +977,8 @@ def test_a_tool_call_after_streamed_thinking_gives_thinking_chunks_then_one_tool
 
 
 def test_a_lone_end_think_after_held_answer_tokens_does_not_lose_them(monkeypatch):
-    """Issue #194: a </think> after held answer tokens is held with them (sent counter): each token once, in order."""
+    # With thinking off, </think> is text. It does not count for the hold, but it must keep its place
+    # among the held tokens
     tokens = ["Hello ", "wor", "</think>", "ld ", "again "]
 
     chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True, enable_thinking=False)

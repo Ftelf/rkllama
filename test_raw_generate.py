@@ -1,10 +1,4 @@
-"""
-Off-device tests for `raw` on /api/generate: the model gets the prompt as the client wrote it.
-
-As Ollama v0.40.21 (server/routes.go, GenerateHandler; docs/api.md, "Request (Raw Mode)").
-
-The fake tokenizer records its input.
-"""
+"""Ollama server/routes.go, GenerateHandler, and docs/api.md, "Request (Raw Mode)"."""
 import json
 
 import pytest
@@ -39,7 +33,7 @@ def _refused(server, monkeypatch, body):
                                {"model": MODEL, "prompt": "P", **body})
     with pytest.raises(server.ApiError) as info:
         server.generate_ollama()
-    assert calls["handler"] == []       # the handler is what loads the model
+    assert calls["handler"] == []       # the handler loads the model
     return info.value
 
 
@@ -90,7 +84,7 @@ def test_a_raw_request_without_a_prompt(monkeypatch, tmp_path, body, status, eve
 
 
 class Tokenizer:
-    """One token for each character, and the text "<s>" is the BOS token, as in TinyLlama."""
+    """One token for each character, but "<s>" is one BOS token, as in TinyLlama."""
 
     def __init__(self, bos_token_id=BOS, adds_bos=True):
         self.bos_token_id = bos_token_id
@@ -115,7 +109,7 @@ class Manager(ScriptedManager):
 
 
 def _generate(sm, monkeypatch, prompt, stream=False, tokenizer=None, tokens=("a", "b"), raw=True, **kwargs):
-    """(prompt that the worker got, all answer chunks); a non-stream answer is one chunk."""
+    """Returns (prompt that the worker got, answer chunks). A non-stream answer is one chunk."""
     tokenizer = tokenizer or Tokenizer()
     monkeypatch.setattr(sm.EndpointHandler, "get_tokenizer", staticmethod(lambda model_name: tokenizer))
     manager = Manager(list(tokens), "finished", context_length=kwargs.pop("context_length", None))
@@ -168,7 +162,7 @@ def test_a_raw_prompt_with_images_reaches_the_worker_as_text(sm, monkeypatch):
 
 @STREAM
 def test_the_thinking_of_a_raw_prompt_that_opens_it_is_split(sm, monkeypatch, stream):
-    """Ollama starts its think-tag parser inside the thinking when the prompt ends with the tag."""
+    """The answer has no opening tag then (Ollama server/routes.go, GenerateHandler)."""
     _, chunks = _generate(sm, monkeypatch, "Q<think>\n", stream, tokens=["plan", "</think>", "answer"], enable_thinking=True)
     assert "".join(chunk.get("thinking", "") for chunk in chunks) == "plan"
     assert "".join(chunk["response"] for chunk in chunks) == "answer"

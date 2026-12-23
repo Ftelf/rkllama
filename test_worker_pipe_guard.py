@@ -1,25 +1,6 @@
-"""
-Regression test for upstream issue `#169`: a worker process crashes with an uncaught
-BrokenPipeError when the API layer times out on a request, closes its end
-of the per-request Pipe, and the worker's abort/error-report path later
-tries to write to that now-dead pipe.
-
-`worker.py` cannot be imported as `rkllama.api.worker` through the normal
-package path: `rkllama/api/__init__.py` eagerly imports `.classes`, which
-calls `ctypes.CDLL()` on `librkllmrt.so`, an AArch64-only Rockchip NPU
-runtime library that cannot load on this (or any non-Rockchip) machine.
-So this harness loads `worker.py` directly by file path and pre-registers
-fake `rkllama.api.{classes,rkllm,callback}` modules in sys.modules,
-mirroring the real module boundary the deferred `from .rkllm import RKLLM`
-/ `from .callback import ...` imports inside `run_rkllm_worker` resolve
-against. The worker's own control flow (the code under test) is real
-and unmodified, only the native-hardware model backend is a stand-in.
-
-Also verifies, by construction with a plain `multiprocessing.Pipe()`
-(POSITIVE CONTROL), that sending on a connection whose peer already
-closed really does raise BrokenPipeError in this environment, so a
-clean run below is not a dead instrument.
-"""
+"""An import of the package rkllama.api loads librkllmrt.so (classes.py), a library for AArch64 Linux,
+and fails on other machines. So the helpers here load the modules by path into a bare package, with
+fakes for callback.py and rkllm.py. Other test files use the same helpers."""
 import importlib.util
 import multiprocessing
 import sys
@@ -42,11 +23,7 @@ def _install_fakes():
     api_pkg.__path__ = [str(SRC / "rkllama" / "api")]
     sys.modules["rkllama.api"] = api_pkg
 
-    # Load the REAL classes.py (all its ctypes.Structure/CFUNCTYPE
-    # declarations, incl. LLMResultCallback_type that worker.py needs at
-    # import time via `from .classes import *`) with ctypes.CDLL stubbed
-    # out for the one line that would otherwise try to dlopen the
-    # AArch64-only librkllmrt.so.
+    # The real classes.py, for its ctypes types. Only its load of librkllmrt.so is replaced
     real_cdll = ctypes.CDLL
     ctypes.CDLL = lambda *a, **k: types.SimpleNamespace()
     try:
@@ -67,15 +44,10 @@ def _install_fakes():
     sys.modules["rkllama.api.callback"] = callback_mod
 
     class FakeRKLLM:
-        runs_started = 0  # as RKLLM.runs_started (issue #39)
-        """Stands in for the real ctypes-backed model. `run()` is invoked
-        on a background thread by `run_rkllm_worker`, exactly like the
-        real `RKLLM.run`, it just sleeps instead of calling the NPU, then
-        populates `global_metrics` the way the real C callback does on
-        RKLLM_RUN_FINISH, since `run_rkllm_worker` indexes into it
-        unconditionally once the thread completes.
-        """
+        """run() fills global_metrics, as callback_impl does at RKLLM_RUN_FINISH. The worker reports a
+        run without metrics as failed."""
 
+        runs_started = 0
         run_duration = 0.2
 
         def __init__(self, callback, model_path, model_dir, options=None,
@@ -87,7 +59,7 @@ def _install_fakes():
             time.sleep(self.run_duration)
             metrics = callback_mod.global_metrics
             metrics.clear()
-            metrics.extend([10, 5, 100, 50])  # prefill/generate tokens, prefill/generate ms
+            metrics.extend([10, 5, 100, 50])  # prefill and generated tokens, prefill and generate ms
 
         def abort(self):
             pass
@@ -140,13 +112,8 @@ def test_positive_control_dead_peer_send_raises():
 
 
 def _run_one_timed_out_task(worker_mod, run_duration):
-    """Drive `run_rkllm_worker` through exactly the sequence upstream issue `#169`
-    describes: a client sends an inference task, times out waiting on its
-    pipe (client-side behavior simulated here, mirroring what
-    ChatEndpointHandler.handle_complete does), and closes its end. Then
-    the worker's model finishes late, notices the abort flag, and reports
-    the outcome back over the now-dead pipe.
-    """
+    """The reader times out, sends the abort and closes its end, as ChatEndpointHandler.handle_complete
+    does. The worker stops the run and then sends its result to the closed pipe."""
     task_queue = multiprocessing.Queue()
     result_queue = multiprocessing.Queue()
     parent_conn, child_conn = multiprocessing.Pipe()
@@ -183,11 +150,9 @@ def _run_one_timed_out_task(worker_mod, run_duration):
 def test_worker_survives_timed_out_peer():
     FakeRKLLM = _install_fakes()
     worker_mod = _load_worker_module()
-    FakeRKLLM.run_duration = 0.2  # finishes AFTER the client's 0.05s timeout
+    FakeRKLLM.run_duration = 0.2  # longer than the 0.05 s timeout of the reader
 
-    # Must return normally (having processed the UNLOAD task next in the
-    # queue) rather than let a BrokenPipeError from the dead-peer send
-    # propagate out and kill the worker process.
+    # No assert: if _safe_send lets the BrokenPipeError out, this call raises it
     _run_one_timed_out_task(worker_mod, run_duration=0.2)
 
 

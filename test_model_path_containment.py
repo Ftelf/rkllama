@@ -1,17 +1,5 @@
-"""Model names on write and delete paths must name a directory directly inside the models dir (issue #122).
-
-/api/delete, legacy /rm, /api/create, /pull + /api/pull and legacy /load_model join the
-request's model name onto the models dir. A name that is not a single directory name
-(".", "..", a "/" left after the namespace strip, "", a NUL byte) must answer 400 before any filesystem
-access, and nothing may be deleted, created or written anywhere.
-
-Layout: tmp_path/root/models/good and a sibling tmp_path/root/victim/keep.txt. Every name
-used here resolves inside tmp_path, so even a broken check only touches the test's own tree.
-Each bad case snapshots the whole tmp_path tree before and after the request.
-
-Off-device: the server module is loaded with the fake-module pattern of test_gguf_proxy_busy.
-"""
-
+"""A bad check must not touch files outside the test: no bad name leads out of tmp_path. So the tests
+compare the whole tmp_path tree, with a victim directory next to the models directory."""
 import pytest
 
 from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server
@@ -68,16 +56,15 @@ def _victim_abs(tree):
     return str(tree / "victim")
 
 
-# Names over the filesystem limit of 255 bytes (counted in UTF-8, "é" is 2 bytes) and a name
-# that cannot be encoded at all (a lone surrogate) would make the filesystem call raise (issue #137).
+# Two names above the limit of 255 bytes ("é" has 2 bytes in UTF-8), and a lone surrogate, which has no
+# UTF-8 form. Some filesystem calls raise an exception on them, and on a NUL byte
 LONG_BAD = ["a" * 256, "é" * 128, "\ud800"]
 
-# Names as sent. The /api routes strip a namespace first (everything up to the first "/"),
-# so "ns/.." reaches the path code as "..", "a/../.." as "../..", and "x/<abs>" as an absolute
-# path (os.path.join would drop the models dir).
+# The namespace ends at the first "/", so "a/../.." is the model "../..", and "x/{victim}" is an
+# absolute path, for which os.path.join drops the models directory
 API_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "a/../victim", "ns/../nope", "x/{victim}",
            "a\0b", "ns/a\0b"] + LONG_BAD
-# /rm takes the name raw.
+# /rm has no namespaces
 RM_BAD = ["", ".", "..", "../victim", "../nope", "{victim}", "a/b", 5, "a\0b"] + LONG_BAD
 
 
@@ -121,9 +108,8 @@ def test_api_create_rejects_a_name_outside_the_models_dir(server, monkeypatch, t
     assert _snapshot(tmp_path) == before
 
 
-# Issue #138: create and delete stripped the namespace with a raw regex and never checked it,
-# so "../good" reached the models dir as "good": delete removed models/good and create replaced
-# its Modelfile, both with 200. They now check it like the read routes (_request_model_name).
+# Without the namespace, most of these names are the valid model "good", so an unchecked namespace
+# would delete or replace that model with status 200
 NAMESPACE_BAD = ["../good", "./good", "/good", "ns/", "./"]
 WRITE_ROUTES = [("create_model", "/api/create"), ("delete_model_ollama", "/api/delete")]
 
@@ -194,7 +180,7 @@ def test_a_name_of_up_to_255_bytes_passes_and_one_more_char_does_not(server, mon
     _, status = _call(server, monkeypatch, "rm_model", "/rm", {"model": name})
     assert status == 404
     with pytest.raises(server.ApiError) as info:
-        server._model_dir(name + name[0])  # one character more: 256 bytes ("é" * 128 is 128 characters)
+        server._model_dir(name + name[0])  # 256 bytes in both cases
     assert_invalid_name(info.value)
 
 

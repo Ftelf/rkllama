@@ -11,6 +11,8 @@ from rkllama.config.config import RKLLAMAConfig
 
 @pytest.fixture
 def cfg(monkeypatch):
+    # So that no ini file and no RKLLAMA_* variable of the host changes the result, and no test value
+    # goes into config.env
     monkeypatch.setattr(RKLLAMAConfig, "_generate_shell_config", lambda self: None)
     for loader in ("_load_system_ini", "_load_user_ini", "_load_project_ini", "_load_env_vars"):
         monkeypatch.setattr(RKLLAMAConfig, loader, lambda self: None)
@@ -25,7 +27,7 @@ def test_each_server_flag_sets_its_key(cfg, tmp_path):
         ("paths", "models"): str(tmp_path / "models"),
         ("paths", "llamacpp"): str(tmp_path / "llama-bin"),
     }
-    cfg.set("server", "debug", False)  # the flag can only switch debug on
+    cfg.set("server", "debug", False)  # load_args can only switch debug on
     for (section, key), value in expected.items():
         assert cfg.get(section, key) != value, f"{section}.{key} already holds the test value; the check below proves nothing"
 

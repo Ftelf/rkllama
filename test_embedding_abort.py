@@ -1,41 +1,25 @@
-"""
-Off-device regression tests for issue #45: a timed-out embedding made the worker log
-an ERROR (Broken pipe) and ``run ended outcome=error``.
-
-Seen on RK3588 by rk-sbox (side finding of F-020, run
-20261127T210743Z_rkllama_3a983a1_api-e2e-chaos): the reader of an embedding times
-out, aborts and closes its end of the request pipe. The embedding run goes on (an
-embedding is one prefill, and rkllm_abort does not cut a prefill on RK3588, issue
-#31). When it ends, the worker sent the vector with a plain ``send`` into the closed
-pipe and the BrokenPipeError reached the worker's generic error handler.
-
-Fix under test: after the run, the worker reads the request pipe. A reader that
-aborted or left gets nothing; the run ends ``aborted`` or ``client gone``.
-
-Uses the in-process worker harness of test_client_drop.py (fake runtime, no NPU, no
-fork) and the REAL TrackedConnection. The fake runtime here also returns a vector for
-a hidden-layer run, as the real callback does.
-"""
+"""The reader of an embedding leaves during the run. The worker does not stop the run, so it still
+gets a vector that it must not send into the closed pipe."""
 import logging
 import multiprocessing
 import sys
 
 import pytest
 
-from test_client_drop import (  # noqa: F401  (env: fixture of the in-process worker harness)
+from test_client_drop import (  # noqa: F401  (env: fixture)
     READ_TIMEOUT, SHORT_RUN, _assert_complete_answer, _inference, _read_answer, _recv, _start_worker, env)
 from test_request_abort import EMBED_RUN, _reader, _time_out, _wait_for_runs, _worker_lines
 
 
 @pytest.fixture
 def vectors(env, monkeypatch):
-    """A hidden-layer run of the fake runtime appends a vector to callback.last_embeddings."""
+    """An embedding run also appends a vector to last_embeddings, as callback_impl does."""
     classes = sys.modules["rkllama.api.classes"]
     hidden = classes.RKLLMInferMode.RKLLM_INFER_GET_LAST_HIDDEN_LAYER
     callback = sys.modules["rkllama.api.callback"]
     rkllm_class = sys.modules["rkllama.api.rkllm"].RKLLM
     original_run = rkllm_class.run
-    env.runtime.vector_tags = []     # the worker removes its vectors from the list (issue #88)
+    env.runtime.vector_tags = []     # a record of its own, because the worker empties last_embeddings
 
     def run(self, inference_mode, model_input_type, model_input, options):
         original_run(self, inference_mode, model_input_type, model_input, options)
@@ -105,8 +89,7 @@ def test_an_embedding_whose_reader_waits_gets_its_vector_once(env, vectors, capl
 
 
 def test_a_send_that_fails_after_the_check_saw_nothing_ends_as_client_gone(env, vectors, caplog, monkeypatch):
-    """The reader can close between the worker's check and its send, and a forked worker's copy
-    of the reader's end can hide the EOF from the check: the failed send is a client gone too."""
+    """The reader can close its end between the check of the worker and the send."""
     caplog.set_level(logging.INFO, logger="rkllama.worker")
     monkeypatch.setattr(env.worker_mod, "_requester_signal", lambda conn: None)
     embedding = _embedding(env, EMBED_RUN, "e", "eeee0047")

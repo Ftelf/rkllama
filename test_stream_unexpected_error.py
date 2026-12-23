@@ -38,7 +38,7 @@ def _assert_logged_with_traceback(caplog):
 
 @pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)
 def test_an_exception_after_the_tokens_ends_the_stream_with_one_error_line(sm, caplog, monkeypatch, name, openai):
-    # The final chunk needs the durations: raising there fails after both tokens went out
+    # Only the final chunk needs the durations, so this fails after both tokens went out
     monkeypatch.setattr(sm.EndpointHandler, "calculate_durations", staticmethod(_raise))
     manager = ScriptedManager(["Hel", "lo"], "finished")
     chunks = read_stream(call(sm, name, manager, openai), openai)
@@ -48,12 +48,14 @@ def test_an_exception_after_the_tokens_ends_the_stream_with_one_error_line(sm, c
     assert len(chunks) == 3, chunks
     assert _error_message(chunks[-1], openai) == FIXED
     assert SECRET not in repr(chunks)
-    assert end_line(caplog)["outcome"] == "error"   # not the finished set before the final chunk
+    assert end_line(caplog)["outcome"] == "error"   # the last worker message already set finished
     _assert_logged_with_traceback(caplog)
 
 
 @pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)
 def test_an_exception_before_the_first_chunk_gives_only_the_error_line(sm, caplog, monkeypatch, name, openai):
+    """Ollama answers such an error with an HTTP error status (server/routes.go, streamResponse). Here
+    the handler has already returned its stream with the status 200."""
     monkeypatch.setattr(sm.ChatEndpointHandler, "format_streaming_chunk", staticmethod(_raise))
     monkeypatch.setattr(sm.GenerateEndpointHandler, "format_streaming_chunk", staticmethod(_raise))
     manager = ScriptedManager(["Hel", "lo"], "finished")

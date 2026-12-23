@@ -1,18 +1,7 @@
-"""
-Off-device tests for the GGUF proxy's busy mark (issue #57).
-
-forward_request_to_llama_cpp_worker marks the model busy (load_and_begin_request)
-and must release it (end_request) exactly once on every path, also when the model
-is unloaded between the busy mark and the llama-server port lookup.
-
-The REAL server.py is loaded by file path under a private module name. Its imports
-(flask, dotenv, huggingface_hub, the rkllama.api modules) are stubs that only exist
-for the length of a test (monkeypatch); rkllama.config is the real module with
-is_debug_mode / get_path patched. The worker manager is a fake that counts busy
-marks; the "unload in the window" is simulated deterministically by removing the
-worker entry inside the busy mark, as an idle expiry / API unload / eviction /
-dead-worker reap in another thread would. No threads, no network.
-"""
+"""The real server.py is loaded by file path. The modules of rkllama.api are stubs, except errors.py,
+because the package loads the RKLLM runtime, an AArch64 library. flask, flask_cors, dotenv and
+huggingface_hub are stubs too, because they can be missing off-device. Other test files use this
+harness too."""
 import importlib.util
 import json
 import logging
@@ -70,9 +59,8 @@ class FakeManager:
         self.begin_calls += 1
         self.busy[model_name] = self.busy.get(model_name, 0) + 1
         if self.unload_inside_busy_mark:
-            # Another thread unloads the model right after the busy mark
-            # (dead-worker reap, shutdown, or an API unload past its wait limit):
-            # these paths do not check the busy count, and they leave it untouched.
+            # Stands for another thread that removes a dead worker, shuts down, or unloads for the API
+            # past the time limit. These paths also remove a busy model, and its busy count stays
             self.workers.pop(model_name, None)
         return None
 
@@ -97,8 +85,7 @@ class FakeRequest:
 
 
 class FakeLlamaServerResponse:
-    """Context-manager answer of requests.post, as llama-server would send it. ``closed`` counts
-    the closes; an exception in ``lines`` is raised at its place in the stream."""
+    """An exception in ``lines`` is raised at its place in the stream."""
     status_code = 200
 
     def __init__(self, lines):
@@ -245,8 +232,8 @@ def test_stream_proxy_releases_once_after_the_stream_ends(server, manager, monke
 
 @pytest.mark.parametrize("leaves", [False, True], ids=["read-to-the-end", "client-leaves"])
 def test_stream_proxy_closes_the_upstream_before_the_release(server, manager, monkeypatch, leaves):
-    """Issue #73: the call to llama-server runs before the Response, so the stream has to close its
-    answer, also when the client leaves (GeneratorExit). The model stays busy until then."""
+    """The proxy calls llama-server before the Response exists, so the generator must close the answer,
+    also if the client leaves (GeneratorExit)."""
     manager.add_loaded_worker(MODEL, PORT)
     answer = FakeLlamaServerResponse([b"data: one", b"data: two"])
     monkeypatch.setattr(server.requests, "post", lambda url, **kwargs: answer)
