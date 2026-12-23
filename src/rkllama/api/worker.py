@@ -19,20 +19,6 @@ from multiprocessing.connection import wait
 
 
 
-# --- Orphan-safe worker helpers -------------------------------------------
-#
-# Worker processes are multiprocessing.Process children. If the parent dies
-# uncleanly (SIGKILL, crash, power loss), these children survive as orphans
-# owned by init (PID 1) and keep holding NPU memory until manually killed.
-# Three mitigations run together to prevent this:
-#
-#   1. Each worker calls prctl(PR_SET_PDEATHSIG, SIGTERM) on Linux so the
-#      kernel sends it SIGTERM the moment its parent dies.
-#   2. The parent installs signal handlers + atexit to tear down all workers
-#      on clean shutdown.
-#   3. On startup, the parent scans for rkllama_server processes whose PPID
-#      is 1 (orphaned from a previous run) and kills them.
-
 PR_SET_PDEATHSIG = 1
 
 # How long _kill_orphaned_workers waits for the killed orphans to exit. The reap runs at
@@ -73,7 +59,7 @@ def _kill_orphaned_workers():
             info = proc.info
             if info["pid"] == my_pid:
                 continue
-            if info["ppid"] != 1:  # only orphans
+            if info["ppid"] != 1:
                 continue
             cmd = info.get("cmdline") or []
             if not any("rkllama_server" in (a or "") for a in cmd):
@@ -88,7 +74,6 @@ def _kill_orphaned_workers():
             continue
     if not killed:
         return
-    # kill() only sends SIGKILL. A process that is no longer there counts as gone.
     gone, alive = psutil.wait_procs(killed, timeout=ORPHAN_EXIT_WAIT_SECONDS)
     if alive:
         logger.warning(
@@ -117,7 +102,6 @@ def _log_request(request_id, what, model_name):
     if request_id is not None:
         logger.info("request %s %s model=%s", request_id, what, clean(model_name))
 
-# Worker variables
 WORKER_TASK_UNLOAD_MODEL = "UNLOAD"
 WORKER_TASK_EMBEDDING = "EMBEDDING"
 WORKER_TASK_INFERENCE = "INFERENCE"
@@ -177,7 +161,7 @@ def _reopen_inherited_streams():
     """
     if parent_process() is None:
         return
-    new_streams = {}  # id(old stream) -> its replacement, so a shared stream gets one replacement
+    new_streams = {}
 
     def replace(old, make):
         if id(old) not in new_streams:
@@ -258,7 +242,6 @@ def _send_to_client(conn, value, name):
         return False
 
 
-# What _requester_signal finds on a request pipe
 REQUESTER_ABORTED = "aborted"
 REQUESTER_GONE = "gone"
 
@@ -282,7 +265,6 @@ def _requester_signal(conn):
         return REQUESTER_GONE
     if message == WORKER_TASK_ABORT_REQUEST:
         return REQUESTER_ABORTED
-    # A reader sends nothing else on its request pipe
     logger.warning("Ignoring an unexpected message from the reader of a task")
     return None
 
@@ -325,7 +307,7 @@ def _reset_after_embedding(model_rkllm, name, prompt_tokens, last_embeddings):
     is dropped. ``prompt_tokens`` is the length of the inference's prompt (None if
     unknown); the reset run never has that length."""
     started = time.monotonic()
-    reset_tokens = [0] * (3 if prompt_tokens == 2 else 2)  # token id 0 exists in every vocabulary
+    reset_tokens = [0] * (3 if prompt_tokens == 2 else 2)
     embeddings_before = len(last_embeddings)
     model_rkllm.clear_cache()
     model_rkllm.run(RKLLMInferMode.RKLLM_INFER_GET_LAST_HIDDEN_LAYER, RKLLMInputType.RKLLM_INPUT_TOKEN,
@@ -356,7 +338,6 @@ def _stop_rkllm_run(model_rkllm, thread_model, name):
     thread_model.join()
     joined = time.monotonic()
     model_rkllm.clear_cache()
-    # Evidence of how long rkllm_abort takes to end a run on the board
     logger.info(f"Run of model {name} stopped after {(time.monotonic() - started) * 1000:.0f} ms "
                 f"(aborted={aborted}, abort+join {(joined - started) * 1000:.0f} ms)")
 
