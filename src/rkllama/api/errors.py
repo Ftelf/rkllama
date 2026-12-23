@@ -6,7 +6,7 @@ protocol of the request:
 - Ollama: docs/api/errors.mdx, "Error messages"
 - OpenAI: openapi.yaml, ``ErrorResponse`` and ``Error``
 
-A stream reports an error of its run as a line of the stream, not as an ApiError (Ollama
+A started stream reports an error of its run as a line, not as an ApiError (Ollama
 docs/api/errors.mdx, "Errors that occur while streaming").
 
 The module imports nothing from Flask or the package, so a test can load it by path without the

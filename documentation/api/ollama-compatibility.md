@@ -342,7 +342,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | The model failed to load (also `.gguf` and the RKNN audio routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`) | 500 | `api_error` | `null` | `null` |
 | Prompt longer than the context (`/v1/chat/completions`) | 400 | `invalid_request_error` | `"messages"` | `null` |
 | Prompt longer than the context (`/v1/completions`) | 400 | `invalid_request_error` | `"prompt"` | `null` |
-| The worker reported an error, or exited without a result (non-stream answer; also the RKNN audio routes. After a worker exited, the next request loads the model again) | 500 | `api_error` | `null` | `null` |
+| The worker reported an error, or exited without a result (non-stream answer, or a stream before its first token; also the RKNN audio routes. After a worker exited, the next request loads the model again) | 500 | `api_error` | `null` | `null` |
 | Worker timeout (see "Worker timeouts"; also the RKNN audio routes) | 504 | `api_error` | `null` | `"timeout"` |
 | The client closed its connection before a non-stream chat or completion answer of an rkllm model was complete (see "A client that disconnects before the answer is complete"; nobody reads this answer) | 499 | `api_error` | `null` | `null` |
 | Embedding input too long with `"truncate": false` | 400 | `invalid_request_error` | `"input"` | `null` |
@@ -370,7 +370,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 
 The body check runs first, then the `model` checks, all before any model lookup or filesystem access: such a request never reaches a `.gguf` model's llama-server and never loads a model. When both `model` and `messages` are missing, the error names `model`.
 
-An error after a stream has started stays an error line of the stream (see "Worker timeouts"). An unexpected error in rkllama itself while a chat or generate stream runs also ends the stream with one error line, `{"error": "Internal server error; details are in the rkllama server log"}` (on `/v1` the error frame of an `api_error`, then `data: [DONE]`). The details are in the server log, not in the answer. Unlike Ollama, this also happens when the error comes after the worker's first message but before the first chunk: the status stays 200. An error before the worker's first message still answers HTTP 500.
+A stream of an rkllm model starts with the first message of the worker, usually its first token. If this message is an error, the answer is HTTP 500, as for a non-stream request (Ollama's `streamResponse` in `server/routes.go`). An error after a stream has started stays an error line of the stream (see "Worker timeouts"). An unexpected error in rkllama itself while a chat or generate stream runs also ends the stream with one error line, `{"error": "Internal server error; details are in the rkllama server log"}` (on `/v1` the error frame of an `api_error`, then `data: [DONE]`). The details are in the server log, not in the answer. Unlike Ollama, this also happens when the error comes after the worker's first message but before the first chunk: the status stays 200.
 
 ### Errors of llama-server (.gguf models)
 
