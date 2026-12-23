@@ -55,7 +55,10 @@ def _route(monkeypatch, tmp_path, worker, client_gone=False):
 
     ``worker`` is the worker manager of the handlers only. server.py has its own stub of
     rkllama.api.variables, with a FakeManager. A test in which the route itself uses the manager, for
-    example for an unload, must also set server.variables.worker_manager_rkllm."""
+    example for an unload, must also set server.variables.worker_manager_rkllm.
+
+    time.time() is frozen for the whole process, because server_utils uses the shared ``time`` module.
+    time.monotonic() is not frozen. A test that needs a moving clock patches time.time after this call."""
     sm = _server_utils(monkeypatch, [])
     fu = sys.modules["rkllama.api.format_utils"]     # the real one, until _load_server stubs it
     sys.modules["rkllama.api.variables"].worker_manager_rkllm = worker
