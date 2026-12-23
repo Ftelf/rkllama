@@ -1427,16 +1427,12 @@ def get_base64_image_from_pil(image: Image.Image, output_format) -> str:
     Returns:
         str: The base64-encoded string representation of the image.
     """
-    # Save image to a bytes buffer
     buffered = io.BytesIO()
 
-    # Save in PNG format 
     image.save(buffered, format=output_format)
 
-    # Get byte data
     img_bytes = buffered.getvalue()
 
-    # Encode to base64
     return base64.b64encode(img_bytes).decode("utf-8")
 
 
@@ -1450,20 +1446,15 @@ def get_url_image_from_pil(image: Image.Image, model_name, output_dir, output_fo
         str: The url string representation of the image.
     """
 
-    # Create output dir if not exists
     os.makedirs(output_dir, exist_ok=True)
 
-    # Save image to dir file; the random part keeps images saved in the same second apart (issue #150)
     file_name= f"out_image_{int(time.time())}_{uuid.uuid4().hex}.{output_format.lower()}"
     out_path = f"{output_dir}/{file_name}"
 
-    # Save the image to a file
     image.save(out_path) 
 
-    # Get port from config
     port = rkllama.config.get("server", "port", "8080")
 
-    # Encode to base64
     return f"http://localhost:{port}/files/{model_name}/images/{file_name}"
 
 
@@ -1474,13 +1465,11 @@ class OpenAIToOllamaStreamConverter:
         self.model = None
         self.created = None
 
-        # Tool call accumulation
         self.tool_calls = {}
 
         # A finished tool call: the done line comes with [DONE]
         self.tool_call_sent = False
 
-        # Avoid duplicate done event
         self.sent_done = False
 
     def _timestamp(self):
@@ -1520,10 +1509,6 @@ class OpenAIToOllamaStreamConverter:
 
         payload = line[5:].strip()
 
-        #
-        # End of SSE stream
-        #
-
         if payload == "[DONE]":
 
             if self.sent_done:
@@ -1561,12 +1546,6 @@ class OpenAIToOllamaStreamConverter:
 
         results = []
 
-        #
-        # ------------------------------------------------------
-        # CONTENT STREAMING
-        # ------------------------------------------------------
-        #
-
         content = delta.get("content")
 
         if content not in (None, ""):
@@ -1579,12 +1558,6 @@ class OpenAIToOllamaStreamConverter:
                 },
                 "done": False
             })
-
-        #
-        # ------------------------------------------------------
-        # REASONING STREAMING
-        # ------------------------------------------------------
-        #
 
         reasoning = (
             delta.get("reasoning_content")
@@ -1602,12 +1575,6 @@ class OpenAIToOllamaStreamConverter:
                 },
                 "done": False
             })
-
-        #
-        # ------------------------------------------------------
-        # TOOL CALL ACCUMULATION
-        # ------------------------------------------------------
-        #
 
         if "tool_calls" in delta:
 
@@ -1632,12 +1599,6 @@ class OpenAIToOllamaStreamConverter:
                     self.tool_calls[idx]["arguments"] += (
                         function_data["arguments"] or ""
                     )
-
-        #
-        # ------------------------------------------------------
-        # TOOL CALL FINISHED
-        # ------------------------------------------------------
-        #
 
         if finish_reason == "tool_calls":
 
@@ -1676,12 +1637,6 @@ class OpenAIToOllamaStreamConverter:
 
             return results
 
-        #
-        # ------------------------------------------------------
-        # NORMAL COMPLETION
-        # ------------------------------------------------------
-        #
-
         if (
             finish_reason is not None
             and finish_reason != "tool_calls"
@@ -1711,16 +1666,8 @@ def ollama_to_openai_chat(req):
     if "stream" in req:
         openai_req["stream"] = req["stream"]
 
-    # --------------------------------------------------
-    # TOOLS
-    # --------------------------------------------------
-
     if req.get("tools"):
         openai_req["tools"] = req["tools"]
-
-    # --------------------------------------------------
-    # OPTIONS
-    # --------------------------------------------------
 
     options = req.get("options", {})
 
@@ -1745,10 +1692,6 @@ def ollama_to_openai_chat(req):
             "type": "json_object"
         }
 
-    # --------------------------------------------------
-    # MESSAGES
-    # --------------------------------------------------
-
     messages = []
 
     if req.get("system"):
@@ -1763,16 +1706,7 @@ def ollama_to_openai_chat(req):
 
         role = msg.get("role", "user")
 
-        # ==================================================
-        # TOOL MESSAGE
-        # ==================================================
-
         if role == "tool":
-
-            #
-            # Only valid if we previously saw
-            # structured tool_calls.
-            #
 
             if pending_tool_call_ids:
 
@@ -1786,10 +1720,8 @@ def ollama_to_openai_chat(req):
 
             else:
 
-                #
                 # Cannot reconstruct OpenAI tool_call_id.
                 # Degrade to plain text.
-                #
 
                 messages.append({
                     "role": "user",
@@ -1803,10 +1735,6 @@ def ollama_to_openai_chat(req):
         converted = {
             "role": role
         }
-
-        # ==================================================
-        # STRUCTURED TOOL CALLS
-        # ==================================================
 
         if msg.get("tool_calls"):
 
@@ -1837,10 +1765,6 @@ def ollama_to_openai_chat(req):
 
             messages.append(converted)
             continue
-
-        # ==================================================
-        # MULTIMODAL
-        # ==================================================
 
         if msg.get("images"):
 
