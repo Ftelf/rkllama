@@ -1219,7 +1219,6 @@ def generate_ollama():
             _prompt_text(data)
             zero_keep_alive = _keep_alive_is_zero(data)
 
-        # Check if the model is GGFU to forward the request to the corresponding llama.cpp worker       
         if is_gguf_model(data.get('model')):
             return forward_request_to_llama_cpp_worker(request)
 
@@ -1237,13 +1236,11 @@ def generate_ollama():
         prompt = data.get('prompt')
         system = data.get('system', '')
         stream = data.get('stream', True)
-        images = data.get('images', None)  # For multimodal inputs
+        images = data.get('images', None)
         
-        # Support format options for structured JSON output
         format_spec = data.get('format')
         options = data.get('options', {})
         
-        # Remove possible namespace in model name. Ollama API allows namespace/model
         model_name = _request_model_name(model_name)
 
         if DEBUG_MODE:
@@ -1260,18 +1257,12 @@ def generate_ollama():
         # After the unload and before the load, as Ollama's ValidateLegacyThinking (server/routes.go)
         enable_thinking = _thinking_setting(data, model_name, _request_think(data))
 
-        # Get all model options
         options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
-
-        # The handler loads the model if needed: WorkerManager.load_and_begin_request loads it and marks it busy in
-        # one step, so a waiting load of another model cannot unload it before this request starts
 
         if not system and not raw:
             system = _default_system(model_name) or system
 
-        # DIRECTLY use the GenerateEndpointHandler instead of the process_ollama_generate_request wrapper
         from rkllama.api.server_utils import GenerateEndpointHandler
-        # The handler answers in Ollama's format: on /v1 it converts to OpenAI's with this before its request log ends
         convert = (lambda answer: openai_answer(answer, stream, is_chat=False, include_usage=include_usage)) if is_openai_request else None
         return GenerateEndpointHandler.handle_request(
             model_name=model_name,
@@ -1287,14 +1278,13 @@ def generate_ollama():
             convert=convert
         )
     except ApiError:
-        raise   # answered by handle_api_error
+        raise
     except Exception as e:
         if DEBUG_MODE:
             logger.exception(f"Error in generate_ollama: {str(e)}")
         raise ApiError(500, str(e)) from e
 
 
-# Also update the chat endpoint for consistency
 @app.route('/api/chat', methods=['POST'])
 @app.route('/v1/chat/completions', methods=['POST'])
 def chat_ollama():
@@ -1311,7 +1301,6 @@ def chat_ollama():
         # the field (openai/openai.go, ChatCompletionRequest.KeepAlive): it cannot unload, because it needs messages
         zero_keep_alive = not is_openai_request and _keep_alive_is_zero(data)
 
-        # Check if the model is GGFU to forward the request to the corresponding llama.cpp worker     
         if is_gguf_model(data.get('model')):
             return forward_request_to_llama_cpp_worker(request)
             
@@ -1340,10 +1329,8 @@ def chat_ollama():
         stream = data.get('stream', True)
         tools = data.get('tools', None)
         
-        # Remove possible namespace in model name. Ollama API allows namespace/model
         model_name = _request_model_name(model_name)
 
-        # Extract format parameters - can be object or string
         format_spec = data.get('format')
         options = data.get('options', {})
 
@@ -1357,7 +1344,6 @@ def chat_ollama():
         # After the unload and before the load, as Ollama's ValidateLegacyThinking (server/routes.go)
         enable_thinking = _thinking_setting(data, model_name, _request_think(data))
 
-        # Get all model options
         options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
 
         from rkllama.api.server_utils import ChatEndpointHandler
@@ -1377,33 +1363,24 @@ def chat_ollama():
         
         for message in messages:
             if message.get('role') == 'system':
-                # Don't add system message to filtered messages
                 system_contents.append(message.get('content', ''))
             else:
                 filtered_messages.append(message)
-                # CHeck for images in user messages for multimodal
                 if message.get('role') == 'user' and 'images' in message:
                     if 'images' not in data:
                         data['images'] = []
                     data['images'].extend(message['images'])
         
-        # Review the images in messages
         images = data.get('images', None)
 
         if system_contents:
             system = _join_system(([default_system] if default_system else []) + system_contents)
 
-        # Only use the extracted system message or explicit system parameter if provided
         if system_contents or system:
             messages = filtered_messages
             if DEBUG_MODE:
                 logger.debug(f"Using system message: {system}")
         
-        # The handler loads the model if needed: WorkerManager.load_and_begin_request loads it and marks it busy in
-        # one step, so a waiting load of another model cannot unload it before this request starts
-
-        # Process the request
-        # The handler answers in Ollama's format: on /v1 it converts to OpenAI's with this before its request log ends
         convert = (lambda answer: openai_answer(answer, stream, is_chat=True, include_usage=include_usage)) if is_openai_request else None
         return ChatEndpointHandler.handle_request(
               model_name=model_name,
@@ -1419,17 +1396,15 @@ def chat_ollama():
               convert=convert)
 
     except ApiError:
-        raise   # answered by handle_api_error
+        raise
     except Exception as e:
         logger.exception("Error in chat_ollama")
         raise ApiError(500, str(e)) from e
 
 
-# Only include debug endpoint if in debug mode
 if DEBUG_MODE:
     @app.route('/api/debug', methods=['POST'])
     def debug_streaming():
-        """Endpoint to diagnose streaming issues"""
         data = request.get_json(force=True)
         stream_data = data.get('stream_data', '')
         
@@ -1461,7 +1436,6 @@ def embeddings_ollama():
         _require_model_name(data)
         _request_model_name(data.get('model'))
 
-        # Check if the model is GGFU to forward the request to the corresponding llama.cpp worker       
         if is_gguf_model(data.get('model')):
             return forward_request_to_llama_cpp_worker(request)
         
@@ -1474,7 +1448,6 @@ def embeddings_ollama():
         keep_alive = data.get('keep_alive', False)
         options = data.get('options', {})
         
-        # Remove possible namespace in model name. Ollama API allows namespace/model
         model_name = _request_model_name(model_name)
 
         if DEBUG_MODE:
@@ -1493,18 +1466,11 @@ def embeddings_ollama():
             if not input_text:
                 raise ApiError(400, "invalid input", type="invalid_request_error", param="input")
 
-        # Get all model options
         options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
 
-        # The handler loads the model if needed: WorkerManager.load_and_begin_request loads it and marks it busy in
-        # one step, so a waiting load of another model cannot unload it before this request starts
-
-        # DIRECTLY use the EmbedEndpointHandler instead of the process_ollama_generate_request wrapper
         from rkllama.api.server_utils import EmbedEndpointHandler
 
         def to_openai(answer):
-            # The handler answers in Ollama's format: on /v1 it converts a 200 to OpenAI's with this before its
-            # request log ends
             response, code = answer
             return (handle_ollama_embedding_response(response, encoding_format) if code == 200 else response), code
 
@@ -1527,14 +1493,13 @@ def embeddings_ollama():
             convert=to_openai if is_openai_request else to_legacy if is_legacy_request else None
         )
     except ApiError:
-        raise   # answered by handle_api_error
+        raise
     except Exception as e:
         if DEBUG_MODE:
             logger.exception(f"Error in embeddings_ollama: {str(e)}")
         raise ApiError(500, str(e)) from e
 
 
-# Version endpoint for Ollama API compatibility
 @app.route('/api/version', methods=['GET'])
 def ollama_version():
     """Return a dummy version to be compatible with Ollama clients"""
@@ -1549,7 +1514,6 @@ def generate_image_openai():
     try:
         data = request.get_json(force=True)
         
-        # Supported OpenAI parameters by RKNN
         prompt = data.get('prompt')
         model_name = data.get('model', None)
         size = data.get('size', "512x512")        
@@ -1573,7 +1537,6 @@ def generate_image_openai():
         guidance_scale = data.get('guidance_scale', 7.5)
         
         
-        # Remove possible namespace in model name. Ollama API allows namespace/model
         model_name = _request_model_name(model_name)
 
         
@@ -1582,13 +1545,7 @@ def generate_image_openai():
 
         
         # All the model doesnt fit in RKNN memory. GO with regular process flow
-        # Load model if needed
-        #if not variables.worker_manager_rkllm.exists_model_loaded(model_name):    
-        #    _, error = load_model(model_name, request_options=None)
-        #    if error:
-        #        return jsonify({"error": f"Failed to load model '{model_name}': {error}"}), 500
             
-        # Process the request
         from rkllama.api.server_utils import GenerateImageEndpointHandler
         return GenerateImageEndpointHandler.handle_request(
               model_name=model_name,
@@ -1609,14 +1566,11 @@ def generate_image_openai():
         return jsonify({"error": str(e)}), 500
 
 
-# Default route
 @app.route('/files/<model_name>/images/<file_name>', methods=['GET'])
 def get_generated_image(model_name, file_name):
     
-    # Get the model directory
     model_dir = _model_dir(model_name)
 
-    # Get the file path
     file_path = os.path.join(model_dir, "images", file_name)
 
     # Not a regular file in the images dir (missing, a directory, "." / "..", a NUL byte or a
@@ -1624,7 +1578,6 @@ def get_generated_image(model_name, file_name):
     if not os.path.isfile(file_path):
         raise ApiError(404, "Image not found", type="invalid_request_error")
 
-    # Return File as attachment
     return send_file(file_path, as_attachment=True)
 
 
@@ -1634,7 +1587,6 @@ def generate_speech_openai():
     try:
         data = request.get_json(force=True)
         
-        # Supported OpenAI parameters by RKNN
         input = data.get('input')
         model_name = data.get('model', None)
         voice = data.get('voice', None)        
@@ -1645,19 +1597,15 @@ def generate_speech_openai():
         # Non supported OpenAI parameters
         instructions = data.get('instructions', None)
 
-        # Remove possible namespace in model name. Ollama API allows namespace/model
         model_name = _request_model_name(model_name)
 
         if DEBUG_MODE:
             logger.debug(f"API OpenAI Generate Speech request data: {data}")
 
 
-        # Load the model, or load it again when its worker died (issue #25). The busy mark
-        # keeps it loaded until the answer is ready
         from rkllama.api.server_utils import load_and_begin_request_or_error
         load_and_begin_request_or_error(model_name)
         try:
-            # Process the request
             from rkllama.api.server_utils import GenerateSpeechEndpointHandler
             return GenerateSpeechEndpointHandler.handle_request(
                   model_name=model_name,
@@ -1682,11 +1630,9 @@ def generate_transcriptions_openai():
     try:
         form = request.form
 
-        # CHeck the file uploaded file
         if "file" not in request.files:
             return jsonify({"error": "file field missing"}), 400
         
-        # Supported OpenAI parameters by RKNN
         file = request.files["file"]
         model_name = form.get('model', None)
         language = form.get('language', None)        
@@ -1701,24 +1647,18 @@ def generate_transcriptions_openai():
         temperature = form.get('temperature', None)
         timestamp_granularities = form.get('timestamp_granularities', None)
 
-        # Remove possible namespace in model name. Ollama API allows namespace/model
         model_name = _request_model_name(model_name)
 
-        # Format bool values
-        stream = strtobool(stream) if bool(stream) else False # Disabled by default
+        stream = strtobool(stream) if bool(stream) else False
 
-        # Change the type of the input file to bytes
         file = file.read()
 
         if DEBUG_MODE:
             logger.debug(f"API OpenAI Generate Transcription request data: {form}")
 
-        # Load the model, or load it again when its worker died (issue #25). The busy mark
-        # keeps it loaded until the answer is ready
         from rkllama.api.server_utils import load_and_begin_request_or_error
         load_and_begin_request_or_error(model_name)
         try:
-            # Process the request
             from rkllama.api.server_utils import GenerateTranscriptionsEndpointHandler
             return GenerateTranscriptionsEndpointHandler.handle_request(
                   model_name=model_name,
@@ -1742,11 +1682,9 @@ def generate_translations_openai():
     try:
         form = request.form
 
-        # CHeck the file uploaded file
         if "file" not in request.files:
             return jsonify({"error": "file field missing"}), 400
         
-        # Supported OpenAI parameters by RKNN
         file = request.files["file"]
         model_name = form.get('model', None)
         language = form.get('language', None)        
@@ -1756,18 +1694,14 @@ def generate_translations_openai():
         prompt = form.get('prompt', None)
         temperature = form.get('temperature', None)
         
-        # Remove possible namespace in model name. Ollama API allows namespace/model
         model_name = _request_model_name(model_name)
 
         if DEBUG_MODE:
             logger.debug(f"API OpenAI Generate Transcription request data: {form}")
 
-        # Load the model, or load it again when its worker died (issue #25). The busy mark
-        # keeps it loaded until the answer is ready
         from rkllama.api.server_utils import load_and_begin_request_or_error
         load_and_begin_request_or_error(model_name)
         try:
-            # Process the request
             from rkllama.api.server_utils import GenerateTranslationsEndpointHandler
             return GenerateTranslationsEndpointHandler.handle_request(
                   model_name=model_name,
