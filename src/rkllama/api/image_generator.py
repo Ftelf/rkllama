@@ -101,29 +101,10 @@ def retrieve_timesteps(
     sigmas: Optional[List[float]] = None,
     **kwargs,
 ):
-    r"""
-    Calls the scheduler's `set_timesteps` method and retrieves timesteps from the scheduler after the call. Handles
-    custom timesteps. Any kwargs will be supplied to `scheduler.set_timesteps`.
-
-    Args:
-        scheduler (`SchedulerMixin`):
-            The scheduler to get timesteps from.
-        num_inference_steps (`int`):
-            The number of diffusion steps used when generating samples with a pre-trained model. If used, `timesteps`
-            must be `None`.
-        device (`str` or `torch.device`, *optional*):
-            The device to which the timesteps should be moved to. If `None`, the timesteps are not moved.
-        timesteps (`List[int]`, *optional*):
-            Custom timesteps used to override the timestep spacing strategy of the scheduler. If `timesteps` is passed,
-            `num_inference_steps` and `sigmas` must be `None`.
-        sigmas (`List[float]`, *optional*):
-            Custom sigmas used to override the timestep spacing strategy of the scheduler. If `sigmas` is passed,
-            `num_inference_steps` and `timesteps` must be `None`.
-
-    Returns:
-        `Tuple[torch.Tensor, int]`: A tuple where the first element is the timestep schedule from the scheduler and the
-        second element is the number of inference steps.
-    """
+    """Call scheduler.set_timesteps with timesteps, else with sigmas, else with num_inference_steps.
+    The kwargs go to set_timesteps too. Returns the new timesteps of the scheduler and the number of
+    inference steps. Raises ValueError if both lists are given, or if set_timesteps does not take the
+    given list."""
     if timesteps is not None and sigmas is not None:
         raise ValueError("Only one of `timesteps` or `sigmas` can be passed. Please choose one to set custom values")
     if timesteps is not None:
@@ -153,7 +134,9 @@ def retrieve_timesteps(
 
 
 class RKNN2Model:
-    """ Wrapper for running RKNPU2 models """
+    """An RKNN model directory with model.rknn and config.json. A call loads the model if it is not
+    loaded. To save memory, it also unloads the model after a successful inference, unless
+    unload_after_first_call is False."""
 
     def __init__(self, model_dir : str, unload_after_first_call : bool = True):
         assert os.path.exists(model_dir) and os.path.exists(os.path.join(model_dir, "model.rknn"))
@@ -169,10 +152,11 @@ class RKNN2Model:
 
 
     def __call__(self, **kwargs) -> List[np.ndarray]:
+        """The order of the arguments is the order of the model inputs. Their names have no effect.
+        Raises RuntimeError if rknnlite returns no outputs."""
         if not self.loaded:
             self.load_model()      
         
-       # Construct the list of input and transform them to Numpy if needed
         input_list = [value for key, value in kwargs.items()]
         input_list_np = []
         for i, input in enumerate(input_list):
@@ -181,6 +165,7 @@ class RKNN2Model:
                 f"shape={None if not hasattr(input, 'shape') else input.shape}, "
                 f"dtype={getattr(input, 'dtype', None)}"
             )
+            # rknnlite refuses float64 inputs
             if isinstance(input, np.ndarray):
                 input_np = input.astype(np.float32, copy=False) if np.issubdtype(input.dtype, np.floating) else input
                 input_list_np.append(input_np)
@@ -211,7 +196,7 @@ class RKNN2Model:
         
         start = time.time()
         
-        # Load the model and run time of RKNN
+        # Both calls return -1 on a failure. The result is not checked, so `loaded` is then also True
         self.rknnlite.load_rknn(self.model_dir)
         self.rknnlite.init_runtime(core_mask=RKNNLite.NPU_CORE_AUTO)
         
@@ -238,42 +223,10 @@ class RKNN2Model:
 
 
 class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
-    r"""
-    Pipeline for text-to-image generation using a latent consistency model.
-
-    This model inherits from [`DiffusionPipeline`]. Check the superclass documentation for the generic methods
-    implemented for all pipelines (downloading, saving, running on a particular device, etc.).
-
-    The pipeline also inherits the following loading methods:
-        - [`~loaders.TextualInversionLoaderMixin.load_textual_inversion`] for loading textual inversion embeddings
-        - [`~loaders.StableDiffusionLoraLoaderMixin.load_lora_weights`] for loading LoRA weights
-        - [`~loaders.StableDiffusionLoraLoaderMixin.save_lora_weights`] for saving LoRA weights
-        - [`~loaders.FromSingleFileMixin.from_single_file`] for loading `.ckpt` files
-        - [`~loaders.IPAdapterMixin.load_ip_adapter`] for loading IP Adapters
-
-    Args:
-        vae_decoder ([`AutoencoderKL`]):
-            Variational Auto-Encoder (VAE) model to encode and decode images to and from latent representations.
-        text_encoder ([`~transformers.CLIPTextModel`]):
-            Frozen text-encoder ([clip-vit-large-patch14](https://huggingface.co/openai/clip-vit-large-patch14)).
-        tokenizer ([`~transformers.CLIPTokenizer`]):
-            A `CLIPTokenizer` to tokenize text.
-        unet ([`UNet2DConditionModel`]):
-            A `UNet2DConditionModel` to denoise the encoded image latents.
-        scheduler ([`SchedulerMixin`]):
-            A scheduler to be used in combination with `unet` to denoise the encoded image latents. Currently only
-            supports [`LCMScheduler`].
-        text_encoder_2 ([` CLIPTextModelWithProjection`]):
-            Second frozen text-encoder. Stable Diffusion XL uses the text and pool portion of
-            [CLIP](https://huggingface.co/docs/transformers/model_doc/clip#transformers.CLIPTextModelWithProjection),
-            specifically the
-            [laion/CLIP-ViT-bigG-14-laion2B-39B-b160k](https://huggingface.co/laion/CLIP-ViT-bigG-14-laion2B-39B-b160k)
-            variant.
-        tokenizer_2 (`CLIPTokenizer`):
-            Second Tokenizer of class
-            [CLIPTokenizer](https://huggingface.co/docs/transformers/v4.21.0/en/model_doc/clip#transformers.CLIPTokenizer).
-    
-    """
+    """LatentConsistencyModelPipeline of diffusers with RKNN2Model objects in place of torch models.
+    The numpy parts follow LatentConsistencyPipelineMixin of Optimum 1.22.0
+    (optimum/pipelines/diffusers/pipeline_latent_consistency.py). tokenizer_2 and text_encoder_2 are
+    None for a model with one text encoder."""
 
     model_cpu_offload_seq = "text_encoder->text_encoder_2->unet->vae"
     _optional_components = ["safety_checker", "feature_extractor", "image_encoder"]
@@ -311,7 +264,7 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         self.vae_scale_factor = 2 ** (len(self.vae_decoder.config["block_out_channels"]) - 1) if getattr(self, "vae_decoder", None) else 8
         self.image_processor = VaeImageProcessor(vae_scale_factor=self.vae_scale_factor)
 
-    # Copied from diffusers.pipelines.stable_diffusion.pipeline_stable_diffusion.StableDiffusionPipeline.encode_prompt
+    # Adapted from diffusers.pipelines.stable_diffusion.pipeline_stable_diffusion.StableDiffusionPipeline.encode_prompt
     def encode_prompt(
         self,
         prompt,
@@ -324,35 +277,9 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         lora_scale: Optional[float] = None,
         clip_skip: Optional[int] = None,
     ):
-        r"""
-        Encodes the prompt into text encoder hidden states.
-
-        Args:
-            prompt (`str` or `List[str]`, *optional*):
-                prompt to be encoded
-            device: (`torch.device`):
-                torch device
-            num_images_per_prompt (`int`):
-                number of images that should be generated per prompt
-            do_classifier_free_guidance (`bool`):
-                whether to use classifier free guidance or not
-            negative_prompt (`str` or `List[str]`, *optional*):
-                The prompt or prompts not to guide the image generation. If not defined, one has to pass
-                `negative_prompt_embeds` instead. Ignored when not using guidance (i.e., ignored if `guidance_scale` is
-                less than `1`).
-            prompt_embeds (`torch.Tensor`, *optional*):
-                Pre-generated text embeddings. Can be used to easily tweak text inputs, *e.g.* prompt weighting. If not
-                provided, text embeddings will be generated from `prompt` input argument.
-            negative_prompt_embeds (`torch.Tensor`, *optional*):
-                Pre-generated negative text embeddings. Can be used to easily tweak text inputs, *e.g.* prompt
-                weighting. If not provided, negative_prompt_embeds will be generated from `negative_prompt` input
-                argument.
-            lora_scale (`float`, *optional*):
-                A LoRA scale that will be applied to all LoRA layers of the text encoder if LoRA layers are loaded.
-            clip_skip (`int`, *optional*):
-                Number of layers to be skipped from CLIP while computing the prompt embeddings. A value of 1 means that
-                the output of the pre-final layer will be used for computing the prompt embeddings.
-        """
+        """Returns the output list of text_encoder, and the output list of text_encoder_2 or None.
+        prompt_embeds must be None: with it, the return line raises UnboundLocalError. The other
+        arguments after device are not used."""
 
         if prompt is not None and isinstance(prompt, str):
             batch_size = 1
@@ -502,7 +429,7 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
             )
         return image, has_nsfw_concept
 
-    # Copied from diffusers.pipelines.stable_diffusion.pipeline_stable_diffusion.StableDiffusionPipeline.prepare_latents
+    # Adapted from diffusers.pipelines.stable_diffusion.pipeline_stable_diffusion.StableDiffusionPipeline.prepare_latents
     def prepare_latents(self, batch_size, num_channels_latents, height, width, dtype, device, generator, latents=None):
         shape = (batch_size, num_channels_latents, height // self.vae_scale_factor, width // self.vae_scale_factor)
         if isinstance(generator, list) and len(generator) != batch_size:
@@ -529,18 +456,7 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
 
     
     def get_guidance_scale_embedding(self, w, embedding_dim=512, dtype=None):
-        """
-        See https://github.com/google-research/vdm/blob/dc27b98a554f65cdc654b800da5aa1846545d41b/model_vdm.py#L298
-        Args:
-            timesteps (`torch.Tensor`):
-                generate embedding vectors at these timesteps
-            embedding_dim (`int`, *optional*, defaults to 512):
-                dimension of the embeddings to generate
-            dtype:
-                data type of the generated embeddings
-        Returns:
-            `torch.FloatTensor`: Embedding vectors with shape `(len(timesteps), embedding_dim)`
-        """
+        """See https://github.com/google-research/vdm/blob/dc27b98a554f65cdc654b800da5aa1846545d41b/model_vdm.py#L298"""
         w = w * 1000
         half_dim = embedding_dim // 2
         emb = np.log(10000.0) / (half_dim - 1)
@@ -574,7 +490,7 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         passed_add_embed_dim = (
             self.unet.config["addition_time_embed_dim"] * len(add_time_ids) + text_encoder_projection_dim
         )
-        #expected_add_embed_dim = self.unet.add_embedding.linear_1.in_featuores
+        # The expected length is a copy of the passed length, so the check below never fails
         expected_add_embed_dim = passed_add_embed_dim
 
         if expected_add_embed_dim != passed_add_embed_dim:
@@ -586,7 +502,7 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         return add_time_ids
 
 
-    # Currently StableDiffusionPipeline.check_inputs with negative prompt stuff removed
+    # StableDiffusionPipeline.check_inputs of diffusers without the checks of the negative prompt
     def check_inputs(
         self,
         prompt: Union[str, List[str]],
@@ -662,6 +578,7 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         return self._num_timesteps
 
     @torch.no_grad()
+    # Raises ValueError at import if the docstring has no "Examples:" line
     @replace_example_docstring(EXAMPLE_DOC_STRING)
     def __call__(
         self,
@@ -686,81 +603,19 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         callback_on_step_end_tensor_inputs: List[str] = ["latents"],
         **kwargs,
     ):
-        r"""
-        The call function to the pipeline for generation.
-
-        Args:
-            prompt (`str` or `List[str]`, *optional*):
-                The prompt or prompts to guide image generation. If not defined, you need to pass `prompt_embeds`.
-            height (`int`, *optional*, defaults to `self.unet.config.sample_size * self.vae_scale_factor`):
-                The height in pixels of the generated image.
-            width (`int`, *optional*, defaults to `self.unet.config.sample_size * self.vae_scale_factor`):
-                The width in pixels of the generated image.
-            num_inference_steps (`int`, *optional*, defaults to 50):
-                The number of denoising steps. More denoising steps usually lead to a higher quality image at the
-                expense of slower inference.
-            original_inference_steps (`int`, *optional*):
-                The original number of inference steps use to generate a linearly-spaced timestep schedule, from which
-                we will draw `num_inference_steps` evenly spaced timesteps from as our final timestep schedule,
-                following the Skipping-Step method in the paper (see Section 4.3). If not set this will default to the
-                scheduler's `original_inference_steps` attribute.
-            timesteps (`List[int]`, *optional*):
-                Custom timesteps to use for the denoising process. If not defined, equal spaced `num_inference_steps`
-                timesteps on the original LCM training/distillation timestep schedule are used. Must be in descending
-                order.
-            guidance_scale (`float`, *optional*, defaults to 7.5):
-                A higher guidance scale value encourages the model to generate images closely linked to the text
-                `prompt` at the expense of lower image quality. Guidance scale is enabled when `guidance_scale > 1`.
-                Note that the original latent consistency models paper uses a different CFG formulation where the
-                guidance scales are decreased by 1 (so in the paper formulation CFG is enabled when `guidance_scale >
-                0`).
-            num_images_per_prompt (`int`, *optional*, defaults to 1):
-                The number of images to generate per prompt.
-            generator (`Optional[Union[np.random.RandomState, torch.Generator]]`, defaults to `None`):
-                A np.random.RandomState to make generation deterministic.
-            latents (`torch.Tensor`, *optional*):
-                Pre-generated noisy latents sampled from a Gaussian distribution, to be used as inputs for image
-                generation. Can be used to tweak the same generation with different prompts. If not provided, a latents
-                tensor is generated by sampling using the supplied random `generator`.
-            prompt_embeds (`torch.Tensor`, *optional*):
-                Pre-generated text embeddings. Can be used to easily tweak text inputs (prompt weighting). If not
-                provided, text embeddings are generated from the `prompt` input argument.
-            ip_adapter_image: (`PipelineImageInput`, *optional*):
-                Optional image input to work with IP Adapters.
-            ip_adapter_image_embeds (`List[torch.Tensor]`, *optional*):
-                Pre-generated image embeddings for IP-Adapter. It should be a list of length same as number of
-                IP-adapters. Each element should be a tensor of shape `(batch_size, num_images, emb_dim)`. It should
-                contain the negative image embedding if `do_classifier_free_guidance` is set to `True`. If not
-                provided, embeddings are computed from the `ip_adapter_image` input argument.
-            output_type (`str`, *optional*, defaults to `"pil"`):
-                The output format of the generated image. Choose between `PIL.Image` or `np.array`.
-            return_dict (`bool`, *optional*, defaults to `True`):
-                Whether or not to return a [`~pipelines.stable_diffusion.StableDiffusionPipelineOutput`] instead of a
-                plain tuple.
-            cross_attention_kwargs (`dict`, *optional*):
-                A kwargs dictionary that if specified is passed along to the [`AttentionProcessor`] as defined in
-                [`self.processor`](https://github.com/huggingface/diffusers/blob/main/src/diffusers/models/attention_processor.py).
-            clip_skip (`int`, *optional*):
-                Number of layers to be skipped from CLIP while computing the prompt embeddings. A value of 1 means that
-                the output of the pre-final layer will be used for computing the prompt embeddings.
-            callback_on_step_end (`Callable`, *optional*):
-                A function that calls at the end of each denoising steps during the inference. The function is called
-                with the following arguments: `callback_on_step_end(self: DiffusionPipeline, step: int, timestep: int,
-                callback_kwargs: Dict)`. `callback_kwargs` will include a list of all tensors as specified by
-                `callback_on_step_end_tensor_inputs`.
-            callback_on_step_end_tensor_inputs (`List`, *optional*):
-                The list of tensor inputs for the `callback_on_step_end` function. The tensors specified in the list
-                will be passed as `callback_kwargs` argument. You will only be able to include variables listed in the
-                `._callback_tensor_inputs` attribute of your pipeline class.
+        """
+        LatentConsistencyModelPipeline.__call__ of diffusers describes the arguments. Here:
+        - height and width are required.
+        - prompt_embeds must be None (encode_prompt).
+        - num_images_per_prompt must be 1: encode_prompt does not repeat the embeddings.
+        - latents is a numpy array.
+        - generator gives only the initial latents. The noise between two steps comes from the global
+          torch generator, which rkllama does not seed.
+        - cross_attention_kwargs, clip_skip, ip_adapter_image, ip_adapter_image_embeds,
+          callback_on_step_end and callback_on_step_end_tensor_inputs do not change the image.
+        - No safety checker runs, so nsfw_content_detected is None.
 
         Examples:
-
-        Returns:
-            [`~pipelines.stable_diffusion.StableDiffusionPipelineOutput`] or `tuple`:
-                If `return_dict` is `True`, [`~pipelines.stable_diffusion.StableDiffusionPipelineOutput`] is returned,
-                otherwise a `tuple` is returned where the first element is a list with the generated images and the
-                second element is a list of `bool`s indicating whether the corresponding generated image contains
-                "not-safe-for-work" (nsfw) content.
         """
 
         callback = kwargs.pop("callback", None)
@@ -812,9 +667,8 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
             self.cross_attention_kwargs.get("scale", None) if self.cross_attention_kwargs is not None else None
         )
 
-        # NOTE: when a LCM is distilled from an LDM via latent consistency distillation (Algorithm 1) with guided
-        # distillation, the forward pass of the LCM learns to approximate sampling from the LDM using CFG with the
-        # unconditional prompt "" (the empty string). Due to this, LCMs currently do not support negative prompts.
+        # No negative prompt: guided distillation trains an LCM with "" as the unconditional prompt
+        # (diffusers, LatentConsistencyModelPipeline.__call__)
         start_time = time.time()
         prompt_embeds_np, text_embeds_np = self.encode_prompt(
             prompt,
@@ -852,9 +706,9 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
 	    
         bs = batch_size * num_images_per_prompt
 
-        # Adapted from diffusers to extend it for other runtimes than ORT
         timestep_dtype = np.int64
 
+        # The scale of the LCM paper is 1 lower (diffusers, LatentConsistencyModelPipeline.__call__)
         w = np.full(bs, guidance_scale - 1, dtype=prompt_embeds.dtype)
         w_embedding = self.get_guidance_scale_embedding(
             w, embedding_dim=self.unet.config["time_cond_proj_dim"], dtype=prompt_embeds.dtype
@@ -910,7 +764,7 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         inference_time = time.time() - inference_start
         logger.debug(f"Inference time: {inference_time:.2f}s")
 
-        # Unload the UNET model for memory saving
+        # generate_image creates the UNet with unload_after_first_call=False
         self.unet.unload_model()
 
         decode_start = time.time()
@@ -919,7 +773,7 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
             image = np.concatenate(
                 [self.vae_decoder(latent_sample=denoised[i : i + 1])[0] for i in range(denoised.shape[0])]
             )
-            has_nsfw_concept = None  # skip safety checker
+            has_nsfw_concept = None
         else:
             image = denoised
             has_nsfw_concept = None
