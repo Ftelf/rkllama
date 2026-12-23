@@ -1891,7 +1891,8 @@ class WorkerModelInfo:
         self.last_call = datetime.now()
         self.loaded_by = loaded_by or "unknown"
         self.llama_cpp_port = (19990 + base_domain_id) if is_gguf_model(model_name) else None 
-        # Context length (num_ctx) an RKLLM model was loaded with; later requests cannot change it
+        # The context length that an .rkllm model was loaded with, None for other models. A later
+        # request cannot change it
         self.num_ctx = None
                         
       
@@ -1900,27 +1901,23 @@ class Worker:
         self.worker_model_info = WorkerModelInfo(model_name=model_name, base_domain_id=base_domain_id, loaded_by=loaded_by)
         self.process = None
         self.task_queue = Queue()
-        # Set by a request reader that saw this worker's end of the request pipe close without
-        # a result: the worker is dead or dying, even while its process cannot be reaped yet
+        # Set by TrackedConnection, also if the process still runs. Cleared by _drop_dead_worker_locked
         self.pipe_closed_without_result = False
-        # The model's tokenizer, loaded once on the first request that needs it
-        # (WorkerManager.tokenizer). It lives exactly as long as this Worker: every
-        # unload drops the Worker, so tokenizer and loaded weights share a lifetime
+        # Loaded by the first request that needs it (WorkerManager.tokenizer)
         self.tokenizer = None
         self.tokenizer_lock = threading.Lock()
 
 
     def create_worker_process(self, base_domain_ids, model_path, model_dir, options=None) -> bool:
-            """
-            Creates the process of the worker
-            """
-
+            """Start the process of the model and wait for the result of the load. Returns False if the
+            load failed or gave no result in time."""
             result_queue = Queue()
 
             if is_gguf_model(self.worker_model_info.model):
                 
                 try:
-                    # Iterate over only one available iommu domains and increase the number if required (llama.cpp may need more than one domain to work depending of the model)
+                    # No other .rkllm or .gguf model can use a domain that this model gets, so each try
+                    # adds only one, and only if the weights did not fit (-1)
                     domains_assigned = []
                     for domain in base_domain_ids:
                         domains_assigned.append(domain)
@@ -1932,9 +1929,6 @@ class Worker:
 
                         break
                     else:
-                        # Every try ran out of memory: the offered domains are all used up. Do not
-                        # register a worker without a llama-server (issue #251: a load is no longer
-                        # given domain 0 by accident, so a model larger than the domains it gets can fail here)
                         logger.error(f"Cannot load the GGUF model {self.worker_model_info.model}: its weights do not fit the NPU domains {domains_assigned} (each holds about 2 GiB). Free NPU domains (max_number_models_loaded_in_memory) and load it again.")
                         return False
 
