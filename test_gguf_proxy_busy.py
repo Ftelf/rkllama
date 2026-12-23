@@ -1,5 +1,5 @@
-"""The real server.py is loaded by file path. The modules of rkllama.api are stubs, except errors.py,
-because the package loads the RKLLM runtime, an AArch64 library. flask, flask_cors, dotenv and
+"""The real server.py is loaded by file path. The modules of rkllama.api are stubs, except errors.py
+and read_modelfile, because the package loads the RKLLM runtime, an AArch64 library. flask, flask_cors and
 huggingface_hub are stubs too, because they can be missing off-device. Other test files use this
 harness too."""
 import importlib.util
@@ -14,6 +14,7 @@ from test_worker_pipe_guard import SRC
 
 SERVER = SRC / "rkllama" / "server" / "server.py"
 ERRORS = SRC / "rkllama" / "api" / "errors.py"
+MODEL_UTILS = SRC / "rkllama" / "api" / "model_utils.py"
 MODEL = "tiny-gguf"
 PORT = 18123
 
@@ -115,6 +116,13 @@ def _stub_module(monkeypatch, name, **attrs):
     return mod
 
 
+def _real_model_utils():
+    spec = importlib.util.spec_from_file_location("_real_model_utils", str(MODEL_UTILS))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _load_server(monkeypatch, tmp_path, manager):
     import rkllama.config
 
@@ -123,7 +131,6 @@ def _load_server(monkeypatch, tmp_path, manager):
                         lambda key: str(tmp_path / key) if key in ("logs", "llamacpp") else str(tmp_path))
     monkeypatch.setattr(logging, "basicConfig", lambda *a, **k: None)  # no file handler on the root logger
 
-    _stub_module(monkeypatch, "dotenv", load_dotenv=lambda *a, **k: None)
     _stub_module(monkeypatch, "huggingface_hub", hf_hub_url=None, HfFileSystem=None)
     _stub_module(monkeypatch, "flask", Flask=FakeApp, request=None, jsonify=_jsonify, Response=FakeResponse,
                  stream_with_context=lambda gen: gen, send_file=None)
@@ -148,7 +155,8 @@ def _load_server(monkeypatch, tmp_path, manager):
     _stub_module(monkeypatch, "rkllama.api.model_utils", extract_model_details=None,
                  get_huggingface_model_info=None, get_property_modelfile=None, get_model_full_options=None,
                  modelfile_context_length=None, find_rkllm_model_name=None, is_rkllm_model=None,
-                 is_gguf_model=None, get_gguf_model_path=lambda name: f"/models/{name}/{name}.gguf")
+                 is_gguf_model=None, get_gguf_model_path=lambda name: f"/models/{name}/{name}.gguf",
+                 read_modelfile=_real_model_utils().read_modelfile)
     _stub_module(monkeypatch, "rkllama.api.worker", WorkerManager=lambda: manager)
 
     def load_and_begin_request_or_error(model_name, options=None, request_id=None):
