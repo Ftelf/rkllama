@@ -206,7 +206,7 @@ _prefill_drop = contextvars.ContextVar("prefill_drop", default=None)
 
 def prompt_tokens_of(final_prompt, images):
     """The token count of a chat or generate prompt, for note_prefill_drop: a text-only request
-    sends the HF tokens of its rendered template (prepare_prompt), so their count. A request
+    sends the HF tokens of its rendered template or raw prompt, so their count. A request
     with images sends text, whose token count is not known here: None."""
     return None if images else len(final_prompt)
 
@@ -493,6 +493,17 @@ class EndpointHandler:
         # Return the tokens
         return tokenized, prompt_cache_file, final_prompt
     
+    @staticmethod
+    def raw_prompt_tokens(model_name, prompt):
+        """The runtime adds no BOS token to token input, so the tokenizer must add it. The text of the
+        client can already start with one: several at the start become one."""
+        tokenizer = EndpointHandler.get_tokenizer(model_name)
+        tokens = tokenizer(prompt, add_special_tokens=True)["input_ids"]
+        bos = tokenizer.bos_token_id
+        while tokens[:2] == [bos, bos]:
+            tokens = tokens[1:]
+        return tokens
+
     @staticmethod
     def add_image_tag_to_last_user_message(messages, num_images = 1):
         for msg in reversed(messages):
@@ -1126,9 +1137,9 @@ class GenerateEndpointHandler(EndpointHandler):
     
     @classmethod
     @_with_loaded_model("generate")
-    def handle_request(cls, model_name, prompt, system="", stream=True, format_spec=None, options=None,enable_thinking=False, images=None, _trace=None):
+    def handle_request(cls, model_name, prompt, system="", stream=True, format_spec=None, options=None,enable_thinking=False, images=None, raw=False, _trace=None):
         """Process a generate request with proper format handling. Answers in Ollama's format; the route
-        converts a /v1 answer (format_utils.openai_answer)."""
+        converts a /v1 answer (format_utils.openai_answer). ``raw``: the model gets the prompt as it is."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         # As Ollama's GenerateHandler: a request without prompt only loads the model (issue #84)
@@ -1143,7 +1154,7 @@ class GenerateEndpointHandler(EndpointHandler):
             logger.debug(f"GenerateEndpointHandler: processing request for {model_name}")
             logger.debug(f"Format spec: {format_spec}")
 
-        if format_spec:
+        if format_spec and not raw:
             format_instruction = create_format_instruction(format_spec)
             if format_instruction and messages:
                 if DEBUG_MODE:
@@ -1155,7 +1166,10 @@ class GenerateEndpointHandler(EndpointHandler):
         final_prompt = None
         if not images:    
             # Create the final prompts for token input requests
-            final_prompt, _, prompt_text = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
+            if raw:
+                final_prompt, prompt_text = cls.raw_prompt_tokens(model_name, prompt), prompt
+            else:
+                final_prompt, _, prompt_text = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
 
             # Reject an over-long prompt before the response starts: a client gets an HTTP error it
             # can show, while an error line inside an already started 200 stream is dropped by some
@@ -1170,7 +1184,10 @@ class GenerateEndpointHandler(EndpointHandler):
                 logger.debug(f"Multimodal request detected. Skipping tokenization.")
 
             # Create the final prompt for text only requests
-            _ , _, final_prompt = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
+            if raw:
+                final_prompt = prompt
+            else:
+                _ , _, final_prompt = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
             prompt_text = final_prompt
             
         # Ollama request handling 
@@ -1182,7 +1199,7 @@ class GenerateEndpointHandler(EndpointHandler):
             return ollama_chunk
         else:
             ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
-                                      format_spec, enable_thinking, images, None, options, trace, prompt_text=prompt_text) # No cache for generation (it is not a chat conversation)
+                                      format_spec, enable_thinking, images, None, options, trace, prompt_text=prompt_text, raw=raw) # No cache for generation (it is not a chat conversation)
 
             # Return Ollama response
             return ollama_response, code
@@ -1193,7 +1210,7 @@ class GenerateEndpointHandler(EndpointHandler):
         """Handle streaming generate response. Returns the stream, or a (response, status) tuple
         if the client left before the stream started; raises the worker timeout error
         (ApiError) if the worker sent nothing before the stream started. ``prompt_text`` is the
-        rendered chat prompt (for a text-only request final_prompt holds its tokens; with images
+        rendered chat prompt or the raw prompt (for a text-only request final_prompt holds its tokens; with images
         final_prompt is this same text), as in the chat handler."""
         trace = _trace if _trace is not None else NULL_TRACE
 
@@ -1331,10 +1348,10 @@ class GenerateEndpointHandler(EndpointHandler):
         return Response(traced_stream(trace, guarded_stream(abort_on_close(generate(), parent_pipe, model_name, trace), model_name, trace)), content_type='application/x-ndjson')
     
     @classmethod
-    def handle_complete(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text):
+    def handle_complete(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text, raw=False):
         """Handle complete generate response. A worker timeout raises the worker timeout
         error (issue #46), never the timeout text as the model's answer. ``prompt_text`` is the
-        rendered chat prompt, as in handle_streaming."""
+        rendered chat prompt or the raw prompt, as in handle_streaming."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         start_time = time.time()
@@ -1493,6 +1510,8 @@ class GenerateEndpointHandler(EndpointHandler):
                 }
 
         response = cls.format_complete_response(model_name, complete_text, metrics, format_data, thinking=thinking_text)
+        if raw:
+            del response["context"]     # as Ollama's raw mode (docs/api.md)
         
         if DEBUG_MODE and format_data:
             logger.debug(f"Created formatted response with JSON content")
