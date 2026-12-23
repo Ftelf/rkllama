@@ -24,7 +24,6 @@ try:
     PYDANTIC_AVAILABLE = True
 except ImportError:
     PYDANTIC_AVAILABLE = False
-    # Use a simple fallback if Pydantic is not available
     class BaseModel:
         pass
     
@@ -37,7 +36,6 @@ except ImportError:
 logger = logging.getLogger("rkllama.format_utils")
 
 def get_pydantic_type(json_type_name: str):
-    """Convert JSON schema type to Python/Pydantic type"""
     if not PYDANTIC_AVAILABLE:
         return Any
         
@@ -56,7 +54,6 @@ def get_pydantic_type(json_type_name: str):
     return Any
 
 def create_pydantic_model(format_spec: Dict) -> Optional[type]:
-    """Create a Pydantic model from a JSON schema"""
     if not PYDANTIC_AVAILABLE:
         logger.warning("Pydantic not available, format validation disabled")
         return None
@@ -65,23 +62,19 @@ def create_pydantic_model(format_spec: Dict) -> Optional[type]:
         return None
         
     try:
-        # Get schema properties and required fields
         properties = format_spec.get("properties", {})
         required = format_spec.get("required", [])
         
-        # Create field definitions for the Pydantic model
         fields = {}
         for prop_name, prop_spec in properties.items():
             prop_type = prop_spec.get("type", "string")
             python_type = get_pydantic_type(prop_type)
             
-            # Make field optional if not required
             if prop_name not in required:
                 fields[prop_name] = (Optional[python_type], None)
             else:
                 fields[prop_name] = (python_type, ...)
         
-        # Create dynamic model based on the schema
         model_name = format_spec.get("title", "DynamicResponseModel")
         model = create_model(model_name, **fields)
         return model
@@ -90,13 +83,11 @@ def create_pydantic_model(format_spec: Dict) -> Optional[type]:
         return None
 
 def create_format_instruction(format_spec):
-    """Create a format instruction based on the format specification"""
     if not format_spec:
         return ""
     
     instruction = "\n\n"
     
-    # Handle different format types
     if isinstance(format_spec, dict):
         format_type = format_spec.get('type', '')
         
@@ -104,11 +95,9 @@ def create_format_instruction(format_spec):
             instruction += "You must respond with a valid JSON. Return only the JSON with no explanation text before or after it."
         
         elif format_type == 'object':
-            # For object type, create a template based on properties
             properties = format_spec.get('properties', {})
             example = {}
             
-            # Create example values for each property
             for prop, details in properties.items():
                 prop_type = details.get('type', 'string')
                 if prop_type == 'string':
@@ -129,7 +118,6 @@ def create_format_instruction(format_spec):
                 required_str = ", ".join(required)
                 instruction += f"You must respond with a valid JSON object with exactly these required fields: {required_str}.\n\n"
             
-            # Add example JSON structure
             instruction += "Format your entire response as a JSON object with ONLY these fields:\n"
             instruction += "```json\n"
             instruction += json.dumps(example, indent=2)
@@ -137,7 +125,6 @@ def create_format_instruction(format_spec):
             instruction += "Return ONLY the JSON object, with no explanations, comments or text before or after the JSON.\n"
             instruction += "Never use '_' prefix in your field names."
     
-    # Handle simple string format specification like format="json"
     elif isinstance(format_spec, str):
         if format_spec.lower() == 'json':
             instruction += "You must respond with valid JSON. Return ONLY the JSON with no explanation or text before or after it.\n"
@@ -147,7 +134,6 @@ def create_format_instruction(format_spec):
     return instruction
 
 def get_example_value(type_name: str) -> str:
-    """Return an example value for a given JSON schema type"""
     if type_name == "string":
         return '""'
     elif type_name == "integer":
@@ -162,12 +148,11 @@ def get_example_value(type_name: str) -> str:
         return "{}"
     elif type_name == "null":
         return "null"
-    return '""'  # default to string
+    return '""'
 
 def extract_json(text):
     """Extract JSON from text that might contain non-JSON content"""
     
-    # First look for JSON in code blocks
     code_block_pattern = r'```(?:json)?\s*([\s\S]*?)\s*```'
     code_matches = re.findall(code_block_pattern, text)
     
@@ -194,9 +179,8 @@ def extract_json(text):
     lenient_matches = re.findall(more_lenient_pattern, text)
     
     for potential_json in lenient_matches:
-        # Clean up the text
         cleaned = re.sub(r'[^\{\}\[\],:."\'0-9a-zA-Z_\s-]', '', potential_json)
-        cleaned = cleaned.replace("'", '"')  # Replace single quotes with double quotes
+        cleaned = cleaned.replace("'", '"')
         
         try:
             parsed = json.loads(cleaned)
@@ -204,7 +188,6 @@ def extract_json(text):
         except json.JSONDecodeError:
             continue
     
-    # No valid JSON found
     return None, None
 
 def validate_format_response(text, format_spec):
@@ -221,23 +204,19 @@ def validate_format_response(text, format_spec):
     if not format_spec:
         return False, None, "No format specification provided", None
     
-    # Extract JSON from the response text
     json_text, parsed_data = extract_json(text)
     
     if not json_text or not parsed_data:
         return False, None, "Could not extract valid JSON from response", None
     
-    # For simple 'json' format, we just need valid JSON
     if format_spec == 'json' or (isinstance(format_spec, str) and format_spec.lower() == 'json') or \
        (isinstance(format_spec, dict) and format_spec.get('type') == 'json'):
         return True, parsed_data, None, json_text
     
-    # For 'object' format with schema validation
     if isinstance(format_spec, dict) and format_spec.get('type') == 'object':
         properties = format_spec.get('properties', {})
         required = format_spec.get('required', [])
         
-        # Verify all required fields are present
         missing_fields = []
         for field in required:
             if field not in parsed_data:
@@ -246,18 +225,15 @@ def validate_format_response(text, format_spec):
         if missing_fields:
             return False, None, f"Missing required field{'s' if len(missing_fields) > 1 else ''}: {', '.join(missing_fields)}", None
         
-        # Check field types
         for field, value in parsed_data.items():
             if field in properties:
                 expected_type = properties[field].get('type')
                 
-                # Validate type
                 if expected_type == 'string' and not isinstance(value, str):
                     return False, None, f"Field '{field}' should be a string", None
                 elif expected_type == 'number' and not isinstance(value, (int, float)):
                     return False, None, f"Field '{field}' should be a number", None
                 elif expected_type == 'integer':
-                    # Convert floats to ints if they are whole numbers
                     if isinstance(value, float) and value.is_integer():
                         parsed_data[field] = int(value)
                     elif not isinstance(value, int):
@@ -269,14 +245,12 @@ def validate_format_response(text, format_spec):
                 elif expected_type == 'object' and not isinstance(value, dict):
                     return False, None, f"Field '{field}' should be an object", None
         
-        # Create a clean JSON with only the expected fields
         if properties:
             clean_data = {}
             for field in properties.keys():
                 if field in parsed_data:
                     clean_data[field] = parsed_data[field]
             
-            # Include any required fields not in properties
             for field in required:
                 if field not in clean_data and field in parsed_data:
                     clean_data[field] = parsed_data[field]
@@ -301,14 +275,12 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
     model = openai_payload.get("model")
     stream = openai_payload.get("stream", False)
 
-    # Base Ollama payload
     ollama_payload = {
         "model": model,
         "messages": messages,
         "stream": stream,
     }
 
-    # Supported Ollama options from OpenAI fields
     supported_option_mappings = {
         "temperature": "temperature",
         "top_p": "top_p",
@@ -319,7 +291,7 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
         "max_tokens": "max_new_tokens",
         "max_completion_tokens": "max_new_tokens",
         "seed": "seed",
-        "logit_bias": "logit_bias",  # If supported
+        "logit_bias": "logit_bias",
     }
 
     for openai_key, ollama_key in supported_option_mappings.items():
@@ -349,12 +321,10 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
         if reasoning:          # a string: the chat route answers 400 for another type (issue #241)
             message["thinking"] = reasoning
 
-    # Multimodal Support: handle images in messages
     for message in ollama_payload["messages"]:
         if message.get("role") in ["user"]:
             content = message.get("content", "")
             if isinstance(content, list):
-                # If content is already a list, process each item
                 images = []
                 content_tmp = []
                 for item in content:
@@ -362,13 +332,11 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
                         image_url = item["image_url"]["url"]
                         images.append(image_url)
                     elif isinstance(item, dict) and item.get("type") == "text" and "text" in item:
-                        # Only keep non-image items in content
                         content_tmp.append(item["text"])
                 if images:
                     message["images"] = images
                     message["content"] = ". ".join(content_tmp) if content_tmp else ""
             elif isinstance(content, dict) and content.get("type") == "image_url" and "image_url" in content:
-                # Single image content
                 image_url = content["image_url"]["url"]
                 message["images"] = [image_url]
                 message["content"] = ""
@@ -377,31 +345,20 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
 
 
 def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
-    """
-    Translate an OpenAI /v1/completions request payload to Ollama /api/generate format.
-    Args:
-        openai_payload (dict): OpenAI request payload for /v1/completions.
-    Returns:
-        dict: Ollama-compatible /api/generate request payload.
-    """
-    # The route accepts only a string or null as "prompt" (issue #83)
     prompt = openai_payload.get("prompt", "")
     if prompt is None:
-        # null is no prompt, as "" and a missing one: the request only loads the model (issue #84)
         prompt = ""
     
     model = openai_payload.get("model")
     stream = openai_payload.get("stream", False)
     images = openai_payload.get("images", [])
 
-    # Base Ollama payload
     ollama_payload = {
         "model": model,
         "prompt": prompt,
         "stream": stream,
     }
 
-    # Supported Ollama option mappings
     supported_option_mappings = {
         "temperature": "temperature",
         "top_p": "top_p",
@@ -409,9 +366,9 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
         "presence_penalty": "presence_penalty",
         "frequency_penalty": "frequency_penalty",
         "stop": "stop",
-        "max_tokens": "max_new_tokens",  # OpenAI max_tokens => Ollama max_new_tokens
+        "max_tokens": "max_new_tokens",
         "seed": "seed",
-        "logit_bias": "logit_bias",  # If supported by your Ollama deployment
+        "logit_bias": "logit_bias",
     }
 
     for openai_key, ollama_key in supported_option_mappings.items():
@@ -426,7 +383,6 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
     # Muktimdoal Support: handle images in prompt if any
     if images:
         if isinstance(images, list):
-            # If content is already a list, process each item
             images_tmp = []
             for item in images:
                 if isinstance(item, dict) and item.get("type") == "image_url" and "image_url" in item:
@@ -435,7 +391,6 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
             if images_tmp:
                 ollama_payload["images"] = images_tmp
         elif isinstance(images, dict) and images.get("type") == "image_url" and "image_url" in images:
-            # Single image content
             image_url = images["image_url"]["url"]
             ollama_payload["images"] = [image_url]
 
@@ -499,32 +454,18 @@ def _openai_usage_chunk(chunk, ollama_answer):
 
 
 def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
-    """
-    Convert Ollama's chat response to a fully OpenAI-compatible /v1/chat/completions response.
-    
-    Args:
-        ollama_response (dict): Response from Ollama's /api/chat endpoint.
-    
-    Returns:
-        dict: OpenAI-compatible response.
-    """
-    
-    # Generate metadata
     completion_id = f"chatcmpl-{uuid.uuid4().hex}"
     created = int(time.time())
     model = ollama_response.get("model", "unknown-model")
 
-    # Extract message
     message = ollama_response.get("message", {})
     role = message.get("role", "assistant")
     content = message.get("content", "")
     thinking = message.get("thinking")
     tool_calls = message.get("tool_calls", None)
 
-    # Handle finish_reason
     finish_reason = ollama_response.get("done_reason", "stop" if ollama_response.get("done", True) else None)
 
-    # Build the choice message
     choice_message = {
         "role": role,
         "content": content
@@ -535,7 +476,6 @@ def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
         choice_message["reasoning"] = thinking
 
     if tool_calls:
-        # OpenAI v1 supports `tool_calls`
         for tool in tool_calls:
             tool["id"] = f"call_{uuid.uuid4().hex}"
             tool["type"] = "function"
@@ -549,7 +489,6 @@ def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
         "finish_reason": finish_reason
     }
 
-    # Build full response
     openai_response = {
         "id": completion_id,
         "object": "chat.completion",
@@ -564,28 +503,14 @@ def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
 
 
 def ollama_generate_to_openai_v1_completion(ollama_response: dict) -> dict:
-    """
-    Convert Ollama's /api/generate response to a fully OpenAI-compatible /v1/completions response.
-
-    Args:
-        ollama_response (dict): Response from Ollama's /api/generate endpoint.
-
-    Returns:
-        dict: OpenAI-compatible /v1/completions response.
-    """
-
-    # Metadata
     completion_id = f"cmpl-{uuid.uuid4().hex}"
     created = int(time.time())
     model = ollama_response.get("model", "unknown-model")
 
-    # Generated text
     content = ollama_response.get("response", "")
 
-    # Finish reason
     finish_reason = ollama_response.get("done_reason", "stop" if ollama_response.get("done", True) else None)
 
-    # Build choice
     choice = {
         "text": content,
         "index": 0,
@@ -593,7 +518,6 @@ def ollama_generate_to_openai_v1_completion(ollama_response: dict) -> dict:
         "finish_reason": finish_reason
     }
 
-    # Assemble OpenAI-style response
     return {
         "id": completion_id,
         "object": "text_completion",
@@ -605,41 +529,25 @@ def ollama_generate_to_openai_v1_completion(ollama_response: dict) -> dict:
 
 
 def ollama_embedding_to_openai_v1_embeddingns(ollama_response: dict, encoding_format: str = "float") -> dict:
-    """
-    Convert Ollama's /api/embed response to a fully OpenAI-compatible /v1/embedding response.
-
-    Args:
-        ollama_response (dict): Response from Ollama's /api/embed endpoint.
-        encoding_format (str): "float" for lists of numbers, "base64" for little-endian float32 values in base64.
-
-    Returns:
-        dict: OpenAI-compatible /v1/embedding response.
-    """
-  
-    # Metadata
     model = ollama_response.get("model", "unknown-model")
 
-    # Generated text
     embeddings = ollama_response.get("embeddings", "")
     if encoding_format == "base64":
         # As floatsToBase64 in Ollama's openai/openai.go
         embeddings = [base64.b64encode(struct.pack(f"<{len(vector)}f", *vector)).decode("ascii")
                       for vector in embeddings]
 
-    # One item per input vector, in input order (OpenAI CreateEmbeddingResponse.data)
     data = [
         {"object": "embedding", "embedding": embedding, "index": index}
         for index, embedding in enumerate(embeddings)
     ]
 
-    # Usage
     usage = {}
     if "prompt_eval_count" in ollama_response:
         usage["prompt_tokens"] = ollama_response["prompt_eval_count"]
     if usage:
         usage["total_tokens"] = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
 
-    # Assemble OpenAI-style response
     openai_completion_response = {
         "object": "list",
         "data": data,
