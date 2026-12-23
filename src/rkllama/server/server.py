@@ -128,6 +128,21 @@ def _modelfile_value(modelfile_lines, key):
     return value
 
 
+def _modelfile_system(modelfile_content):
+    """The SYSTEM="..." value of a Modelfile, which can have more than one line; "" without one."""
+    system_match = re.search(r'SYSTEM="(.*?)"', modelfile_content, re.DOTALL)
+    return system_match.group(1).strip() if system_match else ""
+
+
+def _default_system(model_name):
+    """The system prompt of a request that has none: the SYSTEM value of the Modelfile."""
+    modelfile_path = os.path.join(_model_dir(model_name), "Modelfile")
+    if not os.path.isfile(modelfile_path):
+        return ""
+    with open(modelfile_path, "r") as f:
+        return _modelfile_system(f.read())
+
+
 def create_modelfile(huggingface_path, From, system="", model_name=None):
     struct_modelfile = f"""
 FROM="{From}"
@@ -644,9 +659,7 @@ def show_model_info():
             modelfile_content = f.read()
             
             # Extract system prompt if available
-            system_match = re.search(r'SYSTEM="(.*?)"', modelfile_content, re.DOTALL)
-            if system_match:
-                system_prompt = system_match.group(1).strip()
+            system_prompt = _modelfile_system(modelfile_content)
             
             # Check for template pattern
             template_match = re.search(r'TEMPLATE="(.*?)"', modelfile_content, re.DOTALL)
@@ -1367,6 +1380,9 @@ def generate_ollama():
         # The handler loads the model if needed: WorkerManager.load_and_begin_request loads it and marks it busy in
         # one step, so a waiting load of another model cannot unload it before this request starts
 
+        if not system:
+            system = _default_system(model_name) or system
+
         # DIRECTLY use the GenerateEndpointHandler instead of the process_ollama_generate_request wrapper
         from rkllama.api.server_utils import GenerateEndpointHandler
         # The handler answers in Ollama's format: on /v1 it converts to OpenAI's with this before its request log ends
@@ -1461,6 +1477,11 @@ def chat_ollama():
         # As Ollama: a request without messages only loads the model. Only /api: /v1 answered 400 above
         if _has_no_messages(data):
             return ChatEndpointHandler.handle_request(model_name=model_name, messages=None, options=options)
+
+        # The loop below replaces the default by a system message. An empty one also counts, as in Ollama
+        # (server/routes.go, chatMessagesForRequest)
+        if not system:
+            system = _default_system(model_name) or system
 
         # Extract system message from messages array if present
         system_in_messages = False

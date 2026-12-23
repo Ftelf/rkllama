@@ -253,6 +253,16 @@ rkllama sends these requests to the llama-server of the model and returns the an
 - An error of llama-server has the shape of the API that the client used. See "Errors of llama-server (.gguf models)".
 - `truncate`, `dimensions`, `encoding_format`, `options` and `keep_alive` have no effect on a `/api/embed` or `/api/embeddings` request for a `.gguf` model. On `/v1/embeddings`, rkllama replaces `model` with the name of the model file and sends all other fields to llama-server unchanged. The section "Embedding input longer than the context" applies to `.rkllm` models only.
 
+## System prompt
+
+The `SYSTEM="..."` line in the Modelfile of an `.rkllm` model is the default system prompt, as in Ollama (`server/routes.go`). `/api/show` reports the same text as `system`.
+
+- `/api/generate`, `/v1/completions`: rkllama uses a non-empty `system` of the request, else the default. `/v1/completions` has no `system` field, so it always gets the default.
+- `/api/chat`, `/v1/chat/completions`: a `system` message at the start of `messages` replaces the default, also when its content is empty.
+- `/api/chat` also reads a `system` field next to `messages`. This is an extension of rkllama. A non-empty value replaces the default, and a `system` message replaces the field.
+- `SYSTEM=""` (what a pull writes) or no `SYSTEM` line: there is no default.
+- `.gguf` models: llama-server gets the request as it is, without a default.
+
 ## Message roles on /v1/chat/completions
 
 - A `developer` message (OpenAI's replacement for `system` in newer models; string or text-part content) is treated as a `system` message on rkllm models. `/api/chat` has no `developer` role (Ollama defines none) and passes it to the chat template unchanged; `.gguf` models get the `/v1` request as it is.
