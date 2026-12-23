@@ -637,15 +637,12 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
 
     try:
 
-        # Run the command safely without using a shell
         logger.debug(f"Executing llama.cpp on port {port} for model {gguf_model_path} in domain {base_domain_id}")
         
-        # Read the config for the GGUF model for llama.cpp
         config_file = os.path.join(gguf_model_dir, "config.ini")
         configuration = configparser.ConfigParser()
         configuration.read(config_file)
 
-        # Read custom environment vars to llama.cpp
         # One domain id per token, as rk-llama.cpp parses it (rk-llama.cpp, ggml/src/ggml-rknpu2/ggml-rknpu2.cpp, parse_domain_list)
         rk_llama_cpp_env = { "RKNPU_DOMAINS": ",".join(str(domain) for domain in base_domain_id)}
         if configuration is not None and "ENV" in configuration.keys():
@@ -656,30 +653,24 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
                     logger.debug(f"Setting custom environment var to llama.cpp {var} with value {var_value}")
                     rk_llama_cpp_env[var] = var_value
 
-        # Set the CPU based on processor
         processor = rkllama.config.get("platform", "processor", None)
         cpu = "4-7" if processor.lower() in ["rk3576", "rk3588"] else "1-3"
 
-        # Construct the command to llama.cpp with default values
         cmd = ["taskset" ,"--cpu-list", cpu , os.path.join(rkllama.config.get_path("llamacpp"), "llama-server"), 
               "--model" , gguf_model_path, 
               "--port" , str(port), 
-              "--threads" , "4"] # Defauul 4 threads
+              "--threads" , "4"]
         
-        # Read custom arguments to llama.cpp
         if configuration is not None and "ARGS" in configuration.keys():
             for arg in configuration["ARGS"].keys():
                 arg_value = configuration["ARGS"][arg]
                 
-                # Preparing format of arguments for llama-server
                 if not arg.startswith("--"):
                     logger.debug(f"Adding -- to the start of the argument '{arg}'")
                     arg = f"--{arg}"
 
-                # Check that argments are not the required calculated by rkllama
                 if arg not in ["--port", "--model", "--cpu-list"]:
 
-                    # Cheking if projector, log-file or mtp draft model exists without path in config
                     if arg in ["--mmproj","--log-file","--model-draft", "--spec-draft-model"] and not arg_value.startswith("/"):
                         logger.debug(f"Adding model directory to argument '{arg}' because currently relative path specified '{arg_value}'")
                         arg_value = os.path.join(gguf_model_dir, arg_value)
@@ -689,7 +680,6 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
                     if arg_value is not None and arg_value:
                         cmd.append(arg_value)
 
-        # Execute the subprocess
         logger.debug(f"Subprocess to initiate: {' '.join(cmd)}")
         server_process = subprocess.Popen(
             cmd,
@@ -699,18 +689,13 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
             text=True,
         )
 
-        # Wait for warm up subprocess to prevent error: 
-        # requests.exceptions.ConnectionError: ('Connection aborted.', RemoteDisconnected('Remote end closed connection without response')) 
         logger.debug(f"Waiting to warmup subprocess Popen for llama-server...")
         time.sleep(3)
         
-        # Waiting for service up
         logger.debug(f"Waiting for model {gguf_model_path} Up and running...")
         initialized, need_more_iommu_domains = wait_for_service(server_process, f"http://localhost:{port}/v1/models", max_wait = int(rkllama.config.get('model', 'max_seconds_waiting_worker_response')))
         if not initialized:
-            # Check if the cause is that needs morr domains to load
             if need_more_iommu_domains:
-                # Return -1 to indicate morr iommu domains needed
                 logger.info(f"Failed to run llama-server for model {model_name} for iommu domains {base_domain_id}. Memory insufficient.")
                 return -1
             raise Exception(f"Llama.cpp worker not initilized.")
@@ -725,16 +710,12 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
         logger.error("Unexpected error running llama.cpp:", e)
         raise
 
-# RKNN Worker 
 def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
-    # First, before anything writes: a stream inherited locked would hang this process (issue #41)
     _reopen_inherited_streams()
     _reset_inherited_signal_handlers()
 
-    # Die with the parent to prevent NPU memory leaks on parent crash
     _set_parent_death_signal()
 
-    # Define the model used by the worker
     try:
         # Import the audio models (whisper, transformers, torch) before rknnlite: once rknnlite is
         # in use, the level name WARNING is missing in this process (seen on the board; which
@@ -745,62 +726,47 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
         from rknnlite.api.rknn_lite import RKNNLite
         import onnxruntime
 
-        # Get all the RKNN models files from the the desired inference model
         rknn_onnx_models_path = get_rknn_onnx_files_from_model(model_dir)
 
-        # Loop over each of the RKNN models associated to the same model to init each runtime
         models_runtimes = {}
         for model in rknn_onnx_models_path:
             if model.endswith(".rknn"):
-                # RKNN
                 runtime = RKNNLite(verbose=False)
                 runtime.load_rknn(model)
                 runtime.init_runtime() 
             else:
-                # ONNX
                 runtime = onnxruntime.InferenceSession(
                             model,
                             sess_options=onnxruntime.SessionOptions(),
                             providers=["CPUExecutionProvider"],
                         )
 
-            # Add the runtime of the model to the dictionary of runtimes
             models_runtimes[model] = runtime
              
-        # Announce the creation of the RKNN models in memory
         result_queue.put(WORKER_TASK_FINISHED)
 
     except Exception as e:
         logger.error(f"Failed creating the worker for model '{name}': {str(e)}")
-        # Announce the creation of the RKNN models failed
         result_queue.put(WORKER_TASK_ERROR)
         return
 
-    # Loop to wait for tasks
     while True:
 
         try:
 
-            # Get the instruction to the worker
             child_conn, task, model_input = task_queue.get()
 
             if task == WORKER_TASK_UNLOAD_MODEL:
                 logger.info(f"Unloading model {name}...")
-                # Unload the RKNN models
                 for model in models_runtimes.keys():
                     if model.endswith(".rknn"):
-                        # RKNN
-                        # Release resources from RKNN
                         models_runtimes[model].release()
                     
-                # Delete the references
                 models_runtimes.clear()
                     
-                # Exit the loop of the worker to finish the process
                 break
             
             elif task == WORKER_TASK_ABORT_INFERENCE:
-                # Not implemented in RKNNLite
                 continue
 
             elif task in [WORKER_TASK_GENERATE_SPEECH, WORKER_TASK_GENERATE_TRANSCRIPTION, WORKER_TASK_GENERATE_TRANSLATION]:
@@ -816,24 +782,20 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
                     logger.info(f"Running translation generator for model {name}...")
                     response = run_translation_generator(models_runtimes,model_input)
                     
-                # Send the response 
                 child_conn.send(response)
 
-                # Close the connection
                 child_conn.close()
                 
             else:
                 child_conn.send(f"Unknown task: {task}")
                 child_conn.send(WORKER_TASK_FINISHED)
 
-                # Close the connection
                 child_conn.close()
 
         except Exception as e:
             logger.error(f"Failed executing task the worker for model '{name}': {str(e)}")
             _safe_send(child_conn, WORKER_TASK_ERROR, f"error report for model {name}")
 
-            # Close the connection
             child_conn.close()
 
 
@@ -843,36 +805,27 @@ def run_rknn_process(name, task, model_input):
 
         if task == WORKER_TASK_GENERATE_IMAGE:
             logger.info(f"Running image generator for model {name}...")
-            # Run the vision encoder to get the image embedding
             parent_pipe, child_pipe = Pipe()
 
-            # Define the process for the encoder
             rknn_process = Process(target=run_image_generator, args=(model_input,child_pipe,))
 
-            # Start the encoder worker
             rknn_process.start() 
 
-            # Get the encoded image from the pipe main process
-            if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):  # Timeout in seconds fixed for image generation
+            if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
                 img = parent_pipe.recv()
 
-                # Close the parent connection
                 parent_pipe.close()
             else:
                 logger.error(f"No response received by the internal process of the Worker of the model {name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
-                # Terminate the process encoder after use
                 rknn_process.terminate()
 
-                # Close the parent connection
                 parent_pipe.close()
 
                 return None
 
             
-            # Terminate the process encoder after use
             rknn_process.terminate()
 
-            # Return the output of the model
             return img
 
         else:
@@ -882,16 +835,13 @@ def run_rknn_process(name, task, model_input):
     except Exception as e:
         logger.error(f"Failed executing task the rknn process for model '{name}' for task '{task}': {str(e)}")
         try:
-            # Close the parent connection
             parent_pipe.close()
         except:
             pass    
         try:
-            # Close the child connection
             child_pipe.close()
         except:
             pass    
-        # No result result    
         return None
 
 
@@ -921,12 +871,9 @@ class TrackedConnection:
 
     def __init__(self, conn, release, worker, request_id=None):
         self._conn = conn
-        # The request this pipe belongs to, for its log lines (issue #29)
         self.request_id = request_id
         self._release = release
-        # The worker this request went to, kept even if it is unloaded or replaced meanwhile
         self._worker = worker
-        # Only multiprocessing workers have a sentinel; others fall back to a plain poll
         self._sentinel = getattr(worker.process, "sentinel", None)
         self._worker_died = False
         self._pipe_at_eof = False
@@ -942,7 +889,6 @@ class TrackedConnection:
         return self._worker_died or self._pipe_at_eof
 
     def __getattr__(self, name):
-        # fileno / closed / ... go to the real connection
         return getattr(self._conn, name)
 
     def poll(self, timeout=0.0):
@@ -963,7 +909,6 @@ class TrackedConnection:
         return False
 
     def recv(self):
-        # Whatever the worker sent before it died is still in the pipe: deliver it first
         if self._worker_died and not self._conn.poll():
             raise EOFError(f"The worker of model '{self._worker.worker_model_info.model}' exited "
                            f"(exitcode={self._worker.process.exitcode}) without finishing the request.")
