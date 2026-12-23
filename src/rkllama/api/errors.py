@@ -1,18 +1,15 @@
-"""Errors that end a request before its answer starts (issue #69).
+"""Errors that end a request before its answer starts.
 
-A handler raises ApiError where the request fails; the server's one error handler
-(server.py, ``app.register_error_handler``) turns it into the answer, in the error
-shape of the protocol the request came in on:
+A handler raises ApiError, and ``handle_api_error`` (server.py) answers in the shape of the
+protocol of the request:
 
-- Ollama (``/api/*``): ``{"error": message}`` (docs/specs ollama docs/api/errors.mdx,
-  "Error messages");
-- OpenAI (``/v1/*``): ErrorResponse, ``{"error": {"message", "type", "param", "code"}}``
-  (docs/specs openai openapi.yaml, ``ErrorResponse`` and ``Error``).
+- Ollama: docs/api/errors.mdx, "Error messages"
+- OpenAI: openapi.yaml, ``ErrorResponse`` and ``Error``
 
-Errors inside an answer that has already started (a stream) are not ApiErrors: they stay
-with the stream formatter.
+A stream reports an error of its run as a line of the stream, not as an ApiError.
 
-This module imports nothing from Flask or the rest of the package, so it loads off-device.
+The module imports nothing from Flask or the package, so a test can load it by path without the
+native Rockchip libraries.
 """
 
 OLLAMA = "ollama"
@@ -20,9 +17,8 @@ OPENAI = "openai"
 
 
 class ApiError(Exception):
-    """A failed request: HTTP ``status`` with ``message``. ``type``, ``code`` and ``param``
-    are the OpenAI Error fields (only a /v1 answer shows them); ``headers`` go out with
-    the answer on both protocols."""
+    """``type``, ``code`` and ``param`` are fields of the OpenAI error, so only a /v1 answer shows
+    them. ``headers`` go out on both protocols."""
 
     def __init__(self, status, message, type="api_error", code=None, param=None, headers=None):
         super().__init__(message)
