@@ -104,6 +104,20 @@ def test_parallel_in_the_model_config_reaches_the_command_line(launched):
     assert cmd[cmd.index("--parallel") + 1] == "-1"
 
 
+def test_llama_server_starts_with_one_memory_arena(launched):
+    _run(launched, [9])
+
+    assert launched.envs[0]["MALLOC_ARENA_MAX"] == "1"
+
+
+def test_the_model_config_replaces_the_arena_default(launched):
+    (launched.model_dir / "config.ini").write_text("[ENV]\nMALLOC_ARENA_MAX = 8\n")
+
+    _run(launched, [9])
+
+    assert launched.envs[0]["MALLOC_ARENA_MAX"] == "8"
+
+
 def test_the_retry_with_more_domains_sends_a_longer_clean_list(launched, monkeypatch):
     launched.results.extend([(False, True), (True, None)])
     monkeypatch.setattr(launched.module, "get_model_size", lambda name: 0)

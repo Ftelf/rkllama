@@ -643,6 +643,11 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
             # With more than one slot, rk-llama.cpp at commit e1862168d can answer overlapping
             # requests to a Qwen3.5 model with wrong text and no error
             "LLAMA_ARG_N_PARALLEL": "1",
+            # rk-llama.cpp at commit e1862168d reads past the end of an NPU buffer when it copies a
+            # weight to the CPU (ggml/src/ggml-rknpu2/ggml-rknpu2.cpp,
+            # ggml_backend_rknpu_buffer_get_tensor). If a glibc arena lies directly behind the
+            # buffer, llama-server dies with SIGSEGV. One arena makes that layout unlikely
+            "MALLOC_ARENA_MAX": "1",
         }
         if configuration is not None and "ENV" in configuration.keys():
             for var in configuration["ENV"].keys():
