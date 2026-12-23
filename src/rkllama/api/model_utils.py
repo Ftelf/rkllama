@@ -227,7 +227,9 @@ def detect_family(text: str) -> str:
 
 
 def get_property_modelfile(model_name: str, property: str, models_path: str = "models"):
-    """    Get a specific property from the Modelfile of a model."""
+    """The text after the "=" in the last `property=` line of the Modelfile, with its quotes. None if
+    there is no such line (a space before the "=" also hides it) or no Modelfile. Raises if the
+    Modelfile exists but cannot be read."""
     modelfile = os.path.join(models_path, model_name, "Modelfile")
 
     modelfile_dict = {}
@@ -252,25 +254,20 @@ def prompt_too_long_message(n_prompt_tokens: int, max_context: int) -> str:
 
 
 def context_length_from_options(options) -> int:
-    """The context length (num_ctx) an RKLLM model is loaded with for these options:
-    the options' num_ctx, else the configured default. Same value RKLLM passes to
-    rkllm_init as max_context_len."""
+    """The context length of an .rkllm model that loads with these options: num_ctx, or default_num_ctx
+    of the configuration. Raises ValueError if the value is not a number and OverflowError if it is
+    infinite, because get_model_full_options does not check it."""
     return int(float((options or {}).get("num_ctx", rkllama.config.get("model", "default_num_ctx"))))
 
 
 def get_model_full_options(model_name: str, models_path: str = "models", request_options: dict = None) -> dict:
-    """
-    Get model options from Modelfile or return default options if not found.
-    
-    Args:
-        model_name: The name of the model directory
-        models_path: The base path where models are stored
-        request_options: The options provided in the request (optional)
-    
-    Returns:
-        A dictionary of model options
-    """
+    """The configured defaults, overridden by the Modelfile and then by the request. An empty value
+    overrides nothing.
 
+    The keys are lower case. The values from the Modelfile and the request are unchecked strings. Each
+    Modelfile line with a "=" and a value becomes an option, also FROM. num_predict of the request
+    becomes max_new_tokens, the name in the RKLLM runtime. A NUM_PREDICT line keeps its name
+    and has no effect."""
     default_options = {
         "temperature": rkllama.config.get("model", "default_temperature"),
         "num_ctx": rkllama.config.get("model", "default_num_ctx"),
@@ -311,20 +308,14 @@ def get_model_full_options(model_name: str, models_path: str = "models", request
             
     
 def modelfile_context_length(model_name: str, models_path: str = "models") -> int:
-    """Context length a model loads with when the request sets no num_ctx:
-    the Modelfile's NUM_CTX, else the configured default."""
+    """The context length of an .rkllm model if the request that loads it has no num_ctx. Raises like
+    context_length_from_options."""
     return context_length_from_options(get_model_full_options(model_name, models_path))
 
 
 def get_model_size(model_name) -> int:
-    """
-    Get the size of a model
-    Args:
-        model_name: The name of the model directory
-    Returns:
-        The size of the model in bytes or None if not found
-    """
-
+    """The size of all .rkllm, .rknn and .gguf files of the model in bytes, also in subfolders. 0 if
+    there is no such file or no model folder. The .onnx files of an RKNN model do not count."""
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
@@ -340,14 +331,7 @@ def get_model_size(model_name) -> int:
 
 
 def get_rknn_onnx_files_from_model(model_dir) -> int:
-    """
-    Get the RKNN and ONNX files path
-    Args:
-        model_dir: The path of the model directory
-    Returns:
-        The list of files
-    """
-
+    """The list of the paths of all .rknn and .onnx files in the folder and its subfolders."""
     models_path = []
     if os.path.isdir(model_dir):
         for root, dirs, files in os.walk(model_dir):
@@ -361,14 +345,8 @@ def get_rknn_onnx_files_from_model(model_dir) -> int:
 
 
 def is_rkllm_model(model_name) -> int:
-    """
-    CHeck if the model is RKLLM or RKNN
-    Args:
-        model_name: The name of the model directory
-    Returns:
-        True if it is RKLLM. False if RKNN
-    """
-
+    """True if the model folder or a subfolder has an .rkllm file. False does not mean an RKNN model,
+    because a .gguf model and a missing folder also give False."""
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
@@ -382,14 +360,7 @@ def is_rkllm_model(model_name) -> int:
     return False
 
 def is_gguf_model(model_name) -> int:
-    """
-    CHeck if the model is GGUF
-    Args:
-        model_name: The name of the model directory
-    Returns:
-        True if it is GGUF. False if not
-    """
-
+    """True if the model folder or a subfolder has a .gguf file. False also for a missing folder."""
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
@@ -403,14 +374,11 @@ def is_gguf_model(model_name) -> int:
     return False
 
 def get_gguf_model_path(model_name) -> str:
-    """
-    Get the model file path of the GGUF
-    Args:
-        model_name: The name of the model directory
-    Returns:
-        Model file path for .gguf
-    """
+    """The path of the .gguf file to load as the model: the first file of os.walk whose path does not
+    contain the text of the mmproj entry or of the draft model entry in config.ini. None if there is
+    no such file.
 
+    Without these entries, it can be the projector or the draft model."""
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
@@ -450,15 +418,8 @@ def read_data_from_file(path: str) -> bytes:
 
 
 def get_encoder_model_path(model_name: str) -> Union[str, None]:
-    """
-    Get the path of the vision encoder model if exists.
-    
-    Args:
-        model_name: The name of the model directory
-    
-    Returns:
-        The path to the vision encoder model or None if not found
-    """
+    """The path of an .rknn file in the model folder, not in a subfolder, or None. If there is more
+    than one, the order of os.listdir decides."""
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
@@ -485,20 +446,16 @@ def wait_for_service(
     max_wait=120,
     expected_status=200
 ):
-    """
-    Wait until an HTTP service becomes available.
+    """Wait until llama-server answers `url` with expected_status. Returns two values:
+    - True, None: it answers.
+    - False, True: it exited because its NPU domains have too little memory.
+    - False, False: it exited for another reason, or it did not answer in max_wait seconds and is now
+      killed.
 
-    Parameters:
-        process (dict): Popen process to check status
-        url (str): URL to check.
-        timeout (float): Requests timeout in seconds.
-        interval (float): Seconds to wait between retry attempts.
-        max_wait (float): Maximum total wait time before failing.
-        expected_status (int): Desired HTTP status code.
-
-    Returns:
-        bool: True if service became available, False otherwise.
-    """
+    Args:
+        process (Popen): Its stdout must be a text pipe that also gets stderr, because the memory error
+            goes to stderr
+        timeout: Seconds for one request, not for the whole wait"""
     for name, value in {
         "timeout": timeout,
         "interval": interval,
@@ -519,6 +476,7 @@ def wait_for_service(
                 process.kill()
                 process.wait(timeout=5)
 
+                # Text of rk-llama.cpp, ggml/src/ggml-rknpu2/ggml-rknpu2.cpp, assign_domain_memory
                 if "RKNPU ERROR: Out of memory in allowed IOMMU domains" in stdout: 
                 	logger.error(f"Detected memory exception in llama-server process")
                 	return False, True
