@@ -453,7 +453,10 @@ class EndpointHandler:
 
         # Get the tokenizer configured for the model (locally or remote)
         tokenizer = EndpointHandler.get_tokenizer(model_name)
-        supports_system_role = "raise_exception('System role not supported')" not in tokenizer.chat_template
+        # Without a template it is None: apply_chat_template below then raises an error that says so
+        template = tokenizer.chat_template
+        supports_system_role = not (isinstance(template, str)
+                                    and "raise_exception('System role not supported')" in template)
         
         if system and supports_system_role:
             prompt_messages = [{"role": "system", "content": system}] + messages
