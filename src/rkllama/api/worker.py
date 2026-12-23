@@ -957,8 +957,8 @@ class WorkerManager:
         # load unloads other models to make room.
         #
         # _workers_cond guards self.workers and self._busy. It is not held while a process starts or
-        # stops, so a request to a loaded model, which takes only this lock, does not wait for the
-        # load or unload of another model. Loads that wait for an NPU domain and unloads that wait
+        # stops. To mark a loaded model busy takes only this lock, so it does not wait for the load
+        # or unload of another model. Loads that wait for an NPU domain and unloads that wait
         # for an idle model sleep on it, without _load_lock.
         self._load_lock = threading.RLock()
         self._workers_cond = threading.Condition()
@@ -1556,36 +1556,22 @@ class WorkerManager:
 
 
     def stop_worker(self, model_name, timeout=30, reason=None):
-        """
-        Stop/Unload a model worker (see _stop_worker_locked). Serialized with
-        model loads, and wakes loads waiting for a free NPU domain.
-        """
+        """Unload a model, also if it is busy (_stop_worker_locked)."""
         with self._load_lock:
             self._stop_worker_locked(model_name, timeout, reason)
 
     def _stop_if_idle(self, model_name, reason, expected=None, only_if=None, timeout=None) -> bool:
-        """
-        Stop/Unload a model only if it has no running request. The idle check and the
-        removal from self.workers happen in one hold of self._workers_cond, so a
-        request cannot mark it busy in between (begin_request takes the same lock);
-        the process is stopped after that, under self._load_lock (see _stop_worker_locked).
-        Takes self._load_lock (re-entrant, so a load may call it) and then
-        self._workers_cond; the caller must not hold self._workers_cond.
+        """Unload a model only if it has no running request. Returns False if it is busy, not loaded,
+        not the `expected` worker or refused by `only_if`. Caller must not hold self._workers_cond.
+
+        The idle check and the removal from self.workers happen in one hold of self._workers_cond,
+        so no request can mark the model busy in between.
 
         Args:
-            model_name (str): Model to unload.
-            reason (str): Why the model is unloaded (see _stop_worker_locked).
-            expected: If given, only this Worker object is stopped; an entry replaced by a
-                      new load of the same name is left alone.
-            only_if: If given, called with the registered Worker under the lock; the model
-                     stays loaded when it returns False (e.g. no longer expired).
-            timeout: Seconds to wait for a graceful exit before the kill (see
-                     _stop_worker_locked); None for its default. 0 kills at once.
-
-        Returns:
-            bool: True if the model was stopped; False if it is busy, not loaded, replaced or
-            not accepted by only_if.
-        """
+            reason, timeout: See _stop_worker_locked. A timeout of None means its default
+            expected (Worker): Unload only this Worker object, not a later one of the same model
+            only_if: Called with the Worker while both locks are held. If it returns False, the model
+                stays loaded"""
         with self._load_lock:
             with self._workers_cond:
                 worker = self.workers.get(model_name)
@@ -1603,24 +1589,14 @@ class WorkerManager:
             return True
 
     def unload_when_idle(self, model_name, reason="api", timeout=None) -> None:
-        """
-        Unload a model after its running requests finish (the unload API): waits until
-        the model has no running request, then unloads it. A request that starts
-        meanwhile is waited for too. If the model is still busy after ``timeout`` seconds
-        (default max_seconds_waiting_worker_response), log a warning and stop it anyway,
-        aborting its requests, as an immediate stop_worker does. A model that is not
-        loaded is a no-op, like stop_worker.
+        """Unload a model after its running requests end, also those that start during the wait. If it
+        is still busy after `timeout` seconds (default max_seconds_waiting_worker_response), stop it
+        anyway (stop_worker).
 
-        The wait sleeps on self._workers_cond only: loads, requests and unloads of other
-        models run meanwhile. Caller must hold neither lock (a held self._load_lock would
-        stay held while waiting); a request of the caller itself must not be running on
-        this model, or it waits for itself until the timeout.
-
-        Args:
-            model_name (str): Model to unload.
-            reason (str): Why the model is unloaded (see _stop_worker_locked).
-            timeout (float): Seconds to wait for running requests; None for the default.
-        """
+        Caller must hold neither lock. The wait does not release self._load_lock, which other loads
+        and unloads need. After the wait, this method takes self._load_lock, which must come before
+        self._workers_cond. The caller must have no running request of its own on this model, because
+        the wait includes it."""
         if timeout is None:
             timeout = self._domain_wait_timeout()
         deadline = time.monotonic() + timeout
@@ -1640,33 +1616,21 @@ class WorkerManager:
                     clean(model_name), timeout, reason)
                 self.stop_worker(model_name, reason=reason)
                 return
-            # Idle now; stopped only if still idle under the locks, else a request started
-            # in the meantime and the loop waits for it too
+            # False if a request started or the model was unloaded since the wait: look again
             if self._stop_if_idle(model_name, reason=reason):
                 return
 
     def _stop_worker_locked(self, model_name, timeout=30, reason=None, worker=None):
-        """
-        Stop/Unload a model worker. Caller must hold self._load_lock (stop_worker
-        takes it), not self._workers_cond. The worker leaves self.workers first, so
-        new requests load the model again instead of queueing to a worker that is
-        shutting down; requests to other models never wait for this stop (issue #56).
-        Sends an unload command and waits up to
-        ``timeout`` seconds for the worker process to exit. If the process
-        does not exit in time it is forcefully killed so that NPU memory is
-        always reclaimed.
+        """Unload a model, also if it is busy. Caller must hold self._load_lock and not
+        self._workers_cond. The worker leaves self.workers first, so a new request loads the model
+        again and does not go to the queue of a worker that stops.
 
         Args:
-            model_name (str): Workers to unload.
-            timeout (int): Seconds to wait for a graceful shutdown before
-                           force-killing the worker process. Default 30; 0 kills
-                           at once (logged at INFO, not as a hung worker).
-            reason (str): Why the model is unloaded (idle, slot, memory, shutdown, api, prefill drop),
-                          for the one lifecycle line of the unload (issue #29).
-            worker: The worker, already removed from self.workers by the caller
-                    (slot swap); None to remove the one registered under model_name.
-
-        """
+            timeout (int): Seconds to wait for the exit of the process before the kill. Running and
+                queued tasks can end in this time. 0 kills at once. A .gguf worker is always killed
+                at once
+            reason (str): For the log line of the unload
+            worker (Worker): The worker, if the caller already removed it from self.workers"""
         if worker is None:
             with self._workers_cond:
                 worker = self.workers.pop(model_name, None)
@@ -1679,15 +1643,17 @@ class WorkerManager:
                 self._state_changed_locked()
 
     def _shut_down_worker(self, model_name, worker, timeout, reason):
-        """The process part of _stop_worker_locked for a worker no longer in self.workers."""
+        """Stop the process of a worker that is no longer in self.workers."""
         logger.info("Unloading model %s (reason: %s)", clean(model_name), reason or "unspecified")
         process = worker.process
         task_queue = worker.task_queue
         
-        # Original workflow doesnt apply to llama.cpp
+        # llama-server does not read the task queue
         if not is_gguf_model(model_name):
             try:
                 if is_rkllm_model(model_name):
+                    # The worker reads its queue only between runs, so the abort task does not stop a
+                    # running one
                     task_queue.put((None, WORKER_TASK_ABORT_INFERENCE, None, None, None, None))
                     task_queue.put((None, WORKER_TASK_UNLOAD_MODEL, None, None, None, None))
                 else:
@@ -1700,7 +1666,6 @@ class WorkerManager:
 
         if process is not None and self.is_process_alive(process):
             if timeout == 0:
-                # No graceful wait was asked for: the kill is intended, not a worker that hung
                 logger.info(f"Killing worker {model_name} without waiting (reason: {reason}).")
             elif not is_gguf_model(model_name):
                 logger.warning(
@@ -1720,11 +1685,10 @@ class WorkerManager:
             pass
 
     def stop_all(self, reason="shutdown"):
-        """
-        Stop/Unload all the model workers. Shutdown reasons stop them at once; the
-        unload API (reason "api") waits for the running requests of each model, in
-        total at most max_seconds_waiting_worker_response (unload_when_idle).
-        """
+        """Unload all models. For the reason "api", wait for the running requests of each model before
+        its stop (unload_when_idle). All these waits share one deadline,
+        max_seconds_waiting_worker_response after the call. The stops also use up this time, but a
+        stop can run past the deadline."""
         if reason == "api":
             deadline = time.monotonic() + self._domain_wait_timeout()
             for model_name in list(self.workers.keys()):
