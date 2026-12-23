@@ -103,8 +103,7 @@ def _request_model_name(name):
 
 
 def _modelfile_system(modelfile_content):
-    system_match = re.search(r'SYSTEM="(.*?)"', modelfile_content, re.DOTALL)
-    return system_match.group(1).strip() if system_match else ""
+    return read_modelfile(modelfile_content).get("SYSTEM", "")
 
 
 def _default_system(model_name):
@@ -135,13 +134,13 @@ def _join_system(contents):
     return "\n\n".join(str(text) for content in filled for text in texts(content))
 
 
-def create_modelfile(huggingface_path, From, system="", model_name=None):
+def create_modelfile(huggingface_path, From, model_name):
     struct_modelfile = f"""
 FROM="{From}"
 
 HUGGINGFACE_PATH="{huggingface_path}"
 
-SYSTEM="{system}"
+SYSTEM=""
 
 TEMPERATURE={rkllama.config.get("model", "default_temperature")}
 
@@ -179,7 +178,7 @@ MIROSTAT_ETA={rkllama.config.get("model", "default_mirostat_eta")}
         f.write(struct_modelfile)
 
 
-def load_model(model_name, huggingface_path=None, system="", From=None, request_options=None, loaded_by=None):
+def load_model(model_name, huggingface_path=None, From=None, request_options=None, loaded_by=None):
 
     if loaded_by is None:
         try:
@@ -198,7 +197,7 @@ def load_model(model_name, huggingface_path=None, system="", From=None, request_
         if not os.path.exists(os.path.join(model_dir, "Modelfile")) and (huggingface_path is None and From is None):
             return None, f"Modelfile not found in '{model_name}' directory."
         elif huggingface_path is not None and From is not None:
-            create_modelfile(huggingface_path=huggingface_path, From=From, system=system, model_name=model_name)
+            create_modelfile(huggingface_path=huggingface_path, From=From, model_name=model_name)
             time.sleep(0.1)
         
         from_value = get_property_modelfile(model_name, "FROM", rkllama.config.get_path("models"))
@@ -723,7 +722,7 @@ def show_model_info():
         ollama_modelfile += f'TEMPLATE """{template}"""\n'
     
     if system_prompt:
-        ollama_modelfile += f'SYSTEM "{system_prompt}"\n'
+        ollama_modelfile += f'SYSTEM """{system_prompt}"""\n'
     
     if license_text:
         ollama_modelfile += f'LICENSE """{license_text}"""\n'
