@@ -12,7 +12,6 @@ def has_vision_encoder(model_dir) -> bool:
     return os.path.isdir(model_dir) and any(file.endswith(".rknn") for file in os.listdir(model_dir))
 
 
-# Define the RKLLM class, which includes initialization, inference, and release operations for the RKLLM model in the dynamic library
 class RKLLM(object):
     # Calls of rkllm_run so far: the worker tells from it whether a run reached the runtime (issue #39)
     runs_started = 0
@@ -21,22 +20,18 @@ class RKLLM(object):
         
         logger.debug(f"Initializing RKLLM model from {model_path} with options: {options}")
 
-        # Custom Attributes
         self.format_schema = None
         self.format_type = None
         self.format_options = {}
         self.model_dir = model_dir
         self.prompt_cache_dir =f"{self.model_dir}/cache"
         self.has_vision_encoder = has_vision_encoder(model_dir)
-        
-        # Multi Load model attributes
+
         self.base_domain_id = base_domain_id
 
-        # Create prompt cache directory if not exists
         if not os.path.exists(self.prompt_cache_dir):
             os.makedirs(self.prompt_cache_dir)
         
-        # Configure RKLLM parameters
         self.rkllm_param = RKLLMParam()
         self.rkllm_param.model_path = bytes(model_path, 'utf-8')
         self.rkllm_param.max_context_len = context_length_from_options(options)
@@ -51,20 +46,16 @@ class RKLLM(object):
         self.rkllm_param.mirostat_tau = float(options.get("mirostat_tau", rkllama.config.get("model", "default_mirostat_tau")))
         self.rkllm_param.mirostat_eta = float(options.get("mirostat_eta", rkllama.config.get("model", "default_mirostat_eta")))
 
-        # Fixme: these parameters are not used in the current implementation, but they are set to default values
         self.rkllm_param.skip_special_token = True
         self.rkllm_param.n_keep = 0
         self.rkllm_param.is_async = False
         self.rkllm_param.ignore_eos_token = False
 
-        # Extend parameters for RKLLM
         self.rkllm_param.extend_param.base_domain_id = self.base_domain_id
         self.rkllm_param.extend_param.embed_flash = 1
         self.rkllm_param.extend_param.n_batch = 1
         self.rkllm_param.extend_param.use_cross_attn = 0
-        #self.rkllm_param.extend_param.enabled_cpus_num = multiprocessing.cpu_count()
         self.rkllm_param.extend_param.enabled_cpus_num = 4  
-        #self.rkllm_param.extend_param.enabled_cpus_mask = (1<<(self.rkllm_param.extend_param.enabled_cpus_num+1))-1
         processor = rkllama.config.get("platform", "processor", None)
         if processor.lower() in ["rk3576", "rk3588"]: # Recommended new way by Rockchip
             self.rkllm_param.extend_param.enabled_cpus_mask = (1 << 4)|(1 << 5)|(1 << 6)|(1 << 7)
@@ -72,7 +63,6 @@ class RKLLM(object):
             self.rkllm_param.extend_param.enabled_cpus_mask = (1 << 0)|(1 << 1)|(1 << 2)|(1 << 3)
         
         
-        # Initialization of the RKLLM model
         self.handle = RKLLM_Handle_t()
         self.rkllm_init = rkllm_lib.rkllm_init
         self.rkllm_init.argtypes = [ctypes.POINTER(RKLLM_Handle_t), ctypes.POINTER(RKLLMParam), ctypes.POINTER(RKLLMCallback)]
@@ -111,7 +101,6 @@ class RKLLM(object):
 
         self.rkllm_abort = rkllm_lib.rkllm_abort
 
-        # CHeck if chat template options are provided
         if all(item in options for item in ["system_prompt","prompt_prefix","prompt_postfix"]): 
             system_prompt = options.get("system_prompt")
             prompt_prefix = options.get("prompt_prefix")
@@ -133,7 +122,6 @@ class RKLLM(object):
 
     def get_sampling_parameters(self, options):
         
-        # Set default sampling parameterf for request
         rkllm_sampling_param = RKLLMSamplingParam()
         rkllm_sampling_param.top_k = int(rkllama.config.get("model", "default_top_k"))
         rkllm_sampling_param.top_p = float(rkllama.config.get("model", "default_top_p"))
@@ -145,10 +133,8 @@ class RKLLM(object):
         rkllm_sampling_param.mirostat_tau = float(rkllama.config.get("model", "default_mirostat_tau"))
         rkllm_sampling_param.mirostat_eta = float(rkllama.config.get("model", "default_mirostat_eta"))  
 
-        # Set the max token new parameters for inference
         max_new_tokens = int(rkllama.config.get("model", "default_max_new_tokens"))
 
-        # Add the sampling parameters if exists in the options
         if options:
             
             rkllm_sampling_param.top_k = int(options.get("top_k")) if "top_k" in options else rkllm_sampling_param.top_k 
@@ -162,7 +148,6 @@ class RKLLM(object):
             rkllm_sampling_param.mirostat_eta = float(options.get("mirostat_eta")) if "mirostat_eta" in options else rkllm_sampling_param.mirostat_eta  
             max_new_tokens = int(options.get("max_new_tokens")) if "max_new_tokens" in options else max_new_tokens
 
-        # Return sampling parameters for the request    
         return rkllm_sampling_param, max_new_tokens
 
     def tokens_to_ctypes_array(self, tokens, ctype):
@@ -174,11 +159,10 @@ class RKLLM(object):
         Example: Ab3Kf91LpQx2_002 + 1 -> Ab3Kf91LpQx2_003
         """
 
-        base = file_id[:-4]          # remove "_NNN"
-        count = int(file_id[-3:])    # extract NNN
+        base = file_id[:-4]
+        count = int(file_id[-3:])
         new_count = count + delta
 
-        # Return the new name to save
         return f"{base}_{new_count:03d}"
 
     def set_function_tools(self, system_prompt, tools, tool_response_str):
@@ -188,7 +172,6 @@ class RKLLM(object):
 
     def run(self, *param):
         
-        # Get the arguments
         inference_mode, model_input_type, input , options = param
 
         # Why the last run produced no result (read by the worker), None if it ran
@@ -204,17 +187,13 @@ class RKLLM(object):
                 logger.error(self.last_run_error)
                 return
 
-        # Declare Empty Prompt Cache
         prompt_cache_file = None
 
-        # Define the input object
         rkllm_input = RKLLMInput()
         rkllm_input.input_type = model_input_type
         
-        # Set the inference mode
         self.rkllm_infer_params.mode = inference_mode
         
-        # Set sampling parameters of the request
         sampling_params, max_new_tokens = self.get_sampling_parameters(options)
         if sampling_params is not None:
             self.rkllm_infer_params.sampling_params = ctypes.pointer(sampling_params)
@@ -224,7 +203,6 @@ class RKLLM(object):
 
 
 
-        # Check the model type to construct parameters
         if model_input_type == RKLLMInputType.RKLLM_INPUT_TOKEN:
             token_input, prompt_cache_file = input
             token_array = (ctypes.c_int * len(token_input))(*token_input)
@@ -235,7 +213,6 @@ class RKLLM(object):
         elif model_input_type == RKLLMInputType.RKLLM_INPUT_PROMPT:
             input_text, prompt_cache_file = input
             
-            # Prompt
             rkllm_input.input_data.prompt_input = input_text.encode("utf-8")
 
             # A multimodal run empties the runtime's chat template and the earlier one cannot
@@ -258,12 +235,9 @@ class RKLLM(object):
         elif model_input_type == RKLLMInputType.RKLLM_INPUT_MULTIMODAL:
             prompt_input, image_embed, n_image_tokens, image_width, image_height, num_images, video_embed, n_frame_per_video, frame_width, frame_height, n_video, prompt_cache_file = input
 
-            # Prompt
             rkllm_input.input_data.multimodal_input.prompt = prompt_input.encode("utf-8")
             
-            # Check if images or video input
             if num_images > 0:
-                # Image Embedding
                 logger.debug(f"Running multimodal inference with {num_images} images, each of size {image_width}x{image_height}, and {n_image_tokens} image tokens.")
                 arr = image_embed.flatten().astype(np.float32)
                 rkllm_input.input_data.multimodal_input.image.image_embed = arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
@@ -277,7 +251,6 @@ class RKLLM(object):
                 
 
             else:   
-                # Video Embedding
                 logger.debug(f"Running multimodal inference with {n_video} videos, each of size {frame_width}x{frame_height}, and {n_frame_per_video} frames per video.")
                 arr = video_embed.flatten().astype(np.float32)
                 rkllm_input.input_data.multimodal_input.video.video_embed = arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
@@ -300,13 +273,10 @@ class RKLLM(object):
         # The infer params live as long as the model, so the save path of an earlier chat would stay set
         self.rkllm_infer_params.prompt_cache_params = None
 
-        # Prepare prompt caching
         if prompt_cache_file:
 
-            # Setting the flags to save the prompt cache
             prompt_cache_file_path =f"{self.prompt_cache_dir}/{prompt_cache_file}"
 
-            # Load cache if already exists
             if os.path.isfile(prompt_cache_file_path):
                 # rkllm.h: 0 for success, non-zero for failure (issue #225)
                 load_ret = self.rkllm_load_prompt_cache(self.handle, ctypes.c_char_p((prompt_cache_file_path).encode('utf-8')))
@@ -321,7 +291,6 @@ class RKLLM(object):
             else:
                 logger.warning(f"Not found expected prompt cache file for fast inference: {prompt_cache_file_path}")
    
-            # Prepare the new cache filename to save
             new_prompt_cache_file = self.increase_prompt_cache_num_messages(prompt_cache_file, 2) # Assistant Response + Future User Message
             new_prompt_cache_file_path =f"{self.prompt_cache_dir}/{new_prompt_cache_file}"
             logger.debug(f"New prompt cache file will be created after inference: {new_prompt_cache_file}")
@@ -331,13 +300,11 @@ class RKLLM(object):
             # the run whether this run wrote the file
             successor_before_run = self._file_stamp(new_prompt_cache_file_path)
 
-            # Set the prompt cache setting for the new inference
             self.prompt_cache_params = RKLLMPromptCacheParam()
             self.prompt_cache_params.save_prompt_cache = 1 
             self.prompt_cache_params.prompt_cache_path = ctypes.c_char_p((new_prompt_cache_file_path).encode('utf-8'))
             self.rkllm_infer_params.prompt_cache_params = ctypes.pointer(self.prompt_cache_params)
 
-        # Run the RKLLM model with the input
         logger.debug(f"Executing rkllm inference...")
         self.runs_started += 1
         ret = self.rkllm_run(self.handle, ctypes.byref(rkllm_input), ctypes.byref(self.rkllm_infer_params), None)
@@ -358,7 +325,6 @@ class RKLLM(object):
             else:
                 logger.info(f"Prompt cache {new_prompt_cache_file} was not saved by this run (rkllm_run returned {ret})")
 
-        # Reset sampling_params to NULL after run (avoid dangling pointer)
         if sampling_params is not None:
             self.rkllm_infer_params.sampling_params = None
         # Reset max_new_tokens to 0 after run (<=0 means use init value)

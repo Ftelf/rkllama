@@ -6,12 +6,9 @@ import importlib.resources
 PROMPT_TEXT_PREFIX = "<|im_start|>system You are a helpful assistant. <|im_end|> <|im_start|>user"
 PROMPT_TEXT_POSTFIX = "<|im_end|><|im_start|>assistant"
 
-# Define the path to the dynamic library
 library_path = importlib.resources.files("rkllama.lib") / "librkllmrt.so"
-#library_path = os.path.join(rkllama.config.get_path("lib"), "librkllmrt.so")
 rkllm_lib = ctypes.CDLL(library_path)
 
-# Define the structures from the library
 RKLLM_Handle_t = ctypes.c_void_p
 userdata = ctypes.c_void_p(None)
 
@@ -210,7 +207,6 @@ class RKLLMResult(ctypes.Structure):
     ]
 
 
-# Connect the callback function between the Python side and the C++ side
 LLMResultCallback_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(RKLLMResult), ctypes.c_void_p, ctypes.c_int)
 LLMTokenizerCallback_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int32, ctypes.POINTER(ctypes.c_int32), ctypes.c_int32)
 LLMGetEmbedCallback_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int32), ctypes.c_uint64, ctypes.c_void_p, ctypes.c_uint64)
