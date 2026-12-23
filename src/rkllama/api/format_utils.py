@@ -562,9 +562,6 @@ def ollama_stream_error_to_openai(ollama_chunk):
     return {"error": {"message": str(ollama_chunk.get("error")), "type": "api_error", "param": None, "code": None}}
 
 
-# The last frame of a /v1 stream that rkllama converts from its Ollama stream (rkllm models):
-# after the final chunk, and after an error frame as Ollama's writeMidStreamError sends.
-# A .gguf stream uses it only after an error frame: its other frames are llama-server's own.
 OPENAI_STREAM_DONE = "data: [DONE]\n\n"
 
 
@@ -657,7 +654,6 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
             yield f"data: {json.dumps(chunk)}\n\n"
 
         if ollama_chunk.get("done") is True:
-            # Final chunk — stop streaming
             if include_usage:
                 yield f"data: {json.dumps(_openai_usage_chunk(chunk, ollama_chunk))}\n\n"
             yield OPENAI_STREAM_DONE
@@ -665,17 +661,6 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
 
 
 def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines, completion_id=None, created=None, include_usage=False):
-    """
-    Converts an iterable of Ollama stream JSON lines to OpenAI SSE streaming chunks.
-
-    Args:
-        ollama_stream_lines (iterable[str]): Streamed JSON lines from Ollama.
-        include_usage (bool): stream_options.include_usage of the request: send the usage chunk.
-
-    Yields:
-        str: OpenAI-compatible `data: ...\n\n` formatted SSE chunks.
-    """
-
     completion_id = completion_id or f"cmpl-{uuid.uuid4().hex}"
     created = created if created is not None else int(time.time())
     for line in ollama_stream_lines:
@@ -719,7 +704,6 @@ def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines, com
         yield f"data: {json.dumps(chunk)}\n\n"
 
         if ollama_chunk.get("done") is True:
-            # Final chunk — stop streaming
             if include_usage:
                 yield f"data: {json.dumps(_openai_usage_chunk(chunk, ollama_chunk))}\n\n"
             yield OPENAI_STREAM_DONE
@@ -741,7 +725,6 @@ def handle_ollama_response(response, stream=False, is_chat=True, include_usage=F
         dict | generator[str]: OpenAI-compatible response (full or streaming).
     """
     if stream:
-        # Generator that yields OpenAI-style SSE chunks
         def stream_chunks():
             # One id and one timestamp for the whole stream (OpenAI: "Each chunk has the same ID");
             # the converters below run once per line
@@ -753,7 +736,6 @@ def handle_ollama_response(response, stream=False, is_chat=True, include_usage=F
             ended = False
             source = response.response
             try:
-                # Read the Flask Response iterable (bytes or str)
                 for raw in source:
                     if ended:
                         # [DONE] was sent: nothing may follow it (issue #227). Read on without
@@ -761,7 +743,6 @@ def handle_ollama_response(response, stream=False, is_chat=True, include_usage=F
                         # (the request end line) runs now, not whenever the answer object is freed
                         continue
                     try:
-                        # Ensure bytes are decoded
                         if isinstance(raw, bytes):
                             raw = raw.decode("utf-8")
                         raw = raw.strip()
@@ -783,10 +764,8 @@ def handle_ollama_response(response, stream=False, is_chat=True, include_usage=F
 
         return stream_chunks()
     else:
-        # Full JSON response
         ollama_response = json.loads(response.get_data().decode("utf-8"))
 
-        # CHeck if cht or generate response
         if is_chat:
             return jsonify(ollama_chat_to_openai_v1_chat_completion(ollama_response))
         else:
@@ -795,20 +774,8 @@ def handle_ollama_response(response, stream=False, is_chat=True, include_usage=F
 
 
 def handle_ollama_embedding_response(response, encoding_format="float"):
-    """
-    Handles an Ollama response and converts it into a single OpenAI-compatible JSON object 
-
-    Args:
-        response: `requests.Response` object from Ollama.
-        encoding_format: "float" or "base64", see ollama_embedding_to_openai_v1_embeddingns.
-
-    Returns:
-        dict | generator[str]: OpenAI-compatible embedding esponse.
-    """
-    # Full JSON response
     ollama_response = json.loads(response.get_data().decode("utf-8"))
 
-    # CHeck if cht or generate response
     return jsonify(ollama_embedding_to_openai_v1_embeddingns(ollama_response, encoding_format))
 
 
@@ -855,10 +822,6 @@ def openai_to_ollama_response(
 
     created = openai_response.get("created", int(time.time()))
 
-    # ============================================================
-    # BASIC FIELDS
-    # ============================================================
-
     ollama_response = {
         "model": model or openai_response.get("model", ""),
         "created_at": time.strftime(
@@ -867,10 +830,6 @@ def openai_to_ollama_response(
         ),
         "done": True,
     }
-
-    # ============================================================
-    # CHOICES
-    # ============================================================
 
     choices = openai_response.get("choices", [])
 
@@ -888,18 +847,6 @@ def openai_to_ollama_response(
     role = message.get("role", "assistant")
 
     content = message.get("content")
-
-    # ============================================================
-    # MULTIMODAL CONTENT EXTRACTION
-    # ============================================================
-
-    #
-    # OpenAI may return:
-    #
-    # "content": [
-    #   {"type":"text","text":"hello"}
-    # ]
-    #
 
     if isinstance(content, list):
 
@@ -931,36 +878,6 @@ def openai_to_ollama_response(
     if reasoning not in (None, ""):
         ollama_message["thinking"] = reasoning
 
-    # ============================================================
-    # TOOL CALLS
-    # ============================================================
-
-    #
-    # OpenAI:
-    #
-    # tool_calls: [
-    #   {
-    #       "id": "...",
-    #       "type": "function",
-    #       "function": {
-    #           "name": "...",
-    #           "arguments": "..."
-    #       }
-    #   }
-    # ]
-    #
-    # Ollama:
-    #
-    # tool_calls: [
-    #   {
-    #       "function": {
-    #           "name": "...",
-    #           "arguments": {...}
-    #       }
-    #   }
-    # ]
-    #
-
     if message.get("tool_calls"):
 
         tool_calls = []
@@ -991,19 +908,11 @@ def openai_to_ollama_response(
 
     ollama_response["message"] = ollama_message
 
-    # ============================================================
-    # DONE REASON
-    # ============================================================
-
     finish_reason = choice.get("finish_reason")
 
     if finish_reason:
         # Ollama has no done_reason for a tool call: it is a normal end (issue #109)
         ollama_response["done_reason"] = "stop" if finish_reason == "tool_calls" else finish_reason
-
-    # ============================================================
-    # USAGE TOKENS
-    # ============================================================
 
     usage = openai_response.get("usage", {})
 
