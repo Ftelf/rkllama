@@ -1370,6 +1370,8 @@ def generate_ollama():
            include_usage = _include_usage(data)
            data = openai_to_ollama_generate_request(data)
 
+        raw = _is_raw(data)
+
         model_name = data.get('model')
         prompt = data.get('prompt')
         system = data.get('system', '')
@@ -1390,6 +1392,10 @@ def generate_ollama():
         if zero_keep_alive and _has_no_prompt(data) and os.path.isdir(_model_dir(model_name)):
             return _unload_answer(model_name)
 
+        if raw and (system or data.get('template') or data.get('context')):
+            raise ApiError(400, "raw mode does not support template, system, or context", type="invalid_request_error",
+                           param="raw")
+
         # After the unload and before the load, as Ollama's ValidateLegacyThinking (server/routes.go)
         enable_thinking = _thinking_setting(data, model_name, _request_think(data))
 
@@ -1399,7 +1405,7 @@ def generate_ollama():
         # The handler loads the model if needed: WorkerManager.load_and_begin_request loads it and marks it busy in
         # one step, so a waiting load of another model cannot unload it before this request starts
 
-        if not system:
+        if not system and not raw:
             system = _default_system(model_name) or system
 
         # DIRECTLY use the GenerateEndpointHandler instead of the process_ollama_generate_request wrapper
@@ -1415,6 +1421,7 @@ def generate_ollama():
             options=options,
             enable_thinking=enable_thinking,
             images=images,
+            raw=raw,
             api=OPENAI if is_openai_request else OLLAMA,
             convert=convert
         )
@@ -1934,6 +1941,14 @@ def _embed_text(data):
     if text is not None and not all(isinstance(item, str) for item in texts):
         raise ApiError(400, "invalid input type", type="invalid_request_error", param="input")
     return text
+
+
+def _is_raw(data):
+    # As Ollama (api/types.go, GenerateRequest.Raw is a bool): missing and null are false
+    raw = data.get("raw")
+    if raw is not None and not isinstance(raw, bool):
+        raise ApiError(400, "raw must be a boolean", type="invalid_request_error", param="raw")
+    return bool(raw)
 
 
 def _prompt_text(data):

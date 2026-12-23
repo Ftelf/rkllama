@@ -73,6 +73,28 @@ The answer is one JSON object, also with `"stream": true`. `done_reason` is `loa
 - `/v1/completions` without `prompt` loads the model too. The answer has an empty `text` and the `finish_reason` `load`. With `"stream": true` it is one chunk and then `[DONE]`, with a usage chunk between them only on request. This route has no `keep_alive` field, so it never unloads a model. OpenAI generates a text for `""` and `null`, but rkllama follows Ollama.
 - `/v1/chat/completions` without `messages` answers **HTTP 400** for an `.rkllm` model, as in Ollama. For a `.gguf` model, llama-server decides. See "Errors on /v1". Unlike Ollama, this route ignores `keep_alive`, also an invalid value.
 
+### Send a prompt without the chat template (`raw`)
+
+With `"raw": true`, `/api/generate` gives the prompt to an `.rkllm` model as it is, as in Ollama (`docs/api.md`, "Request (Raw Mode)"). Use it for a prompt that already has the format of the model.
+
+```bash
+curl -X POST http://localhost:8080/api/generate -d '{
+  "model": "tinyllama",
+  "prompt": "<|user|>\nWhy is the sky blue?</s>\n<|assistant|>\n",
+  "raw": true
+}'
+```
+
+- The prompt gets no chat template, no default system prompt of the Modelfile and no instruction for `format`.
+- `format` has an effect only without a stream: if rkllama finds JSON in the finished answer that fits `format`, `response` holds only that JSON, else the unchanged text. Ollama instead forces the model to keep to `format`.
+- If the tokenizer of the model has a BOS token (the token that starts a text) and adds it by default, rkllama puts it in front. A prompt that already starts with it gets no second one. rkllama does not add it to a prompt with `images`.
+- A request with `images` must have one `<image>` in the prompt for each image, because rkllama does not add it.
+- For an `.rkllm` model, `raw` with a non-empty `system`, `template` or `context` answers **HTTP 400** `raw mode does not support template, system, or context`, before the model loads.
+- For an `.rkllm` model, a `raw` that is not a boolean or `null` answers **HTTP 400** `raw must be a boolean`.
+- `think` does not change the prompt. It sets whether rkllama splits the thinking from the answer, with the same default and the same errors as without `raw`. See "Thinking".
+- The answer has no `context` field.
+- Only `/api/generate` reads `raw`. `/v1/completions` uses the chat template for an `.rkllm` model, as in Ollama. For `.gguf` models, rkllama ignores `raw` on `/api/generate`.
+
 ### List Models
 
 ```bash
@@ -257,7 +279,7 @@ rkllama sends these requests to the llama-server of the model and returns the an
 
 The `SYSTEM="..."` line in the Modelfile of an `.rkllm` model is the default system prompt, as in Ollama (`server/routes.go`). `/api/show` reports the same text as `system`.
 
-- `/api/generate`, `/v1/completions`: rkllama uses a non-empty `system` of the request, else the default. `/v1/completions` has no `system` field, so it always gets the default.
+- `/api/generate`, `/v1/completions`: rkllama uses a non-empty `system` of the request, else the default. An `/api/generate` request with `"raw": true` gets no system prompt. `/v1/completions` has no `system` field, so it always gets the default.
 - `/api/chat`, `/v1/chat/completions`: a `system` message at the start of `messages` replaces the default, also when its content is empty.
 - `/api/chat` also reads a `system` field next to `messages`. This is an extension of rkllama. A non-empty value replaces the default, and any `system` message replaces the field, also an empty one. The default does not come back then.
 - More than one `system` message: rkllama joins the texts in their order, with a blank line between them, and puts the result in front of the conversation. Empty ones do not count. If the first message is not a `system` message and the `system` field is empty, the default comes first in this text. Ollama keeps each message at its place, but the chat template of Qwen3.5 refuses a `system` message that is not the first one.
