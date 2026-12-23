@@ -567,18 +567,9 @@ OPENAI_STREAM_DONE = "data: [DONE]\n\n"
 
 def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, completion_id=None, created=None, include_usage=False,
                                                          state=None):
-    """
-    Converts an iterable of Ollama stream JSON lines to OpenAI SSE streaming chunks.
-
-    Args:
-        ollama_stream_lines (iterable[str]): Streamed JSON lines from Ollama.
-        include_usage (bool): stream_options.include_usage of the request: send the usage chunk.
-        state (dict): kept from call to call by a caller that converts line by line.
-
-    Yields:
-        str: OpenAI-compatible `data: ...\n\n` formatted SSE chunks.
-    """
-
+    """``ollama_stream_lines`` can be a part of a stream. The calls for one stream then share
+    completion_id, created and state. state remembers a sent tool call, because the finish reason
+    comes in a later line."""
     state = {} if state is None else state
     completion_id = completion_id or f"chatcmpl-{uuid.uuid4().hex}"
     created = created if created is not None else int(time.time())
@@ -593,9 +584,7 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
             continue
 
         if "error" in ollama_chunk:
-            # An Ollama error line ends the stream: send OpenAI's error object instead of an empty
-            # content chunk (the OpenAI SDKs raise it as APIError), then [DONE] as Ollama does.
-            # handle_ollama_response sends nothing after [DONE] (issue #227).
+            # As Ollama (middleware/openai.go, writeMidStreamError): the error frame, then [DONE]
             yield f"data: {json.dumps(ollama_stream_error_to_openai(ollama_chunk))}\n\n"
             yield OPENAI_STREAM_DONE
             break
@@ -612,14 +601,15 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
         if role:
             delta["role"] = role
         if thinking:
-            # Ollama's /v1 name for the thinking (openai/openai.go Delta.Reasoning)
+            # Ollama's /v1 name for the thinking (openai/openai.go, Delta.Reasoning)
             delta["reasoning"] = thinking
         if tool_calls:
             for idx,tool in enumerate(tool_calls):
                 tool["id"] = f"call_{uuid.uuid4().hex}"
                 tool["type"] = "function"
                 tool["index"] = idx
-                # OpenAI streams arguments as a JSON string (str(dict) is not JSON: True, None, apostrophes)
+                # The arguments are a JSON string in OpenAI (openapi.yaml,
+                # ChatCompletionMessageToolCallChunk) and on Ollama's /v1 (openai/openai.go, ToToolCalls)
                 arguments = tool["function"]["arguments"]
                 if not isinstance(arguments, str):
                     arguments = json.dumps(arguments, ensure_ascii=False)
@@ -631,9 +621,9 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
 
         deltas = [delta]
         if thinking and (content_piece or tool_calls):
-            # A chunk with thinking and an answer goes out as two, the reasoning first (openai/openai.go
-            # ToStreamChunks): the role stays on the first, the answer and the tool calls move to the second.
-            # The finish reason, if any, also goes on the second (rkllama; Ollama sends it in its own FinishChunk)
+            # As Ollama (openai/openai.go, ToStreamChunks): a line with thinking and an answer becomes two
+            # chunks, the reasoning first. Unlike Ollama, which sends the finish reason in a chunk with an
+            # empty delta (FinishChunk), rkllama puts it beside the last delta of its line
             reasoning_delta = {key: value for key, value in delta.items() if key not in ("content", "tool_calls")}
             answer_delta = {key: value for key, value in delta.items() if key not in ("role", "reasoning")}
             deltas = [reasoning_delta, answer_delta]
@@ -674,9 +664,7 @@ def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines, com
             continue
 
         if "error" in ollama_chunk:
-            # An Ollama error line ends the stream: send OpenAI's error object instead of an empty
-            # content chunk (the OpenAI SDKs raise it as APIError), then [DONE] as Ollama does.
-            # handle_ollama_response sends nothing after [DONE] (issue #227).
+            # As Ollama (middleware/openai.go, writeMidStreamError): the error frame, then [DONE]
             yield f"data: {json.dumps(ollama_stream_error_to_openai(ollama_chunk))}\n\n"
             yield OPENAI_STREAM_DONE
             break
@@ -698,7 +686,8 @@ def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines, com
             }]
         }
         if include_usage:
-            # Zeros until the usage chunk, as Ollama's CompleteWriter (OpenAI: null)
+            # Zeros, as Ollama (middleware/openai.go, CompleteWriter). OpenAI has null here
+            # (openapi.yaml, ChatCompletionStreamOptions)
             chunk["usage"] = _openai_usage({})
 
         yield f"data: {json.dumps(chunk)}\n\n"
@@ -711,26 +700,17 @@ def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines, com
 
 
 def handle_ollama_response(response, stream=False, is_chat=True, include_usage=False):
-    """
-    Handles an Ollama response and converts it into either:
-    - a single OpenAI-compatible JSON object (non-streaming), or
-    - an iterable of SSE chunks (streaming).
-
-    Args:
-        response: `requests.Response` object from Ollama.
-        stream (bool): Whether streaming was requested.
-        include_usage (bool): Whether a stream ends with a usage chunk (stream_options.include_usage).
-
-    Returns:
-        dict | generator[str]: OpenAI-compatible response (full or streaming).
-    """
+    """The /v1 form of a 200 answer in Ollama's format. With ``stream``, the generator of the SSE
+    frames, else a Flask Response. For a stream, ``response.response`` must be a generator:
+    stream_chunks throws a conversion error into it and closes it. ``include_usage`` has no effect
+    without ``stream``, because that answer always has the usage."""
     if stream:
         def stream_chunks():
-            # One id and one timestamp for the whole stream (OpenAI: "Each chunk has the same ID");
-            # the converters below run once per line
+            # One id and one timestamp for the whole stream, because the converters run once per line.
+            # OpenAI demands both for a chat (openapi.yaml, CreateChatCompletionStreamResponse)
             completion_id = f"{'chatcmpl' if is_chat else 'cmpl'}-{uuid.uuid4().hex}"
             created = int(time.time())
-            chat_state = {}     # the tool call and the finish reason come in different lines
+            chat_state = {}
             convert = ((lambda *args: ollama_chat_stream_to_openai_chat_completions_chunks(*args, state=chat_state))
                        if is_chat else ollama_generate_stream_to_openai_completions_chunks)
             ended = False
@@ -738,9 +718,8 @@ def handle_ollama_response(response, stream=False, is_chat=True, include_usage=F
             try:
                 for raw in source:
                     if ended:
-                        # [DONE] was sent: nothing may follow it (issue #227). Read on without
-                        # sending, so the answer's generator ends here and its finally block
-                        # (the request end line) runs now, not whenever the answer object is freed
+                        # Nothing may follow [DONE]. The source is still read to its end, so that it
+                        # ends by itself and not by the close below
                         continue
                     try:
                         if isinstance(raw, bytes):
@@ -752,14 +731,15 @@ def handle_ollama_response(response, stream=False, is_chat=True, include_usage=F
                                 if frame == OPENAI_STREAM_DONE:
                                     ended = True
                     except Exception as e:
-                        # The conversion failed, not the client: pass the exception into the
-                        # answer's generator first, so its guard ends the request as an error and
-                        # the run is aborted, instead of client gone at the close below (issue #98)
+                        # The conversion failed, not the client. So the exception goes into the
+                        # source before the close below: abort_on_close aborts a run that is not
+                        # over, and guarded_stream sets the outcome error, not client gone. The
+                        # error line that guarded_stream yields here does not go to the client
                         source.throw(e)
                         raise
             finally:
-                # Close the answer's generator now when this stream ends or the client left, so
-                # the run is aborted at once and not when the answer object is freed (issue #98)
+                # If the client left, this close aborts a run that is not over
+                # (server_utils.abort_on_close), without a wait for the garbage collection
                 source.close()
 
         return stream_chunks()
@@ -780,16 +760,13 @@ def handle_ollama_embedding_response(response, encoding_format="float"):
 
 
 def openai_answer(answer, stream, is_chat, include_usage=False):
-    """The /v1 answer of a chat (``is_chat``) or generate request, from the Ollama answer of its
-    endpoint handler; the route converts it (issue #71).
+    """The /v1 form of ``answer``, the Ollama answer to a chat (``is_chat``) or completion request.
 
-    - stream: the Ollama stream (a Response) as OpenAI SSE chunks. A (response, status) tuple is
-      no stream: a 200 is the answer to a request without prompt, which only loaded the model, and
-      becomes a stream of that one line (issue #84). Any other status is the answer of a stream
-      whose client left before it started: passed on as it is. ``include_usage``: the
-      stream_options.include_usage of the request (issue #102).
-    - non-stream: (response, status); only a 200 body is converted.
-    """
+    With ``stream``, ``answer`` is the Response of a stream or a (Response, status) tuple. A 200 tuple
+    answers a completion request without prompt, which only loaded the model: it becomes a stream with
+    that one answer. Any other tuple comes from a stream whose client left before the first worker
+    message (server_utils.wait_for_first_message): it is returned as it is. Without ``stream``,
+    ``answer`` is a (Response, status) tuple."""
     if stream:
         if isinstance(answer, tuple):
             response, code = answer
@@ -809,17 +786,7 @@ def openai_to_ollama_response(
     openai_response: Dict[str, Any],
     model: str = None,
 ) -> Dict[str, Any]:
-    """
-    Convert OpenAI Chat Completions response
-    into Ollama /api/chat response format.
-
-    Supports:
-    - normal responses
-    - tool calls
-    - usage stats
-    - multimodal text extraction
-    """
-
+    """A non-stream /v1/chat/completions answer of llama-server in the /api/chat shape."""
     created = openai_response.get("created", int(time.time()))
 
     ollama_response = {
@@ -867,8 +834,7 @@ def openai_to_ollama_response(
         "content": content
     }
 
-    # Same key precedence as the stream converter (issue #231).
-    # Ollama omits an empty thinking (api/types.go, omitempty).
+    # Ollama omits an empty thinking (api/types.go, Message)
     reasoning = (
         message.get("reasoning_content")
         or message.get("reasoning")
@@ -888,7 +854,8 @@ def openai_to_ollama_response(
 
             arguments = function_data.get("arguments", {})
 
-            # OpenAI usually returns JSON string
+            # Arguments that are not valid JSON stay a string, although Ollama has an object there
+            # (api/types.go, ToolCallFunctionArguments)
             if isinstance(arguments, str):
 
                 try:
@@ -911,7 +878,8 @@ def openai_to_ollama_response(
     finish_reason = choice.get("finish_reason")
 
     if finish_reason:
-        # Ollama has no done_reason for a tool call: it is a normal end (issue #109)
+        # In Ollama, only /v1 has the reason tool_calls: openai/openai.go, ToChatCompletion, makes it
+        # from stop
         ollama_response["done_reason"] = "stop" if finish_reason == "tool_calls" else finish_reason
 
     usage = openai_response.get("usage", {})
