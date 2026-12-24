@@ -1452,7 +1452,9 @@ def generate_image_openai():
         user = data.get('user', None)
 
         # Extensions of rkllama, not in the OpenAI API (openapi.yaml, CreateImageRequest)
-        seed = data.get('seed', random.randint(1, 99))
+        seed = data.get('seed')
+        if seed is None:
+            seed = random.randrange(2**32)
         num_inference_steps = data.get('num_inference_steps', 4)
         guidance_scale = data.get('guidance_scale', 7.5)
         
