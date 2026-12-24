@@ -290,6 +290,7 @@ def assert_fixed_500_and_traceback(server, caplog, path, call, error):
     assert info.value.__cause__ is error
     response, status = server.handle_api_error(info.value)
     assert (status, json.loads(response.response)) == (500, _error_of_the_path(path, INTERNAL_ERROR, "api_error"))
+    assert dict(response.headers) == {}
     [record] = [r for r in caplog.records if r.name == "rkllama.server"]
     assert record.exc_info[1] is error
     return record
@@ -402,7 +403,7 @@ def test_a_named_model_still_reaches_the_gguf_lookup_and_the_handler(server, mon
 
 class RawBodyRequest:
     """Copies Werkzeug's get_json(force=True). Invalid JSON, also an empty body, raises, or gives None
-    with silent=True. The chat, generate and embed routes turn an exception into a 500. Valid JSON
+    with silent=True. The catch-all of a route turns an exception into a 500. Valid JSON
     comes back as parsed, also if it is not an object."""
 
     def __init__(self, path, raw):
@@ -778,6 +779,74 @@ def test_an_unknown_model_on_an_rknn_route_is_404_before_the_handler(server, man
     assert_api_error(info.value, 404, NOT_FOUND, "not_found_error")
     assert all(handler.calls == [] for handler in rknn_handlers.values())
     assert manager.end_calls == 0
+
+
+@pytest.mark.parametrize("route, path", RKNN_ROUTES, ids=[path for _, path in RKNN_ROUTES])
+def test_an_unexpected_exception_on_an_rknn_route_is_a_fixed_500_and_a_traceback_in_the_log(
+        server, manager, monkeypatch, caplog, tmp_path, rknn_handlers, route, path):
+    error = path_error()
+
+    def handle_request(cls, **kwargs):
+        raise error
+
+    for handler in rknn_handlers.values():
+        monkeypatch.setattr(handler, "handle_request", classmethod(handle_request))
+    (tmp_path / "m").mkdir()
+    monkeypatch.setattr(server, "request", _rknn_request(path, "m"))
+    record = assert_fixed_500_and_traceback(server, caplog, path, getattr(server, route), error)
+    assert record.getMessage() == f"Error in {route}"
+    assert manager.begin_calls == manager.end_calls
+
+
+@pytest.mark.parametrize("bad_id, raw", BAD_BODIES, ids=[b[0] for b in BAD_BODIES])
+@pytest.mark.parametrize("route, path", RKNN_ROUTES[:2], ids=[path for _, path in RKNN_ROUTES[:2]])
+def test_an_image_or_speech_body_that_is_not_a_json_object_is_400(server, manager, monkeypatch, rknn_handlers,
+                                                                  route, path, bad_id, raw):
+    monkeypatch.setattr(server, "request", RawBodyRequest(path, raw))
+    with pytest.raises(server.ApiError) as info:
+        getattr(server, route)()
+    assert_api_error(info.value, 400, "Request body must be a JSON object", "invalid_request_error")
+    assert manager.begin_calls == 0
+
+
+def test_a_transcription_with_a_stream_that_is_no_boolean_is_400(server, manager, monkeypatch, rknn_handlers):
+    request = _rknn_request("/v1/audio/transcriptions", "m")
+    request.form["stream"] = "maybe"
+    monkeypatch.setattr(server, "request", request)
+
+    def strtobool(value):
+        raise ValueError(f"invalid truth value {value!r}")
+
+    monkeypatch.setattr(server, "strtobool", strtobool)
+    with pytest.raises(server.ApiError) as info:
+        server.generate_transcriptions_openai()
+    assert_api_error(info.value, 400, "stream must be true or false", "invalid_request_error", "stream")
+    assert manager.begin_calls == 0
+
+
+@pytest.mark.parametrize("route, path", RKNN_ROUTES[2:], ids=[path for _, path in RKNN_ROUTES[2:]])
+def test_a_transcription_or_translation_without_a_file_is_400(server, manager, monkeypatch, rknn_handlers, route, path):
+    request = _rknn_request(path, "m")
+    request.files = {}
+    monkeypatch.setattr(server, "request", request)
+    with pytest.raises(server.ApiError) as info:
+        getattr(server, route)()
+    assert_api_error(info.value, 400, "file field missing", "invalid_request_error", "file")
+    assert manager.begin_calls == 0
+
+
+@pytest.mark.parametrize("handler, kwargs, message, param", [
+    ("GenerateImageEndpointHandler",
+     dict(prompt="p", stream=True, size="512x512", response_format="url", output_format="png", num_images=1, seed=1,
+          num_inference_steps=1, guidance_scale=1, base_url="http://h/"), "Streaming not supported yet for image generation", "stream"),
+    ("GenerateSpeechEndpointHandler", dict(input="i", voice="v", response_format="wav", stream_format="sse", speed=None),
+     "Streaming not supported yet for audio generation", "stream_format"),
+    ("GenerateTranscriptionsEndpointHandler", dict(file=b"f", language="en", response_format="text", stream=True),
+     "Streaming not supported yet for audio transcription", "stream"),
+], ids=["image", "speech", "transcription"])
+def test_a_stream_of_an_rknn_model_is_400(sm, handler, kwargs, message, param):
+    err = raised(sm, None, lambda: getattr(sm, handler).handle_request(model_name="m", **kwargs))
+    assert_bodies(sm, err, 400, message, {"type": "invalid_request_error", "param": param, "code": None})
 
 
 MODEL_MARKERS = ["x.rkllm", "x.rknn", "x.gguf", "unet", "whisper.ini", "mms_tts.json", "omniasr.txt", "piper.json"]

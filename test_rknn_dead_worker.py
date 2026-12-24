@@ -93,8 +93,7 @@ def test_an_audio_route_releases_the_model_when_the_handler_fails(server, manage
 @pytest.mark.parametrize("route, path", AUDIO_ROUTES, ids=[p for _, p in AUDIO_ROUTES])
 def test_an_audio_route_answers_a_failed_load_as_an_api_error(server, manager, monkeypatch, spies,
                                                               rknn_handlers, route, path):
-    """Only an ApiError gets the error object of /v1. For another exception, the route answers
-    {"error": "<text>"}."""
+    """An ApiError keeps its text. For another exception, the route answers a fixed text."""
     monkeypatch.setattr(manager, "load_and_begin_request", lambda model_name, options=None, request_id=None: "no memory")
 
     with pytest.raises(server.ApiError) as info:

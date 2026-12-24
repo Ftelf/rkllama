@@ -1117,7 +1117,7 @@ def _unload_answer(model_name, is_chat=False):
 def _json_object_body():
     """The request body as a dict. Raises ApiError 400 if it is not a JSON object (Ollama
     docs/api/errors.mdx, "Status codes")."""
-    # silent, because the chat, generate and embed routes answer 500 for an exception of get_json
+    # silent, because the catch-all of a route answers 500 for an exception of get_json
     data = request.get_json(force=True, silent=True)
     if not isinstance(data, dict):
         raise ApiError(400, "Request body must be a JSON object", type="invalid_request_error")
@@ -1430,7 +1430,7 @@ def ollama_version():
 def generate_image_openai():
     
     try:
-        data = request.get_json(force=True)
+        data = _json_object_body()
         
         prompt = data.get('prompt')
         model_name = data.get('model', None)
@@ -1498,7 +1498,7 @@ def generate_image_openai():
         raise
     except Exception as e:
         logger.exception("Error in generate_image_openai")
-        return jsonify({"error": str(e)}), 500
+        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
 
 
 @app.route('/files/<model_name>/images/<file_name>', methods=['GET'])
@@ -1520,7 +1520,7 @@ def get_generated_image(model_name, file_name):
 def generate_speech_openai():
     
     try:
-        data = request.get_json(force=True)
+        data = _json_object_body()
         
         input = data.get('input')
         model_name = data.get('model', None)
@@ -1556,7 +1556,7 @@ def generate_speech_openai():
         raise
     except Exception as e:
         logger.exception("Error in generate_speech_openai")
-        return jsonify({"error": str(e)}), 500
+        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
 
 
 @app.route('/v1/audio/transcriptions', methods=['POST'])
@@ -1566,7 +1566,7 @@ def generate_transcriptions_openai():
         form = request.form
 
         if "file" not in request.files:
-            return jsonify({"error": "file field missing"}), 400
+            raise ApiError(400, "file field missing", type="invalid_request_error", param="file")
         
         file = request.files["file"]
         model_name = form.get('model', None)
@@ -1584,7 +1584,10 @@ def generate_transcriptions_openai():
 
         model_name = _request_model_name(model_name)
 
-        stream = strtobool(stream) if bool(stream) else False
+        try:
+            stream = strtobool(stream) if bool(stream) else False
+        except ValueError as e:
+            raise ApiError(400, "stream must be true or false", type="invalid_request_error", param="stream") from e
 
         file = file.read()
 
@@ -1608,7 +1611,7 @@ def generate_transcriptions_openai():
         raise
     except Exception as e:
         logger.exception("Error in generate_transcriptions_openai")
-        return jsonify({"error": str(e)}), 500
+        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
 
 
 @app.route('/v1/audio/translations', methods=['POST'])
@@ -1618,7 +1621,7 @@ def generate_translations_openai():
         form = request.form
 
         if "file" not in request.files:
-            return jsonify({"error": "file field missing"}), 400
+            raise ApiError(400, "file field missing", type="invalid_request_error", param="file")
         
         file = request.files["file"]
         model_name = form.get('model', None)
@@ -1650,7 +1653,7 @@ def generate_translations_openai():
         raise
     except Exception as e:
         logger.exception("Error in generate_translations_openai")
-        return jsonify({"error": str(e)}), 500
+        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
 
 
 
