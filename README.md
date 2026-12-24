@@ -270,7 +270,7 @@ This will automatically download the specified model file and prepare it for use
 ### **Manual Installation**
 1. **Download the Model**
    - Download `.rkllm` models directly from [Hugging Face](https://huggingface.co).
-   - Alternatively, convert your GGUF models into `.rkllm` format (conversion tool coming soon on [my GitHub](https://github.com/notpunchnox)).
+   - Alternatively, convert a Hugging Face model with [rkllm-toolkit](https://github.com/airockchip/rknn-llm/tree/release-v1.3.1) from Rockchip. It runs only on x86_64 Linux with Python 3.10 to 3.12. Use toolkit version 1.3.1, the version of the runtime in RKLLama.
 
 2. **Place the Model**
    - Create the `models` directory on your system.
@@ -716,7 +716,6 @@ If you have already downloaded models and do not wish to reinstall everything, p
 
 ## Upcoming Features
 - Add RKNN for onnx models (TTS, image classification/segmentation...)
-- `GGUF/HF to RKLLM` conversion software
 
 ---
 
