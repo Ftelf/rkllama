@@ -653,7 +653,7 @@ class ChatEndpointHandler(EndpointHandler):
         
         else:
             if DEBUG_MODE:
-                logger.debug(f"Multimodal request detected. Skipping tokenization.")
+                logger.debug("Multimodal request: the prompt goes to the runtime as text, without a context length check.")
             
             # The runtime gets a prompt with images as text. Neither this handler nor RKLLM.run
             # compares its length with the context length
@@ -1076,7 +1076,7 @@ class GenerateEndpointHandler(EndpointHandler):
                 raise ApiError(400, context_error, type="invalid_request_error", param="prompt")
         else:
             if DEBUG_MODE:
-                logger.debug(f"Multimodal request detected. Skipping tokenization.")
+                logger.debug("Multimodal request: the prompt goes to the runtime as text, without a context length check.")
 
             # The runtime gets a prompt with images as text. Neither this handler nor RKLLM.run
             # compares its length with the context length
