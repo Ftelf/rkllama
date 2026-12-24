@@ -13,7 +13,7 @@ RKLLAMA now implements an Ollama-compatible API, providing an interface that mat
 | `/api/version` | GET, HEAD | Get API version (Dummy version to fix some apps) | ✅ |
 | `/api/show` | POST | Show model information | ✅ |
 | `/api/create` | POST | Create model from Modelfile (`model` + `modelfile` only, see "Important Differences") | ⚠️ Basic implementation |
-| `/api/pull` | POST | Pull a model | ⚠️ Basic implementation |
+| `/api/pull` | POST | Pull a model file from Hugging Face, not from the Ollama registry (see "Pull a model") | ⚠️ Hugging Face only |
 | `/api/delete` | DELETE | Delete a model | ✅ |
 | `/api/generate` | POST | Generate a completion | ✅ |
 | `/api/chat` | POST | Generate a chat completion | ✅ **With Tool Calling** |
@@ -94,6 +94,29 @@ curl -X POST http://localhost:8080/api/generate -d '{
 - `think` does not change the prompt. It sets whether rkllama splits the thinking from the answer, with the same default and the same errors as without `raw`. See "Thinking".
 - The answer has no `context` field.
 - Only `/api/generate` reads `raw`. `/v1/completions` uses the chat template for an `.rkllm` model, as in Ollama. For `.gguf` models, rkllama ignores `raw` on `/api/generate`.
+
+### Pull a model (`/api/pull`)
+
+rkllama downloads one model file from Hugging Face. `model` (or the legacy `name`) is a path, not a name of the Ollama registry: `<owner>/<repo>/<file>[/<custom name>]`. The custom name is the local model name. Without it, the file name is the model name. `model_name` in the body, an extension of rkllama, replaces both.
+
+```bash
+curl -X POST http://localhost:8080/api/pull -d '{"model": "<owner>/<repo>/<file>.rkllm/<custom name>"}'
+```
+
+The answer has the shape of Ollama (`docs/api.md`, "Pull a Model"): one JSON object on each line, with a progress line for each whole percent. There is no `digest`.
+
+```json
+{"status": "pulling manifest"}
+{"status": "pulling <file>", "total": 2142590208, "completed": 21425903}
+{"status": "success"}
+```
+
+- With `"stream": false`, the answer is one object, `{"status": "success"}`, after the download.
+- An error before the download starts answers `{"error": "..."}` with a status. **HTTP 400**: a wrong body, a name of the Ollama registry, an invalid path or an invalid local name. **HTTP 404**: the repository or the file does not exist at Hugging Face, or is not accessible. **HTTP 500**: any other error.
+- An error during the download is a last line `{"error": "..."}`. With `"stream": false` it is an **HTTP 500**.
+- After an error or a disconnect of the client, an existing model with the same name is unchanged. A new pull starts from the beginning, but Ollama continues a cancelled pull.
+- With `"stream": false`, a disconnect also stops the download (**HTTP 499**).
+- A successful pull replaces a file with the same name and writes a new Modelfile with the defaults of the configuration. Other files of the model directory stay. A model directory with two `.gguf` files loads only one of them, so delete the old model first if the new file has another name.
 
 ### List Models
 
@@ -450,7 +473,7 @@ A streamed `/api/generate`, `/api/chat`, `/v1/chat/completions` or `/v1/completi
 - Exception: if the prompt has at least `prefill_drop_kill_min_tokens` tokens (config section `[model]`, default 1000, 0 turns it off), the model's worker is killed at once instead, and the next request loads the model again (reload time instead of the rest of the prefill). The worker is not killed while another request runs or waits on the model, and never for a request with images (its token count is not known). This also holds for a non-stream request whose client leaves before the first token. A client that leaves after the first token only aborts its run, as below.
 - The check needs the built-in server (werkzeug), which exposes the client socket. A client that shuts down only its sending side while it waits is taken as gone.
 
-A non-stream `/api/generate`, `/api/chat`, `/v1/chat/completions` or `/v1/completions` request is checked the same way for its whole run, not only before the first token: the server checks the client socket each time it waits for the worker's next message. If the client has closed its connection, the request is aborted, the worker stops decoding it, and the request ends with HTTP 499 (in the error shape of the API, as for any other error) and `outcome=client gone` in the request log. A client that stays connected gets the same answer as before. A client that shuts down only its sending side (`shutdown(SHUT_WR)`) and keeps reading is taken as gone too. For a non-stream request this now holds for the whole run, so such a client gets 499 where it got an answer before. Only chat and completion requests of rkllm models are checked: embed requests wait for the worker with a plain poll, and `.gguf` requests are forwarded to llama-server without a check of the client socket.
+A non-stream `/api/generate`, `/api/chat`, `/v1/chat/completions` or `/v1/completions` request is checked the same way for its whole run, not only before the first token: the server checks the client socket each time it waits for the worker's next message. If the client has closed its connection, the request is aborted, the worker stops decoding it, and the request ends with HTTP 499 (in the error shape of the API, as for any other error) and `outcome=client gone` in the request log. A client that stays connected gets the same answer as before. A client that shuts down only its sending side (`shutdown(SHUT_WR)`) and keeps reading is taken as gone too. For a non-stream request this now holds for the whole run, so such a client gets 499 where it got an answer before. Of the model requests, only chat and completion requests of rkllm models are checked: embed requests wait for the worker with a plain poll, and `.gguf` requests are forwarded to llama-server without a check of the client socket.
 
 A client can also close a stream of an rkllm model in the middle of the answer. This holds for `/api/chat`, `/api/generate`, `/v1/chat/completions` and `/v1/completions`. The server sees the drop when a later write to the client fails. A write can still succeed into the socket buffer after the client left. Tokens that rkllama holds back (for example a possible `<tool_call>` tag) are not written yet. So the server can see the drop one or more chunks later. It then aborts the run, so the worker stops decoding it, and the request log says `outcome=client gone`.
 
@@ -478,7 +501,7 @@ Recent updates have significantly improved streaming reliability:
 ## Limitations
 
 - Only core endpoints (`/api/chat` and `/api/generate`) are fully implemented
-- Pull and Create endpoints have basic implementations
+- The Create endpoint has a basic implementation, and the Pull endpoint downloads only from Hugging Face
 - Some advanced Ollama formatting features are not yet supported
 - Not all Ollama clients have been tested for compatibility
 - OpenAI API compatibility is still in development

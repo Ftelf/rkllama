@@ -24,6 +24,7 @@ class FakeResponse:
     def __init__(self, response=None, status=None, mimetype=None, content_type=None, **kwargs):
         self.response = response
         self.mimetype = mimetype
+        self.content_type = content_type
         self.headers = {}
 
 
@@ -169,7 +170,8 @@ def _load_server(monkeypatch, tmp_path, manager):
             raise errors.ApiError(500, f"Failed to load model '{model_name}': {error}")
 
     _stub_module(monkeypatch, "rkllama.api.server_utils",
-                 load_and_begin_request_or_error=load_and_begin_request_or_error)
+                 load_and_begin_request_or_error=load_and_begin_request_or_error,
+                 _client_socket=lambda: None, _peer_closed=lambda sock: False, CLIENT_GONE_STATUS=499)
     for name in ("classes", "rkllm", "variables", "debug_utils", "format_utils",
                  "model_utils", "worker", "server_utils", "errors"):
         setattr(api_pkg, name, sys.modules[f"rkllama.api.{name}"])

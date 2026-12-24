@@ -33,16 +33,15 @@ MISSING = [{}, {"model": None}, {"name": None}, {"model": None, "name": None}, {
            {"model": 5}, {"name": 5}, {"model": ["good"]}, {"model": {"x": 1}}]
 
 
-# Not for /api/pull: it does not use _model_or_name, and pull_model reads only `model`
 @pytest.mark.parametrize("body", MISSING, ids=[str(b) for b in MISSING])
-@pytest.mark.parametrize("route, path", [ROUTES[0], ROUTES[2]], ids=["/api/create", "/api/delete"])
-def test_a_missing_or_non_string_model_is_400(server, monkeypatch, tmp_path, manager, route, path, body):
+@pytest.mark.parametrize("route, path", ROUTES, ids=[p for _, p in ROUTES])
+def test_a_missing_or_non_string_model_is_400(server, monkeypatch, tmp_path, manager, hf_spy, route, path, body):
     before = _snapshot(tmp_path)
     with pytest.raises(server.ApiError) as info:
         _call(server, monkeypatch, route, FakeRequest(path, {**body, "modelfile": MODELFILE}))
     _assert_api_error(info.value, "Missing model name", "model")
     assert _snapshot(tmp_path) == before
-    assert manager.loaded_checks == []
+    assert manager.loaded_checks == [] and hf_spy == []
 
 
 @pytest.mark.parametrize("body", [{"model": "good"}, {"model": "library/good"}, {"model": "good", "name": "missing"},
@@ -71,6 +70,7 @@ def test_create_takes_model_and_falls_back_to_name(server, monkeypatch, tree, bo
 
 
 def test_pull_with_an_object_body_still_reaches_the_download(server, monkeypatch, hf_spy):
-    stream = _call(server, monkeypatch, "pull_model_ollama", FakeRequest("/api/pull", {"model": "o/r/f.rkllm"}))
-    assert list(stream.response) == ["Error: no network in tests\n"]
+    with pytest.raises(server.ApiError) as info:
+        _call(server, monkeypatch, "pull_model_ollama", FakeRequest("/api/pull", {"model": "o/r/f.rkllm"}))
+    assert (info.value.status, info.value.message) == (500, server.INTERNAL_ERROR_MESSAGE)
     assert hf_spy == [True]
