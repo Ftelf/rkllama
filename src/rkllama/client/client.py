@@ -31,16 +31,18 @@ def print_help():
     print(f"{CYAN}{BOLD}Available commands:{RESET}")
     print(f"{YELLOW}help{RESET}                     : Displays this help menu.")
     print(f"{YELLOW}update{RESET}                   : Checks for available updates and upgrades.")
-    print(f"{YELLOW}serve{RESET}                    : Starts the server.")
     print(f"{YELLOW}list{RESET}                     : Lists all available models on the server.")
-    print(f"{YELLOW}info{RESET}                     : Show informations for a specific model.")
-    print(f"{YELLOW}pull {PULL_USAGE}{RESET} : Downloads a model via a file from Hugging Face.")
-    print(f"{YELLOW}rm model.rkllm{RESET}           : Remove the model.")
-    print(f"{YELLOW}load model.rkllm{RESET}         : Loads a specific model.")
-    print(f"{YELLOW}unload model.rkllm{RESET}       : Unloads a specific model.")
+    print(f"{YELLOW}info <model_name>{RESET}        : Show informations for a specific model.")
+    print(f"{YELLOW}pull [<owner>/<repo>/<file>/<model_name>]{RESET} : Downloads a model via a file from Hugging Face. Asks for each part if you give none.")
+    print(f"{YELLOW}rm <model_name>{RESET}          : Remove the model.")
+    print(f"{YELLOW}load <model_name>{RESET}        : Loads a specific model.")
+    print(f"{YELLOW}unload <model_name>{RESET}      : Unloads a specific model.")
     print(f"{YELLOW}ps{RESET}                       : List running models in the server.")
-    print(f"{YELLOW}run{RESET}                      : Enters conversation mode with the model.")
-    print(f"{YELLOW}exit{RESET}                     : Exits the program.")
+    print(f"{YELLOW}run <model_name>{RESET}         : Enters conversation mode with the model.")
+    print(f"{CYAN}{BOLD}Options:{RESET}")
+    print(f"{YELLOW}--host=<host>{RESET}            : Host of the server (default: 127.0.0.1).")
+    print(f"{YELLOW}--port=<port>{RESET}            : Port of the server (default: the port in the configuration).")
+    print(f"To start the server, run {YELLOW}rkllama_server{RESET}.")
 
 def print_help_chat():
     print(f"{CYAN}{BOLD}Available commands:{RESET}")
@@ -578,7 +580,7 @@ def main():
     command = sys.argv[1]
 
     if check_status() != 200 and command not in ['serve', 'update']:
-        print(f"{RED}Error: Server not started or not accessible at {API_URL}!\n{RESET}rkllama serve{CYAN} command to start the server.{RESET}")
+        print(f"{RED}Error: Server not started or not accessible at {API_URL}!\n{RESET}rkllama_server{CYAN} command to start the server.{RESET}")
         sys.exit(0)
 
     if command == "help":
