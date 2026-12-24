@@ -14,7 +14,8 @@ import types
 import pytest
 import requests
 
-from test_gguf_proxy_busy import ERRORS, MODEL, PORT, FakeLlamaServerResponse, FakeManager, FakeRequest, _load_server
+from test_gguf_proxy_busy import (ERRORS, INTERNAL_ERROR, MODEL, PORT, FakeLlamaServerResponse, FakeManager, FakeRequest,
+                                  _load_server)
 from test_model_path_containment_reads import RKNN_ROUTES, _rknn_request, rknn_handlers  # noqa: F401 (fixture)
 from test_request_log import EmbeddingManager, ScriptedManager, one_start_and_one_end
 from test_tool_calls import _server_utils
@@ -173,9 +174,13 @@ def test_an_embed_worker_error_is_500(sm):
     assert_bodies(sm, err, 500, "no vector", API_ERROR)
 
 
-def test_an_embed_worker_that_closed_its_pipe_is_500(sm):
+def test_an_embed_worker_that_closed_its_pipe_is_500(sm, caplog):
     err = raised(sm, EmbeddingManager([], "dead"), embed(sm))
-    assert_bodies(sm, err, 500, "the worker exited", API_ERROR)
+    assert_bodies(sm, err, 500, "The model worker closed the connection without a result. Check the rkllama server log.",
+                  API_ERROR)
+    [record] = [r for r in caplog.records if r.name == "rkllama.server_utils"]
+    assert record.levelno == logging.ERROR
+    assert "qwen-test" in record.getMessage() and "the worker exited" in record.getMessage()
 
 
 def test_a_client_gone_before_the_first_token_is_still_a_returned_499(sm, monkeypatch):
@@ -272,16 +277,22 @@ def test_a_route_lets_an_api_error_through_to_the_handler(server, monkeypatch, r
     assert info.value is error
 
 
-@pytest.mark.parametrize("route, handler_name, path, data", ROUTES, ids=[r[0] for r in ROUTES])
-def test_a_route_turns_any_other_exception_into_a_500_api_error(server, monkeypatch, route, handler_name, path, data):
-    """Proves too that the route calls the handler inside its `try`. So in the test above, the ApiError
-    goes through the `except ApiError` of the route."""
-    boom = RuntimeError("boom")
+def path_error():
+    return OSError(63, "File name too long", "/abs/models/x/Modelfile")
+
+
+def assert_fixed_500_and_traceback(server, caplog, path, call, error):
+    """``call`` raises the ApiError of a catch-all: a fixed text for the client, and ``error`` with its
+    traceback in one log record. Returns the record."""
+    caplog.set_level(logging.ERROR, logger="rkllama.server")
     with pytest.raises(server.ApiError) as info:
-        _route_with_handler(server, monkeypatch, route, handler_name, path, data, boom)
-    assert (info.value.status, info.value.message, info.value.type) == (500, "boom", "api_error")
-    assert (info.value.param, info.value.code, info.value.headers) == (None, None, None)
-    assert info.value.__cause__ is boom
+        call()
+    assert info.value.__cause__ is error
+    response, status = server.handle_api_error(info.value)
+    assert (status, json.loads(response.response)) == (500, _error_of_the_path(path, INTERNAL_ERROR, "api_error"))
+    [record] = [r for r in caplog.records if r.name == "rkllama.server"]
+    assert record.exc_info[1] is error
+    return record
 
 
 def test_a_gguf_model_that_cannot_load_raises_and_is_not_released(server, manager, monkeypatch):
@@ -591,16 +602,21 @@ def test_embed_with_bad_fields_for_a_gguf_model_goes_to_the_proxy(server, monkey
     assert (calls["gguf_proxy"], calls["handler"]) == ([(server.request,)], [])
 
 
-def test_the_chat_catch_all_still_logs_the_exception(server, monkeypatch, caplog):
-    route, handler_name, path, data = ROUTES[0]
-    boom = RuntimeError("boom")
-    caplog.set_level(logging.ERROR, logger="rkllama.server")
-    with pytest.raises(server.ApiError) as info:
-        _route_with_handler(server, monkeypatch, route, handler_name, path, data, boom)
-    assert info.value.__cause__ is boom
-    records = [r for r in caplog.records if r.name == "rkllama.server" and r.getMessage() == "Error in chat_ollama"]
-    assert len(records) == 1
-    assert records[0].exc_info[1] is boom
+@pytest.mark.parametrize("route, handler_name, path, body", BODY_ROUTES, ids=[r[2] for r in BODY_ROUTES])
+def test_an_unexpected_exception_of_a_handler_is_a_fixed_500_and_a_traceback_in_the_log(
+        server, monkeypatch, caplog, route, handler_name, path, body):
+    """Proves too that the route calls the handler inside its `try`. So in the test of an ApiError of
+    the handler, that error goes through the `except ApiError` of the route."""
+    error = path_error()
+
+    def handle_request(**kwargs):
+        raise error
+
+    _model_route_spied(server, monkeypatch, route, handler_name, path, {**body, "model": "m"})
+    monkeypatch.setattr(sys.modules["rkllama.api.server_utils"], handler_name,
+                        types.SimpleNamespace(handle_request=handle_request))
+    record = assert_fixed_500_and_traceback(server, caplog, path, getattr(server, route), error)
+    assert record.getMessage() == f"Error in {route}"
 
 
 def _gguf_chat(stream=False):
@@ -634,23 +650,21 @@ def test_a_gguf_worker_gone_is_500_raised_once_and_released_once(server, manager
     assert not [r for r in caplog.records if r.getMessage().startswith("Error routing to llama-server")]
 
 
-def test_a_gguf_proxy_failure_is_500_logged_and_released_once(server, manager, monkeypatch, caplog):
+@pytest.mark.parametrize("error", [requests.ConnectionError("connection refused"), path_error()],
+                         ids=["refused", "path"])
+def test_a_gguf_proxy_failure_is_a_fixed_500_logged_and_released_once(server, manager, monkeypatch, caplog, error):
     manager.add_loaded_worker(MODEL, PORT)
-    refused = requests.ConnectionError("connection refused")
 
     def fake_post(url, **kwargs):
-        raise refused
+        raise error
 
+    request = _gguf_chat()
+    monkeypatch.setattr(server, "request", request)
     monkeypatch.setattr(server.requests, "post", fake_post)
-    caplog.set_level(logging.ERROR, logger="rkllama.server")
-    with pytest.raises(server.ApiError) as info:
-        server.forward_request_to_llama_cpp_worker(_gguf_chat())
-    assert_api_error(info.value, 500, "connection refused")
-    assert info.value.__cause__ is refused
+    record = assert_fixed_500_and_traceback(server, caplog, request.path,
+                                            lambda: server.forward_request_to_llama_cpp_worker(request), error)
+    assert record.getMessage() == f"Error routing to llama-server for model '{MODEL}': {error}"
     assert (manager.begin_calls, manager.end_calls, manager.busy[MODEL]) == (1, 1, 0)
-    [record] = [r for r in caplog.records if r.name == "rkllama.server"]
-    assert record.getMessage() == f"Error routing to llama-server for model '{MODEL}': connection refused"
-    assert record.exc_info[1] is refused, "the log has the traceback"
 
 
 def test_a_gguf_proxy_answer_is_still_returned(server, manager, monkeypatch):
@@ -826,7 +840,7 @@ def test_a_failing_openai_conversion_ends_in_the_route_catch_all(server, monkeyp
     monkeypatch.setattr(server, converter, convert)
     with pytest.raises(server.ApiError) as info:
         getattr(server, route)()
-    assert (info.value.status, info.value.message, info.value.type) == (500, "convert failed", "api_error")
+    assert (info.value.status, info.value.message, info.value.type) == (500, INTERNAL_ERROR, "api_error")
     assert info.value.__cause__ is failure
 
 

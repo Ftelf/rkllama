@@ -304,7 +304,7 @@ def test_embed_with_a_dead_worker_ends_as_worker_dead(sm, caplog):
     with pytest.raises(sm.ApiError) as raised:
         sm.EmbedEndpointHandler.handle_request("qwen-test", "text")
     assert raised.value.status == 500
-    assert raised.value.message == "the worker exited"
+    assert raised.value.message == sm.WORKER_CLOSED_MESSAGE
     assert isinstance(raised.value.__cause__, EOFError)
     _, end = one_start_and_one_end(caplog)
     assert end["outcome"] == "worker dead", request_lines(caplog)

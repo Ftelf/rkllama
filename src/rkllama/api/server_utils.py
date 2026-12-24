@@ -16,7 +16,7 @@ from flask import jsonify, Response
 from .format_utils import create_format_instruction, validate_format_response, get_tool_calls, extract_tool_calls, get_base64_image_from_pil, get_url_image_from_pil, new_thinking_parser, ollama_empty_answer
 from .model_utils import get_property_modelfile, context_length_from_options, prompt_too_long_message
 from .worker import ModelSlotsBusy
-from .errors import ApiError, OLLAMA
+from .errors import ApiError, OLLAMA, INTERNAL_ERROR_MESSAGE
 from .request_log import (RequestTrace, NULL_TRACE, traced_stream, outcome_of_final_stats, done_reason_of,
                           TIMED_OUT, WORKER_DEAD, ERROR, FINISHED, CLIENT_GONE)
 import rkllama.config
@@ -41,6 +41,8 @@ WORKER_TIMEOUT_STATUS = 504
 # Ollama server/routes.go, scheduleError: the status of a canceled request. Only a client that shut
 # down its sending side and still reads can see it (_peer_closed)
 CLIENT_GONE_STATUS = 499
+
+WORKER_CLOSED_MESSAGE = "The model worker closed the connection without a result. Check the rkllama server log."
 
 
 def worker_timeout_message(model_name, timeout):
@@ -71,10 +73,6 @@ def rknn_task_result(model_name, run):
         raise ApiError(500, str(e)) from e
 
 
-# A fixed text, because the text of the exception can hold server paths
-UNEXPECTED_STREAM_ERROR_MESSAGE = "Internal server error; details are in the rkllama server log"
-
-
 def guarded_stream(stream, model_name, trace):
     """Yield the chunks of ``stream``. An exception ends the stream with one error line and not with a
     cut connection (Ollama docs/api/errors.mdx, "Errors that occur while streaming")."""
@@ -84,7 +82,7 @@ def guarded_stream(stream, model_name, trace):
         logger.exception(f"request {trace.id} streamed answer of model {model_name} failed")
         # A plain assignment, because the run can already have an outcome, for example finished
         trace.outcome = ERROR
-        yield f"{json.dumps({'error': UNEXPECTED_STREAM_ERROR_MESSAGE})}\n"
+        yield f"{json.dumps({'error': INTERNAL_ERROR_MESSAGE})}\n"
 
 
 def abort_on_close(stream, parent_pipe, model_name, trace):
@@ -402,7 +400,7 @@ class EndpointHandler:
         try:
             return parent_pipe.recv()
         except (EOFError, OSError):
-            return (WORKER_TASK_ERROR, "The model worker closed the connection without a result. Check the rkllama server log.")
+            return (WORKER_TASK_ERROR, WORKER_CLOSED_MESSAGE)
     
     
     @staticmethod
@@ -1477,7 +1475,8 @@ class EmbedEndpointHandler(EndpointHandler):
                     last_embeddings = parent_pipe.recv()
                 except (EOFError, OSError) as e:
                     trace.set_outcome(WORKER_DEAD)
-                    raise ApiError(500, str(e)) from e
+                    logger.error(f"The worker of model {model_name} closed the connection without a result: {e!r}")
+                    raise ApiError(500, WORKER_CLOSED_MESSAGE) from e
             else:
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)

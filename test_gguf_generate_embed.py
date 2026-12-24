@@ -10,7 +10,8 @@ import types
 import pytest
 import requests
 
-from test_gguf_proxy_busy import MODEL, PORT, FakeLlamaServerResponse, FakeManager, FakeRequest, _load_server
+from test_gguf_proxy_busy import (INTERNAL_ERROR, MODEL, PORT, FakeLlamaServerResponse, FakeManager, FakeRequest,
+                                  _load_server)
 from test_tool_calls import _load_format_utils
 
 BASE_URL = f"http://localhost:{PORT}"
@@ -346,7 +347,7 @@ def test_unexpected_exception_ends_the_stream_without_its_text(proxy, caplog, pa
 
     text, failed = ("".join(proxy.ask(path, {**STREAM_ROUTES[path], "stream": True}, a).response) for a in (good, answer))
 
-    assert text and failed == text + _stream_error(path, "unexpected stream error, see the log")
+    assert text and failed == text + _stream_error(path, INTERNAL_ERROR)
     assert (answer.closed, proxy.manager.begin_calls, proxy.manager.end_calls) == (1, 2, 2)
     [record] = _error_log(caplog)
     assert record.exc_info[0] is requests.ConnectionError

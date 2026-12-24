@@ -17,6 +17,7 @@ ERRORS = SRC / "rkllama" / "api" / "errors.py"
 MODEL_UTILS = SRC / "rkllama" / "api" / "model_utils.py"
 MODEL = "tiny-gguf"
 PORT = 18123
+INTERNAL_ERROR = "Internal server error; details are in the rkllama server log"
 
 
 class FakeResponse:
@@ -168,8 +169,7 @@ def _load_server(monkeypatch, tmp_path, manager):
             raise errors.ApiError(500, f"Failed to load model '{model_name}': {error}")
 
     _stub_module(monkeypatch, "rkllama.api.server_utils",
-                 load_and_begin_request_or_error=load_and_begin_request_or_error,
-                 UNEXPECTED_STREAM_ERROR_MESSAGE="unexpected stream error, see the log")
+                 load_and_begin_request_or_error=load_and_begin_request_or_error)
     for name in ("classes", "rkllm", "variables", "debug_utils", "format_utils",
                  "model_utils", "worker", "server_utils", "errors"):
         setattr(api_pkg, name, sys.modules[f"rkllama.api.{name}"])
@@ -276,5 +276,5 @@ def test_connection_error_before_the_answer_is_500_and_releases_once(server, man
         server.forward_request_to_llama_cpp_worker(FakeRequest(path, {
             "model": MODEL, "stream": stream, "messages": [{"role": "user", "content": "hi"}]}))
 
-    assert (info.value.status, info.value.message, info.value.type) == (500, "connection refused", "api_error")
+    assert (info.value.status, info.value.message, info.value.type) == (500, INTERNAL_ERROR, "api_error")
     assert (manager.begin_calls, manager.end_calls, manager.busy[MODEL]) == (1, 1, 0)
