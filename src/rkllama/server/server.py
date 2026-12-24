@@ -75,6 +75,10 @@ def _model_dir(model_name):
     return os.path.join(rkllama.config.get_path("models"), model_name)
 
 
+def _model_not_found(model_name):
+    return ApiError(404, f"Model '{model_name}' not found", type="not_found_error")
+
+
 def _model_or_name(data):
     """The model name of a request body: `model`, or `name` (deprecated in Ollama api/types.go,
     CreateRequest, ShowRequest and DeleteRequest) if `model` is missing or null. Raises ApiError 400
@@ -189,8 +193,8 @@ def load_model(model_name, huggingface_path=None, From=None, request_options=Non
 
     model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
     
-    if not os.path.exists(model_dir):
-        return None, f"Model directory '{model_name}' not found."
+    if not os.path.isdir(model_dir):
+        raise _model_not_found(model_name)
     
     model_path = None
     if is_rkllm_model(model_name):
@@ -514,7 +518,7 @@ def list_openai_model(model_name):
         if model["id"] == model_name:
             return jsonify(model), 200
 
-    raise ApiError(404, f"Model '{model_name}' not found", type="invalid_request_error")
+    raise _model_not_found(model_name)
 
 
 @app.route('/api/tags', methods=['GET'])
@@ -1460,6 +1464,9 @@ def generate_image_openai():
             logger.debug(f"API OpenAI Generate Image request data: {data}")
 
         
+        if not os.path.isdir(_model_dir(model_name)):
+            raise _model_not_found(model_name)
+
         # No load and no busy mark here: WorkerManager.generate_image does not use a worker. It starts
         # a new process for each image
         from rkllama.api.server_utils import GenerateImageEndpointHandler
@@ -1833,9 +1840,8 @@ def forward_request_to_llama_cpp_worker(request):
     """Answer a request for a .gguf model through its llama-server, and load the model first if needed.
     The caller has checked that the body is a JSON object with a valid model name."""
     if not rkllama.config.get_path("llamacpp"):
-        logger.exception("llama-server bin directory not exists defined")
-        raise ApiError(404, "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server",
-                       type="server_error")
+        logger.error("llama-server bin directory not exists defined")
+        raise ApiError(500, "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server")
     
     data = request.get_json(force=True)
     model_name = _request_model_name(data.get('model'))

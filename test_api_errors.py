@@ -15,6 +15,7 @@ import pytest
 import requests
 
 from test_gguf_proxy_busy import ERRORS, MODEL, PORT, FakeLlamaServerResponse, FakeManager, FakeRequest, _load_server
+from test_model_path_containment_reads import RKNN_ROUTES, _rknn_request, rknn_handlers  # noqa: F401 (fixture)
 from test_request_log import EmbeddingManager, ScriptedManager, one_start_and_one_end
 from test_tool_calls import _server_utils
 
@@ -607,18 +608,17 @@ def _gguf_chat(stream=False):
                        {"model": MODEL, "stream": stream, "messages": [{"role": "user", "content": "hi"}]})
 
 
-def test_a_gguf_model_without_llamacpp_is_404_server_error(server, manager, monkeypatch, tmp_path, caplog):
+def test_a_gguf_model_without_llamacpp_is_500_api_error(server, manager, monkeypatch, tmp_path, caplog):
     import rkllama.config
     monkeypatch.setattr(rkllama.config, "get_path", lambda key: None if key == "llamacpp" else str(tmp_path))
     caplog.set_level(logging.ERROR, logger="rkllama.server")
     with pytest.raises(server.ApiError) as info:
         server.forward_request_to_llama_cpp_worker(_gguf_chat())
-    assert_api_error(info.value, 404,
-                     "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server",
-                     "server_error")    # Not as Ollama: not_found_error (openai/openai.go, NewError)
+    assert_api_error(info.value, 500,
+                     "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server")
     assert (manager.begin_calls, manager.end_calls) == (0, 0)
-    assert [r.getMessage() for r in caplog.records if r.name == "rkllama.server"] == [
-        "llama-server bin directory not exists defined"]
+    [record] = [r for r in caplog.records if r.name == "rkllama.server"]
+    assert (record.getMessage(), record.exc_info) == ("llama-server bin directory not exists defined", None)
 
 
 def test_a_gguf_worker_gone_is_500_raised_once_and_released_once(server, manager, caplog):
@@ -676,18 +676,94 @@ def test_an_openai_model_that_exists_is_returned(server, models_dir):
     assert json.loads(response.response)["id"] == "known"
 
 
-def test_an_unknown_openai_model_is_404_invalid_request(server, models_dir):
+def test_an_unknown_openai_model_is_404_not_found(server, models_dir):
     with pytest.raises(server.ApiError) as info:
         server.list_openai_model("unknown")
-    assert_api_error(info.value, 404, "Model 'unknown' not found", "invalid_request_error")
+    assert_api_error(info.value, 404, "Model 'unknown' not found", "not_found_error")
 
 
-def test_an_openai_model_without_a_models_directory_is_404_invalid_request(server, monkeypatch, tmp_path):
+def test_an_openai_model_without_a_models_directory_is_404_not_found(server, monkeypatch, tmp_path):
     import rkllama.config
     monkeypatch.setattr(rkllama.config, "get_path", lambda key: str(tmp_path / "missing"))
     with pytest.raises(server.ApiError) as info:
         server.list_openai_model("known")
-    assert_api_error(info.value, 404, "Model 'known' not found", "invalid_request_error")
+    assert_api_error(info.value, 404, "Model 'known' not found", "not_found_error")
+
+
+def real_loader(server):
+    """Stands for WorkerManager.load_and_begin_request of a model that is not loaded, with the real
+    load_model."""
+    def load(model_name, options=None, request_id=None):
+        return server.load_model(model_name, request_options=options, loaded_by="test")[1]
+    return load
+
+
+@pytest.fixture(params=["missing", "plain-file"])
+def unknown_model(request, tmp_path):
+    if request.param == "plain-file":
+        (tmp_path / "unknown").write_bytes(b"")
+    return "unknown"
+
+
+NOT_FOUND = "Model 'unknown' not found"
+
+
+def _error_of_the_path(path, message, type):
+    if path.startswith("/v1/"):
+        return {"error": {"message": message, "type": type, "param": None, "code": None}}
+    return {"error": message}
+
+
+def _load_error_at_route(monkeypatch, tmp_path, caplog, endpoint, path, stream, model):
+    """The (status, body) of a route whose model does not load. Checks its two log lines and that no
+    busy mark is released."""
+    from test_answer_at_route import ROUTES as ANSWER_ROUTES, _request, _route
+    caplog.set_level(logging.INFO, logger="rkllama.request")
+    worker = ScriptedManager([], "finished")
+    server, _ = _route(monkeypatch, tmp_path, worker)
+    monkeypatch.setattr(server, "is_rkllm_model", lambda name: True)
+    worker.load_and_begin_request = real_loader(server)
+    monkeypatch.setattr(server, "request", FakeRequest(path, dict(_request(endpoint, stream), model=model)))
+    with pytest.raises(server.ApiError) as info:
+        getattr(server, ANSWER_ROUTES[endpoint][0])()
+    response, status = server.handle_api_error(info.value)
+    _, end = one_start_and_one_end(caplog)
+    assert (end["outcome"], end["tokens"], worker.ended) == ("error", "-", 0)
+    return status, json.loads(response.get_data())
+
+
+LOADING_ROUTES = [("chat", "/api/chat"), ("chat", "/v1/chat/completions"), ("generate", "/api/generate"),
+                  ("generate", "/v1/completions"), ("embed", "/api/embed"), ("embed", "/v1/embeddings")]
+LOADING_IDS = [path for _, path in LOADING_ROUTES]
+
+
+@pytest.mark.parametrize("endpoint, path, stream", [
+    (endpoint, path, stream) for endpoint, path in LOADING_ROUTES
+    for stream in ([False] if endpoint == "embed" else [False, True])])
+def test_an_unknown_model_is_404_not_found(monkeypatch, tmp_path, caplog, unknown_model, endpoint, path, stream):
+    assert _load_error_at_route(monkeypatch, tmp_path, caplog, endpoint, path, stream, unknown_model) == (
+        404, _error_of_the_path(path, NOT_FOUND, "not_found_error"))
+
+
+@pytest.mark.parametrize("endpoint, path", LOADING_ROUTES, ids=LOADING_IDS)
+def test_a_model_directory_that_does_not_load_is_500(monkeypatch, tmp_path, caplog, endpoint, path):
+    (tmp_path / "broken").mkdir()
+    message = "Failed to load model 'broken': Modelfile not found in 'broken' directory."
+    assert _load_error_at_route(monkeypatch, tmp_path, caplog, endpoint, path, False, "broken") == (
+        500, _error_of_the_path(path, message, "api_error"))
+
+
+@pytest.mark.parametrize("route, path", RKNN_ROUTES, ids=[path for _, path in RKNN_ROUTES])
+def test_an_unknown_model_on_an_rknn_route_is_404_before_the_handler(server, manager, monkeypatch, rknn_handlers,
+                                                                     unknown_model, route, path):
+    """The image handler unloads all RKNN models, so the check must come first."""
+    manager.load_and_begin_request = real_loader(server)
+    monkeypatch.setattr(server, "request", _rknn_request(path, unknown_model))
+    with pytest.raises(server.ApiError) as info:
+        getattr(server, route)()
+    assert_api_error(info.value, 404, NOT_FOUND, "not_found_error")
+    assert all(handler.calls == [] for handler in rknn_handlers.values())
+    assert manager.end_calls == 0
 
 
 MODEL_MARKERS = ["x.rkllm", "x.rknn", "x.gguf", "unet", "whisper.ini", "mms_tts.json", "omniasr.txt", "piper.json"]
@@ -716,7 +792,7 @@ def test_a_folder_without_a_model_file_is_not_listed_and_is_404(server, tmp_path
     assert "plain" not in [entry["id"] for entry in json.loads(response.response)["data"]]
     with pytest.raises(server.ApiError) as info:
         server.list_openai_model("plain")
-    assert_api_error(info.value, 404, "Model 'plain' not found", "invalid_request_error")
+    assert_api_error(info.value, 404, "Model 'plain' not found", "not_found_error")
 
 
 CONVERTING_ROUTES = [

@@ -11,6 +11,7 @@ import types
 import pytest
 
 from test_answer_at_route import _route
+from test_api_errors import real_loader
 from test_gguf_proxy_busy import PORT, FakeRequest
 from test_request_log import ScriptedManager, one_start_and_one_end
 
@@ -22,8 +23,8 @@ CREATED_AT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z")
 
 class LoadManager(ScriptedManager):
     """An unload while the request holds its own busy mark would wait for itself, so it fails here."""
-    def __init__(self, load_error=None):
-        super().__init__(["a", "b"], "finished", load_error=load_error)
+    def __init__(self):
+        super().__init__(["a", "b"], "finished")
         self.events = []
         self.busy = 0
         self.workers = {MODEL: types.SimpleNamespace(worker_model_info=types.SimpleNamespace(llama_cpp_port=PORT))}
@@ -56,8 +57,8 @@ def ask(request, monkeypatch, tmp_path):
     return _client(monkeypatch, tmp_path, gguf=request.param == "gguf")
 
 
-def _client(monkeypatch, tmp_path, gguf=False, load_error=None):
-    manager = LoadManager(load_error)
+def _client(monkeypatch, tmp_path, gguf=False):
+    manager = LoadManager()
     server, _ = _route(monkeypatch, tmp_path, manager)
     server.variables.worker_manager_rkllm = manager
     monkeypatch.setattr(server, "is_gguf_model", lambda name: gguf)
@@ -78,6 +79,7 @@ def _client(monkeypatch, tmp_path, gguf=False, load_error=None):
         return status, data.decode() if isinstance(data, bytes) else "".join(data)
 
     ask.manager = manager
+    ask.server = server
     return ask
 
 
@@ -215,13 +217,14 @@ def test_a_gguf_model_unloaded_during_the_load_answer_is_500_and_released(monkey
 
 @pytest.mark.parametrize("path", ["/api/generate", "/api/chat"])
 @pytest.mark.parametrize("keep_alive", [{}, {"keep_alive": 0}], ids=["load", "unload"])
-def test_an_unknown_model_is_the_error_of_the_load(monkeypatch, tmp_path, path, keep_alive):
+def test_an_unknown_model_is_404_and_unloads_nothing(monkeypatch, tmp_path, path, keep_alive):
     """Also with keep_alive 0: Ollama looks the model up before the unload (server/routes.go,
     GenerateHandler and ChatHandler)."""
-    ask = _client(monkeypatch, tmp_path, load_error="Model directory 'x' not found.")
+    ask = _client(monkeypatch, tmp_path)
+    ask.manager.load_and_begin_request = real_loader(ask.server)
     status, body = ask(path, {"model": "x", **keep_alive})
-    assert (status, json.loads(body)) == (500, {"error": "Failed to load model 'x': Model directory 'x' not found."})
-    assert ask.manager.events == [("load", "x")]
+    assert (status, json.loads(body)) == (404, {"error": "Model 'x' not found"})
+    assert ask.manager.events == []
 
 
 @pytest.mark.parametrize("path, body", EMPTY_REQUESTS[::3] + [("/v1/completions", {})],

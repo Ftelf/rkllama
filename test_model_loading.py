@@ -458,6 +458,19 @@ def test_acquire_reports_a_failed_load_and_leaves_nothing_busy(env, monkeypatch)
     assert env.manager._busy == {}
 
 
+def test_acquire_lets_an_exception_of_the_loader_through_and_leaves_nothing_busy(env):
+    failure = RuntimeError("no such model")
+
+    def loader(model_name, options):
+        raise failure
+
+    env.manager.set_model_loader(loader)
+    with pytest.raises(RuntimeError) as info:
+        env.manager.load_and_begin_request("m")
+    assert info.value is failure
+    assert env.manager._busy == {}
+
+
 def test_acquired_model_cannot_be_unloaded_before_its_request_starts(env, monkeypatch):
     """The busy mark comes before the load. So a load of another model, which needs the same single
     domain, cannot unload the new model before its request uses it."""
