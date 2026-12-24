@@ -632,6 +632,11 @@ def test_flask_gets_the_decorated_route_under_its_own_name(server, route, path):
     assert server.app.routes[path].__name__ == route
 
 
+def test_every_text_path_has_translators(server):
+    text_routes = (server.generate_ollama, server.chat_ollama, server.embeddings_ollama)
+    assert set(server.ROUTES) == {path for path, func in server.app.routes.items() if func in text_routes}
+
+
 def _gguf_chat(stream=False):
     return FakeRequest("/v1/chat/completions",
                        {"model": MODEL, "stream": stream, "messages": [{"role": "user", "content": "hi"}]})

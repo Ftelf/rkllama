@@ -1186,12 +1186,12 @@ def _has_no_messages(data):
     return data.get('messages') in (None, [])
 
 
-def _unload_answer(model_name, is_chat=False):
+def _unload_answer(model_name, empty_answer):
     """Unload the model and answer as Ollama does for a request without a prompt or messages whose
     `keep_alive` is 0 (server/routes.go, GenerateHandler and ChatHandler). Caller must hold no busy
     mark on this model, because the unload waits for its running requests."""
     variables.worker_manager_rkllm.unload_when_idle(model_name, reason="api")
-    return jsonify(ollama_empty_answer(model_name, "unload", is_chat)), 200
+    return jsonify(empty_answer("unload")), 200
 
 
 def _json_object_body():
@@ -1263,7 +1263,7 @@ def generate_ollama():
 
     # A request for a model that does not exist goes on, so it gets an error and no unload answer
     if zero_keep_alive and _has_no_prompt(data) and os.path.isdir(_model_dir(model_name)):
-        return _unload_answer(model_name)
+        return _unload_answer(model_name, lambda done_reason: ollama_empty_answer(model_name, done_reason))
 
     if raw and (system or data.get('template') or data.get('context')):
         raise ApiError(400, "raw mode does not support template, system, or context", type="invalid_request_error",
@@ -1344,7 +1344,7 @@ def chat_ollama():
     
     # A request for a model that does not exist goes on, so it gets an error and no unload answer
     if zero_keep_alive and _has_no_messages(data) and os.path.isdir(_model_dir(model_name)):
-        return _unload_answer(model_name, is_chat=True)
+        return _unload_answer(model_name, lambda done_reason: ollama_empty_answer(model_name, done_reason, is_chat=True))
 
     # After the unload and before the load, like ValidateLegacyThinking in Ollama
     # (server/routes.go, ChatHandler)
@@ -1704,13 +1704,6 @@ def generate_translations_openai():
 
 
 
-def _generate_to_openai_chat(data):
-    message = {"role": "user", "content": data.get("prompt")}
-    if data.get("images"):
-        message["images"] = data["images"]
-    return ollama_to_openai_chat(dict(data, messages=[message], tools=None))
-
-
 def _embed_text(data):
     """The `input` of an embed request: a text, a list of texts, or None if it is missing or null.
     Raises ApiError 400 for any other value, also for token ids (Ollama server/routes.go,
@@ -1768,14 +1761,6 @@ def _embed_encoding_format(data):
     return encoding_format.lower() or "float"
 
 
-def _embed_to_openai(data):
-    return {"model": data.get("model"), "input": _embed_text(data)}
-
-
-def _legacy_embed_to_openai(data):
-    return {"model": data.get("model"), "input": _prompt_text(data)}
-
-
 def _openai_to_ollama_stream(lines, reshape=lambda chunk: chunk):
     converter = OpenAIToOllamaStreamConverter()
     for line in lines:
@@ -1784,86 +1769,104 @@ def _openai_to_ollama_stream(lines, reshape=lambda chunk: chunk):
 
 
 @dataclass(frozen=True)
-class GgufAdapter:
-    """How one route uses the OpenAI endpoints of llama-server. The defaults pass bodies, answers and
-    lines through, for the /v1 routes. The proxy itself answers an HTTP error of llama-server and an
-    error event in a stream, so an adapter does not handle them."""
-    upstream_path: str
-    # Client body -> llama-server body. The proxy then replaces `model` with the name of the .gguf file
-    request: Callable = lambda data: data
-    # (llama-server JSON, model name) -> client JSON, for an answer that is not a stream
-    answer: Callable = lambda content, model_name: content
-    # llama-server lines -> client lines, both without the newline. Called once per stream, so it can
-    # keep the state of one stream. None: the route ignores `stream`, and `request` must drop it
-    stream: Optional[Callable] = lambda lines: lines
-    # Client body -> whether the request only loads the model, because it has no prompt, messages or
-    # input. It then does not go to llama-server. A `keep_alive` of zero unloads the model instead, on
-    # /api/generate and /api/chat (Ollama server/routes.go, GenerateHandler, ChatHandler, EmbedHandler
-    # and EmbeddingsHandler). Runs before the load, so it can raise an ApiError 400 for a wrong type.
-    # The default sends an empty request to llama-server too
-    is_empty: Callable = lambda data: False
-    # (model name, client body with `model` already replaced) -> client answer to such a request after
-    # the load
-    empty: Optional[Callable] = None
+class Exchange:
+    """One request in the format of its backend, and the way back for the answer. A translator makes one
+    for each request, so the two functions can use the fields of the request. Errors of the backend do
+    not go through them."""
+    body: dict
+    # Whether the client gets a stream
+    stream: bool = False
+    # Answer of the backend -> answer of the route. For llama-server: the JSON, or with ``stream`` an
+    # iterable of all lines. The lines are without the newline, and the proxy adds one to each line
+    answer: Callable = lambda answer: answer
+    # done_reason -> answer of the route. If set, the request only loads the model, because it has no
+    # prompt, messages or input (Ollama server/routes.go, GenerateHandler, ChatHandler, EmbedHandler
+    # and EmbeddingsHandler), and ``body``, ``stream`` and ``answer`` have no effect. None: the request
+    # goes to the backend
+    empty_answer: Optional[Callable] = None
+    # Unload the model instead of the load (GenerateHandler and ChatHandler). ``empty_answer`` must
+    # then return JSON data, not a Response
+    unload: bool = False
 
 
-def _completions_is_empty(data):
+def _openai_to_llama_server(data, model_name):
+    return Exchange(data, stream=data.get("stream", False))
+
+
+def _completions_to_llama_server(data, model_name):
     if not _has_no_prompt(data):
-        return False
-    # Only for its ApiError 400, because _completions_load_answer runs after the load
-    _include_usage(data)
-    return True
-
-
-def _completions_load_answer(model_name, data):
+        return _openai_to_llama_server(data, model_name)
     stream = data.get("stream", False)
-    answer = openai_answer((jsonify(ollama_empty_answer(model_name, "load")), 200), stream, is_chat=False,
-                           include_usage=_include_usage(data))
-    return answer if stream else answer[0]
+    include_usage = _include_usage(data)
+
+    def empty_answer(done_reason):
+        answer = openai_answer((jsonify(ollama_empty_answer(model_name, done_reason)), 200), stream, is_chat=False,
+                               include_usage=include_usage)
+        return answer if stream else answer[0]
+
+    return Exchange(data, stream=stream, empty_answer=empty_answer)
 
 
-# The converters of format_utils.py stand inside a def or a lambda, so that a test can replace them in
-# this module after the import
-GGUF_ADAPTERS = {
-    "/api/chat": GgufAdapter(
-        "/v1/chat/completions",
-        request=lambda data: ollama_to_openai_chat(data),
-        answer=lambda content, model_name: openai_to_ollama_response(content),
-        stream=_openai_to_ollama_stream,
-        is_empty=_has_no_messages,
-        empty=lambda model_name, data: ollama_empty_answer(model_name, "load", is_chat=True),
-    ),
-    "/api/generate": GgufAdapter(
-        "/v1/chat/completions",
-        request=_generate_to_openai_chat,
-        answer=lambda content, model_name: ollama_chat_to_generate(openai_to_ollama_response(content)),
-        stream=lambda lines: _openai_to_ollama_stream(lines, ollama_chat_to_generate),
-        is_empty=_has_no_prompt,
-        empty=lambda model_name, data: ollama_empty_answer(model_name, "load"),
-    ),
-    "/api/embed": GgufAdapter(
-        "/v1/embeddings",
-        request=_embed_to_openai,
-        answer=lambda content, model_name: openai_embeddings_to_ollama(content, model_name, legacy=False),
-        stream=None,
-        is_empty=lambda data: not _embed_text(data),
-        empty=lambda model_name, data: {"model": model_name, "embeddings": []},
-    ),
-    "/api/embeddings": GgufAdapter(
-        "/v1/embeddings",
-        request=_legacy_embed_to_openai,
-        answer=lambda content, model_name: openai_embeddings_to_ollama(content, model_name, legacy=True),
-        stream=None,
-        is_empty=lambda data: not _prompt_text(data),
-        empty=lambda model_name, data: {"embedding": []},
-    ),
-    "/v1/chat/completions": GgufAdapter("/v1/chat/completions"),
-    "/v1/completions": GgufAdapter(
-        "/v1/completions",
-        is_empty=_completions_is_empty,
-        empty=_completions_load_answer,
-    ),
-    "/v1/embeddings": GgufAdapter("/v1/embeddings"),
+def _chat_to_llama_server(data, model_name):
+    if _has_no_messages(data):
+        return Exchange(data, empty_answer=lambda done_reason: ollama_empty_answer(model_name, done_reason, is_chat=True),
+                        unload=_keep_alive_is_zero(data))
+    stream = data.get("stream", False)
+    return Exchange(ollama_to_openai_chat(data), stream=stream,
+                    answer=_openai_to_ollama_stream if stream else openai_to_ollama_response)
+
+
+def _generate_to_llama_server(data, model_name):
+    if _has_no_prompt(data):
+        return Exchange(data, empty_answer=lambda done_reason: ollama_empty_answer(model_name, done_reason),
+                        unload=_keep_alive_is_zero(data))
+    message = {"role": "user", "content": data.get("prompt")}
+    if data.get("images"):
+        message["images"] = data["images"]
+    stream = data.get("stream", False)
+
+    def answer(upstream):
+        if stream:
+            return _openai_to_ollama_stream(upstream, ollama_chat_to_generate)
+        return ollama_chat_to_generate(openai_to_ollama_response(upstream))
+
+    return Exchange(ollama_to_openai_chat(dict(data, messages=[message], tools=None)), stream=stream, answer=answer)
+
+
+def _embed_to_llama_server(data, model_name):
+    text = _embed_text(data)
+    if not text:
+        return Exchange(data, empty_answer=lambda done_reason: {"model": model_name, "embeddings": []})
+    return Exchange({"input": text},
+                    answer=lambda upstream: openai_embeddings_to_ollama(upstream, model_name, legacy=False))
+
+
+def _legacy_embed_to_llama_server(data, model_name):
+    text = _prompt_text(data)
+    if not text:
+        return Exchange(data, empty_answer=lambda done_reason: {"embedding": []})
+    return Exchange({"input": text},
+                    answer=lambda upstream: openai_embeddings_to_ollama(upstream, model_name, legacy=True))
+
+
+@dataclass(frozen=True)
+class RouteTranslators:
+    """The translators of one route: (client body, model name) -> Exchange. They run before the model
+    loads, so they can raise an ApiError 400."""
+    # The proxy sets the `model` of the body to the name of the .gguf file
+    llama_server: Callable
+    # Endpoint of llama-server that gets the body
+    upstream_path: str
+
+
+ROUTES = {
+    "/api/chat": RouteTranslators(_chat_to_llama_server, "/v1/chat/completions"),
+    "/api/generate": RouteTranslators(_generate_to_llama_server, "/v1/chat/completions"),
+    "/api/embed": RouteTranslators(_embed_to_llama_server, "/v1/embeddings"),
+    "/api/embeddings": RouteTranslators(_legacy_embed_to_llama_server, "/v1/embeddings"),
+    "/v1/chat/completions": RouteTranslators(_openai_to_llama_server, "/v1/chat/completions"),
+    "/v1/completions": RouteTranslators(_completions_to_llama_server, "/v1/completions"),
+    "/v1/embeddings": RouteTranslators(_openai_to_llama_server, "/v1/embeddings"),
 }
 
 
@@ -1907,23 +1910,20 @@ def forward_request_to_llama_cpp_worker(request):
     
     data = request.get_json(force=True)
     model_name = _request_model_name(data.get('model'))
-    adapter = GGUF_ADAPTERS[request.path]
-    stream = data.get("stream", False) if adapter.stream else False
-
-    empty = adapter.is_empty(data)
-    if empty and request.path in ("/api/generate", "/api/chat") and _keep_alive_is_zero(data):
-        return _unload_answer(model_name, is_chat=request.path == "/api/chat")
- 
     if DEBUG_MODE:
         logger.debug(f"API {request.path} received with request data: {data}")
-    if not empty:
-        data = adapter.request(data)
+
+    route = ROUTES[request.path]
+    exchange = route.llama_server(data, model_name)
+
+    if exchange.unload:
+        return _unload_answer(model_name, exchange.empty_answer)
 
     gguf_path = get_gguf_model_path(model_name)
     if gguf_path is None:
         raise ApiError(500, f"No model file found in '{model_name}' directory")
     gguf_full_path = Path(gguf_path)
-    data['model'] =  gguf_full_path.name
+    data = dict(exchange.body, model=gguf_full_path.name)
 
     from rkllama.api.server_utils import load_and_begin_request_or_error
     from rkllama.api.format_utils import ollama_stream_error_to_openai, OPENAI_STREAM_DONE
@@ -1939,10 +1939,10 @@ def forward_request_to_llama_cpp_worker(request):
         if worker is None:
             raise ApiError(500, f"Model '{model_name}' is not loaded (it may have been unloaded meanwhile). Try again.")
 
-        if empty:
-            return adapter.empty(model_name, data), 200
+        if exchange.empty_answer:
+            return exchange.empty_answer("load"), 200
 
-        proxy_route_url = f"http://localhost:{worker.worker_model_info.llama_cpp_port}{adapter.upstream_path}"
+        proxy_route_url = f"http://localhost:{worker.worker_model_info.llama_cpp_port}{route.upstream_path}"
         logger.debug(f"Routing request to llama.cpp whith this URL: {proxy_route_url} with this data:\n{data}")
 
         variables.worker_manager_rkllm.update_last_call_for_model(model_name)
@@ -1960,10 +1960,10 @@ def forward_request_to_llama_cpp_worker(request):
             json=data,
             headers=headers,
             timeout=120,
-            stream=stream
+            stream=exchange.stream
         )
 
-        if response.status_code >= 400 or not stream:
+        if response.status_code >= 400 or not exchange.stream:
             with response:
                 if response.status_code >= 400:
                     raise _llama_server_api_error(response, model_name)
@@ -1972,7 +1972,7 @@ def forward_request_to_llama_cpp_worker(request):
                 content = content.decode("utf-8")
                 content = json.loads(content)
                 logger.debug(f"Llama.cpp original response: {content}")
-                content = adapter.answer(content, model_name)
+                content = exchange.answer(content)
                 logger.debug("Llama.cpp answer to the client: %s", content)
 
                 return content, response.status_code
@@ -2003,7 +2003,7 @@ def forward_request_to_llama_cpp_worker(request):
         def generate_and_release():
             try:
                 with response:
-                    for line in adapter.stream(upstream_lines()):
+                    for line in exchange.answer(upstream_lines()):
                         logger.debug(f"Llama.cpp stream line to the client: {line}")
                         yield f"{line}\n"
             except LlamaServerStreamError as e:

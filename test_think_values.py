@@ -88,7 +88,7 @@ def test_the_unload_runs_before_the_think_check_and_the_load_after_it(server, ma
     manager.unload_when_idle = lambda *args, **kwargs: stops.append(args)
     calls = _model_route_spied(server, monkeypatch, route, handler_name, path,
                                {"model": "m", "think": "bogus", "keep_alive": 0})
-    monkeypatch.setattr(server, "ollama_empty_answer", lambda *args: {})
+    monkeypatch.setattr(server, "ollama_empty_answer", lambda *args, **kwargs: {})
     _, status = getattr(server, route)()
     assert (status, stops, calls["handler"]) == (200, [("m",)], [])
 
