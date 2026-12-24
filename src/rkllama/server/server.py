@@ -20,7 +20,7 @@ from rkllama.api.model_utils import (
     read_modelfile, get_property_modelfile, get_model_full_options, modelfile_context_length, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path
 )
 from rkllama.api.worker import WorkerManager
-from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI, INTERNAL_ERROR_MESSAGE
+from rkllama.api.errors import ApiError, protocol_of, error_body, OPENAI, INTERNAL_ERROR_MESSAGE
 
 import rkllama.config
 
@@ -1222,37 +1222,19 @@ def _unexpected_error_is_500(route):
 @app.route('/v1/completions', methods=['POST'])
 @_unexpected_error_is_500
 def generate_ollama():
-    is_openai_request = request.path.startswith('/v1/completions')
-
     data = _json_object_body()
-
     _require_model_name(data)
     model_name = _request_model_name(data.get('model'))
-
-    # Before the .gguf branch, so on /api/generate a wrong prompt or keep_alive gets a 400 for a
-    # .gguf model too. /v1/completions has no keep_alive (Ollama openai/openai.go, CompletionRequest)
-    zero_keep_alive = False
-    if not is_openai_request:
-        _prompt_text(data)
-        zero_keep_alive = _keep_alive_is_zero(data)
-
     if is_gguf_model(model_name):
         return forward_request_to_llama_cpp_worker(request)
 
-    if is_openai_request:
-       if DEBUG_MODE:
-          logger.debug(f"API OpenAI completions request data: {data}")
-       # Only one text, as in Ollama (openai/openai.go, CompletionRequest). OpenAI also takes a
-       # list of texts and token ids (openapi.yaml, CreateCompletionRequest)
-       _prompt_text(data)
-       include_usage = _include_usage(data)
-       data = openai_to_ollama_generate_request(data)
+    exchange = ROUTES[request.path].rkllm(data, model_name)
+    data = exchange.body
 
     raw = _is_raw(data)
 
     prompt = data.get('prompt')
     system = data.get('system', '')
-    stream = data.get('stream', True)
     images = data.get('images', None)
     
     format_spec = data.get('format')
@@ -1261,9 +1243,8 @@ def generate_ollama():
     if DEBUG_MODE:
         logger.debug(f"API generate request data: {data}")
 
-    # A request for a model that does not exist goes on, so it gets an error and no unload answer
-    if zero_keep_alive and _has_no_prompt(data) and os.path.isdir(_model_dir(model_name)):
-        return _unload_answer(model_name, lambda done_reason: ollama_empty_answer(model_name, done_reason))
+    if exchange.unload:
+        return _unload_answer(model_name, exchange.empty_answer)
 
     if raw and (system or data.get('template') or data.get('context')):
         raise ApiError(400, "raw mode does not support template, system, or context", type="invalid_request_error",
@@ -1279,19 +1260,18 @@ def generate_ollama():
         system = _default_system(model_name) or system
 
     from rkllama.api.server_utils import GenerateEndpointHandler
-    convert = (lambda answer: openai_answer(answer, stream, is_chat=False, include_usage=include_usage)) if is_openai_request else None
     return GenerateEndpointHandler.handle_request(
         model_name=model_name,
         prompt=prompt,
         system=system,
-        stream=stream,
+        stream=exchange.stream,
         format_spec=format_spec,
         options=options,
         enable_thinking=enable_thinking,
         images=images,
         raw=raw,
-        api=OPENAI if is_openai_request else OLLAMA,
-        convert=convert
+        api=protocol_of(request.path),
+        convert=exchange.answer
     )
 
 
@@ -1299,41 +1279,17 @@ def generate_ollama():
 @app.route('/v1/chat/completions', methods=['POST'])
 @_unexpected_error_is_500
 def chat_ollama():
-    is_openai_request = request.path.startswith('/v1/chat/completions')
-        
     data = _json_object_body()
-    
     _require_model_name(data)
     model_name = _request_model_name(data.get('model'))
-
-    # Before the .gguf branch, so a wrong value gets a 400 for a .gguf model too. On
-    # /v1/chat/completions, rkllama ignores the field. Ollama uses it there (openai/openai.go,
-    # ChatCompletionRequest and FromChatRequest)
-    zero_keep_alive = not is_openai_request and _keep_alive_is_zero(data)
-
     if is_gguf_model(model_name):
         return forward_request_to_llama_cpp_worker(request)
-        
-    if is_openai_request:
-       if DEBUG_MODE:
-          logger.debug(f"API OpenAI chat request data: {data}")
-       # An error, not a load as on /api/chat (Ollama middleware/openai.go, ChatMiddleware)
-       messages = data.get('messages')
-       if not isinstance(messages, list) or not messages:
-          raise ApiError(400, "Missing messages", type="invalid_request_error", param="messages")
-       # A string or null, for a message of any role (Ollama openai/openai.go, Message)
-       for message in messages:
-          if isinstance(message, dict) and not isinstance(message.get('reasoning'), (str, type(None))):
-             raise ApiError(400, "reasoning must be a string", type="invalid_request_error", param="messages")
-       think = _think_from_reasoning(data)
-       include_usage = _include_usage(data)
-       data = openai_to_ollama_chat_request(data)
-       if think is not None:
-          data['think'] = think
-    
+
+    exchange = ROUTES[request.path].rkllm(data, model_name)
+    data = exchange.body
+
     messages = data.get('messages', [])
     system = data.get('system', '')
-    stream = data.get('stream', True)
     tools = data.get('tools', None)
 
     format_spec = data.get('format')
@@ -1342,9 +1298,8 @@ def chat_ollama():
     if DEBUG_MODE:
         logger.debug(f"API Ollama chat request data: {data}")
     
-    # A request for a model that does not exist goes on, so it gets an error and no unload answer
-    if zero_keep_alive and _has_no_messages(data) and os.path.isdir(_model_dir(model_name)):
-        return _unload_answer(model_name, lambda done_reason: ollama_empty_answer(model_name, done_reason, is_chat=True))
+    if exchange.unload:
+        return _unload_answer(model_name, exchange.empty_answer)
 
     # After the unload and before the load, like ValidateLegacyThinking in Ollama
     # (server/routes.go, ChatHandler)
@@ -1353,9 +1308,10 @@ def chat_ollama():
     options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
 
     from rkllama.api.server_utils import ChatEndpointHandler
-    # Only a load (Ollama server/routes.go, ChatHandler). On /v1, this request got a 400 above
+    # Only a load (Ollama server/routes.go, ChatHandler)
     if _has_no_messages(data):
-        return ChatEndpointHandler.handle_request(model_name=model_name, messages=None, options=options)
+        return ChatEndpointHandler.handle_request(model_name=model_name, messages=None, options=options,
+                                                  api=protocol_of(request.path), convert=exchange.answer)
 
     # A system message replaces the default only if it is the first message, but then also if it is
     # empty (Ollama server/routes.go, chatMessagesForRequest). The `system` field of the request is
@@ -1388,19 +1344,18 @@ def chat_ollama():
         if DEBUG_MODE:
             logger.debug(f"Using system message: {system}")
     
-    convert = (lambda answer: openai_answer(answer, stream, is_chat=True, include_usage=include_usage)) if is_openai_request else None
     return ChatEndpointHandler.handle_request(
           model_name=model_name,
           messages=messages,
           system=system,
-          stream=stream,
+          stream=exchange.stream,
           format_spec=format_spec,
           options=options,
           tools=tools,
           enable_thinking=enable_thinking,
           images=images,
-          api=OPENAI if is_openai_request else OLLAMA,
-          convert=convert)
+          api=protocol_of(request.path),
+          convert=exchange.answer)
 
 
 if DEBUG_MODE:
@@ -1428,68 +1383,30 @@ if DEBUG_MODE:
 @app.route('/v1/embeddings', methods=['POST'])
 @_unexpected_error_is_500
 def embeddings_ollama():
-    is_openai_request = request.path.startswith('/v1/embeddings')
-    is_legacy_request = request.path == '/api/embeddings'
-
     data = _json_object_body()
-
     _require_model_name(data)
     model_name = _request_model_name(data.get('model'))
-
     if is_gguf_model(model_name):
         return forward_request_to_llama_cpp_worker(request)
-    
-    if is_openai_request:
-       if DEBUG_MODE:
-          logger.debug(f"API OpenAI embedding request data: {data}")
-    
-    truncate = data.get('truncate', True)
-    keep_alive = data.get('keep_alive', False)
-    options = data.get('options', {})
 
     if DEBUG_MODE:
         logger.debug(f"API embedding request data: {data}")
 
-    # /api/embeddings has no dimensions field (Ollama api/types.go, EmbeddingRequest)
-    dimensions = 0 if is_legacy_request else _embed_dimensions(data)
-    encoding_format = _embed_encoding_format(data) if is_openai_request else None
+    exchange = ROUTES[request.path].rkllm(data, model_name)
+    data = exchange.body
 
-    # Can be empty on the two /api routes: then the handler only loads the model (Ollama
-    # server/routes.go, EmbedHandler and EmbeddingsHandler)
-    input_text = _prompt_text(data) if is_legacy_request else _embed_text(data)
-    if is_openai_request:
-        # "" is one empty text. Missing, null and [] are an error (Ollama middleware/openai.go,
-        # EmbeddingsMiddleware)
-        if input_text == "":
-            input_text = [""]
-        if not input_text:
-            raise ApiError(400, "invalid input", type="invalid_request_error", param="input")
-
-    options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
+    options = get_model_full_options(model_name, rkllama.config.get_path("models"), data.get('options', {}))
 
     from rkllama.api.server_utils import EmbedEndpointHandler
-
-    def to_openai(answer):
-        response, code = answer
-        return (handle_ollama_embedding_response(response, encoding_format) if code == 200 else response), code
-
-    def to_legacy(answer):
-        # One vector and no other field (Ollama api/types.go, EmbeddingResponse)
-        response, code = answer
-        if code == 200:
-            embeddings = json.loads(response.get_data())["embeddings"]
-            response = jsonify({"embedding": embeddings[0] if embeddings else []})
-        return response, code
-
     return EmbedEndpointHandler.handle_request(
         model_name=model_name,
-        input_text=input_text,
-        truncate=truncate,
-        dimensions=dimensions,
-        keep_alive=keep_alive,
+        input_text=data['input'],
+        truncate=data.get('truncate', True),
+        dimensions=data['dimensions'],
+        keep_alive=data.get('keep_alive', False),
         options=options,
-        api=OPENAI if is_openai_request else OLLAMA,
-        convert=to_openai if is_openai_request else to_legacy if is_legacy_request else None
+        api=protocol_of(request.path),
+        convert=exchange.answer
     )
 
 
@@ -1774,20 +1691,115 @@ class Exchange:
     for each request, so the two functions can use the fields of the request. Errors of the backend do
     not go through them."""
     body: dict
-    # Whether the client gets a stream
+    # Whether the client gets a stream. llama-server reads only the ``stream`` of ``body``, so for a
+    # .gguf model both must be equal
     stream: bool = False
-    # Answer of the backend -> answer of the route. For llama-server: the JSON, or with ``stream`` an
-    # iterable of all lines. The lines are without the newline, and the proxy adds one to each line
+    # Answer of the backend -> answer of the route. For an endpoint handler: a (Response, status) tuple,
+    # or with ``stream`` also a Response. A tuple with ``stream`` means that the request only loaded the
+    # model (status 200) or that the client left before the first token (499). For llama-server: the
+    # JSON, or with ``stream`` an iterable of all lines. The lines are without the newline, and the
+    # proxy adds one to each line
     answer: Callable = lambda answer: answer
-    # done_reason -> answer of the route. If set, the request only loads the model, because it has no
-    # prompt, messages or input (Ollama server/routes.go, GenerateHandler, ChatHandler, EmbedHandler
-    # and EmbeddingsHandler), and ``body``, ``stream`` and ``answer`` have no effect. None: the request
-    # goes to the backend
+    # done_reason -> answer of the route, for a request that only loads the model, or unloads it with
+    # ``unload``, because it has no prompt, messages or input (Ollama server/routes.go, GenerateHandler,
+    # ChatHandler, EmbedHandler and EmbeddingsHandler). The backend does not get ``body``, and
+    # ``stream`` and ``answer`` have no effect. None: the request goes to the backend. For an .rkllm
+    # model it has an effect only with ``unload``. The endpoint handler answers a load itself, and that
+    # answer goes through ``answer``
     empty_answer: Optional[Callable] = None
     # Unload the model instead of the load (GenerateHandler and ChatHandler). ``empty_answer`` must
     # then return JSON data, not a Response
     unload: bool = False
 
+
+# The endpoint handlers of server_utils.py take the fields of Ollama
+
+def _generate_to_rkllm(data, model_name):
+    _prompt_text(data)
+    # A model that does not exist goes on to the handler, so the request gets an error
+    if _keep_alive_is_zero(data) and _has_no_prompt(data) and os.path.isdir(_model_dir(model_name)):
+        return Exchange(data, empty_answer=lambda done_reason: ollama_empty_answer(model_name, done_reason), unload=True)
+    return Exchange(data, stream=data.get('stream', True))
+
+
+def _chat_to_rkllm(data, model_name):
+    # As in _generate_to_rkllm
+    if _keep_alive_is_zero(data) and _has_no_messages(data) and os.path.isdir(_model_dir(model_name)):
+        return Exchange(data, empty_answer=lambda done_reason: ollama_empty_answer(model_name, done_reason, is_chat=True),
+                        unload=True)
+    return Exchange(data, stream=data.get('stream', True))
+
+
+def _completions_to_rkllm(data, model_name):
+    if DEBUG_MODE:
+        logger.debug(f"API OpenAI completions request data: {data}")
+    # Only one text, as in Ollama (openai/openai.go, CompletionRequest, which has no keep_alive). OpenAI
+    # also takes a list of texts and token ids (openapi.yaml, CreateCompletionRequest)
+    _prompt_text(data)
+    include_usage = _include_usage(data)
+    data = openai_to_ollama_generate_request(data)
+    stream = data.get('stream', True)
+    return Exchange(data, stream=stream,
+                    answer=lambda answer: openai_answer(answer, stream, is_chat=False, include_usage=include_usage))
+
+
+def _chat_completions_to_rkllm(data, model_name):
+    """Ignores `keep_alive`. Ollama uses it (openai/openai.go, ChatCompletionRequest and
+    FromChatRequest)."""
+    if DEBUG_MODE:
+        logger.debug(f"API OpenAI chat request data: {data}")
+    # An error, not a load as on /api/chat (Ollama middleware/openai.go, ChatMiddleware)
+    messages = data.get('messages')
+    if not isinstance(messages, list) or not messages:
+        raise ApiError(400, "Missing messages", type="invalid_request_error", param="messages")
+    # A string or null, for a message of any role (Ollama openai/openai.go, Message)
+    for message in messages:
+        if isinstance(message, dict) and not isinstance(message.get('reasoning'), (str, type(None))):
+            raise ApiError(400, "reasoning must be a string", type="invalid_request_error", param="messages")
+    think = _think_from_reasoning(data)
+    include_usage = _include_usage(data)
+    data = openai_to_ollama_chat_request(data)
+    if think is not None:
+        data['think'] = think
+    stream = data.get('stream', True)
+    return Exchange(data, stream=stream,
+                    answer=lambda answer: openai_answer(answer, stream, is_chat=True, include_usage=include_usage))
+
+
+def _embed_to_rkllm(data, model_name):
+    return Exchange(dict(data, dimensions=_embed_dimensions(data), input=_embed_text(data)))
+
+
+def _legacy_embed_to_rkllm(data, model_name):
+    def answer(result):
+        # One vector and no other field (Ollama api/types.go, EmbeddingResponse)
+        response, code = result
+        embeddings = json.loads(response.get_data())["embeddings"]
+        return jsonify({"embedding": embeddings[0] if embeddings else []}), code
+
+    # /api/embeddings has no dimensions field (Ollama api/types.go, EmbeddingRequest)
+    return Exchange(dict(data, dimensions=0, input=_prompt_text(data)), answer=answer)
+
+
+def _embeddings_to_rkllm(data, model_name):
+    dimensions = _embed_dimensions(data)
+    encoding_format = _embed_encoding_format(data)
+    text = _embed_text(data)
+    # "" is one empty text. Missing, null and [] are an error (Ollama middleware/openai.go,
+    # EmbeddingsMiddleware)
+    if text == "":
+        text = [""]
+    if not text:
+        raise ApiError(400, "invalid input", type="invalid_request_error", param="input")
+
+    def answer(result):
+        response, code = result
+        return handle_ollama_embedding_response(response, encoding_format), code
+
+    return Exchange(dict(data, dimensions=dimensions, input=text), answer=answer)
+
+
+# llama-server takes the fields of OpenAI
 
 def _openai_to_llama_server(data, model_name):
     return Exchange(data, stream=data.get("stream", False))
@@ -1808,19 +1820,24 @@ def _completions_to_llama_server(data, model_name):
 
 
 def _chat_to_llama_server(data, model_name):
+    # Before the test for messages, because a wrong keep_alive is always a 400
+    unload = _keep_alive_is_zero(data)
     if _has_no_messages(data):
         return Exchange(data, empty_answer=lambda done_reason: ollama_empty_answer(model_name, done_reason, is_chat=True),
-                        unload=_keep_alive_is_zero(data))
+                        unload=unload)
     stream = data.get("stream", False)
     return Exchange(ollama_to_openai_chat(data), stream=stream,
                     answer=_openai_to_ollama_stream if stream else openai_to_ollama_response)
 
 
 def _generate_to_llama_server(data, model_name):
-    if _has_no_prompt(data):
+    prompt = _prompt_text(data)
+    # Before the test for a prompt, because a wrong keep_alive is always a 400
+    unload = _keep_alive_is_zero(data)
+    if not prompt:
         return Exchange(data, empty_answer=lambda done_reason: ollama_empty_answer(model_name, done_reason),
-                        unload=_keep_alive_is_zero(data))
-    message = {"role": "user", "content": data.get("prompt")}
+                        unload=unload)
+    message = {"role": "user", "content": prompt}
     if data.get("images"):
         message["images"] = data["images"]
     stream = data.get("stream", False)
@@ -1851,8 +1868,9 @@ def _legacy_embed_to_llama_server(data, model_name):
 
 @dataclass(frozen=True)
 class RouteTranslators:
-    """The translators of one route: (client body, model name) -> Exchange. They run before the model
-    loads, so they can raise an ApiError 400."""
+    """The translators of one route, one for each backend: (client body, model name) -> Exchange. They
+    run before the model loads, so they can raise an ApiError 400."""
+    rkllm: Callable
     # The proxy sets the `model` of the body to the name of the .gguf file
     llama_server: Callable
     # Endpoint of llama-server that gets the body
@@ -1860,13 +1878,13 @@ class RouteTranslators:
 
 
 ROUTES = {
-    "/api/chat": RouteTranslators(_chat_to_llama_server, "/v1/chat/completions"),
-    "/api/generate": RouteTranslators(_generate_to_llama_server, "/v1/chat/completions"),
-    "/api/embed": RouteTranslators(_embed_to_llama_server, "/v1/embeddings"),
-    "/api/embeddings": RouteTranslators(_legacy_embed_to_llama_server, "/v1/embeddings"),
-    "/v1/chat/completions": RouteTranslators(_openai_to_llama_server, "/v1/chat/completions"),
-    "/v1/completions": RouteTranslators(_completions_to_llama_server, "/v1/completions"),
-    "/v1/embeddings": RouteTranslators(_openai_to_llama_server, "/v1/embeddings"),
+    "/api/chat": RouteTranslators(_chat_to_rkllm, _chat_to_llama_server, "/v1/chat/completions"),
+    "/api/generate": RouteTranslators(_generate_to_rkllm, _generate_to_llama_server, "/v1/chat/completions"),
+    "/api/embed": RouteTranslators(_embed_to_rkllm, _embed_to_llama_server, "/v1/embeddings"),
+    "/api/embeddings": RouteTranslators(_legacy_embed_to_rkllm, _legacy_embed_to_llama_server, "/v1/embeddings"),
+    "/v1/chat/completions": RouteTranslators(_chat_completions_to_rkllm, _openai_to_llama_server, "/v1/chat/completions"),
+    "/v1/completions": RouteTranslators(_completions_to_rkllm, _completions_to_llama_server, "/v1/completions"),
+    "/v1/embeddings": RouteTranslators(_embeddings_to_rkllm, _openai_to_llama_server, "/v1/embeddings"),
 }
 
 
@@ -1904,10 +1922,6 @@ class LlamaServerStreamError(Exception):
 def forward_request_to_llama_cpp_worker(request):
     """Answer a request for a .gguf model through its llama-server, and load the model first if needed.
     The caller has checked that the body is a JSON object with a valid model name."""
-    if not rkllama.config.get_path("llamacpp"):
-        logger.error("llama-server bin directory not exists defined")
-        raise ApiError(500, "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server")
-    
     data = request.get_json(force=True)
     model_name = _request_model_name(data.get('model'))
     if DEBUG_MODE:
@@ -1915,6 +1929,10 @@ def forward_request_to_llama_cpp_worker(request):
 
     route = ROUTES[request.path]
     exchange = route.llama_server(data, model_name)
+
+    if not rkllama.config.get_path("llamacpp"):
+        logger.error("llama-server bin directory not exists defined")
+        raise ApiError(500, "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server")
 
     if exchange.unload:
         return _unload_answer(model_name, exchange.empty_answer)

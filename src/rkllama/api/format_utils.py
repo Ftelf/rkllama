@@ -303,7 +303,7 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
 
     # As Ollama (openai/openai.go, FromChatRequest): the thinking of a /v1 message comes from
     # "reasoning". A "thinking" key has no effect, because the type Message has no such field.
-    # chat_ollama already rejected a "reasoning" that is not a string or null
+    # _chat_completions_to_rkllm already rejected a "reasoning" that is not a string or null
     for message in ollama_payload["messages"]:
         if not isinstance(message, dict):
             continue

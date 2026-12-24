@@ -146,6 +146,19 @@ def test_an_invalid_keep_alive_is_400_before_any_load_or_unload(ask, path, with_
     assert ask.manager.events == []
 
 
+@pytest.mark.parametrize("path, body", [
+    ("/api/generate", {"prompt": 5}),
+    ("/api/generate", {"prompt": "q", "keep_alive": "abc"}),
+    ("/api/chat", {"messages": [{"role": "user", "content": "q"}], "keep_alive": "abc"}),
+], ids=["prompt", "generate-keep-alive", "chat-keep-alive"])
+def test_a_wrong_field_for_a_gguf_model_is_400_also_without_llamacpp(monkeypatch, tmp_path, path, body):
+    import rkllama.config
+    ask = _client(monkeypatch, tmp_path, gguf=True)
+    monkeypatch.setattr(rkllama.config, "get_path", lambda key: None if key == "llamacpp" else str(tmp_path))
+    assert ask(path, body)[0] == 400
+    assert ask.manager.events == []
+
+
 @pytest.mark.parametrize("path, text", [("/api/generate", {"prompt": "q"}),
                                         ("/api/chat", {"messages": [{"role": "user", "content": "q"}]})])
 @pytest.mark.parametrize("keep_alive", [0, "5m"])
@@ -289,3 +302,15 @@ def test_v1_chat_without_messages_stays_400_and_ignores_keep_alive(monkeypatch, 
     ask = _client(monkeypatch, tmp_path)
     status, body = ask("/v1/chat/completions", {"messages": [], "keep_alive": keep_alive})
     assert (status, json.loads(body)["error"]["message"], ask.manager.events) == (400, "Missing messages", [])
+
+
+def test_v1_chat_with_messages_ignores_a_bad_keep_alive(monkeypatch, tmp_path):
+    ask = _client(monkeypatch, tmp_path)
+    status, _ = ask("/v1/chat/completions", {"messages": [{"role": "user", "content": "q"}], "keep_alive": "bad"})
+    assert (status, ask.manager.events) == (200, LOADED)
+
+
+@pytest.mark.parametrize("path", ["/api/generate", "/api/chat"])
+def test_an_unload_uses_the_model_name_without_the_namespace(ask, path):
+    status, _ = ask(path, {"model": f"library/{MODEL}", "keep_alive": 0})
+    assert (status, ask.manager.events) == (200, UNLOADED)
