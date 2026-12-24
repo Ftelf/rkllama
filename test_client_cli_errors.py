@@ -1,4 +1,5 @@
 import importlib.util
+import inspect
 import os
 import sys
 import types
@@ -148,9 +149,31 @@ def test_run_with_one_model_loads_and_chats(client, monkeypatch):
     assert loaded == ["m", ("chat", "m")]
 
 
+def _plain_output(client, capsys):
+    return client.re.sub(r"\033\[[0-9;]*m", "", capsys.readouterr().out)
+
+
 def test_help_shows_four_part_pull_form(client, capsys):
     client.print_help()
-    assert "pull username/repo_id/model_file.rkllm/custom_model_name" in capsys.readouterr().out
+    assert "pull [<owner>/<repo>/<file>/<model_name>] " in _plain_output(client, capsys)
+
+
+def test_help_shows_the_commands_of_main_and_their_required_model_name(client, monkeypatch, capsys):
+    client.print_help()
+    in_help = dict(client.re.findall(r"^(\w+)(.*?) +: ", _plain_output(client, capsys), client.re.M))
+    accepted = set(client.re.findall(r'command == "(\w+)"', inspect.getsource(client.main)))
+    # serve calls a script that does not exist
+    assert set(in_help) == accepted - {"serve"}
+
+    monkeypatch.setattr(client, "check_status", lambda: 200)
+    for name in ("list_models", "list_running_models", "update"):
+        monkeypatch.setattr(client, name, lambda: None)
+    monkeypatch.setattr(client, "pull_model", lambda model: None)
+    for command, argument in in_help.items():
+        monkeypatch.setattr(sys, "argv", ["rkllama_client", command])
+        client.main()
+        needs_model = "You must specify the model name" in capsys.readouterr().out
+        assert (argument == " <model_name>") == needs_model, command
 
 
 USAGE = {"prompt_tokens": 8, "completion_tokens": 5, "total_tokens": 13}

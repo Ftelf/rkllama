@@ -168,7 +168,23 @@ rkllama_client help
 ```
 
 **Output:**
-![Image](./documentation/ressources/commands.png)
+```
+Available commands:
+help                     : Displays this help menu.
+update                   : Checks for available updates and upgrades.
+list                     : Lists all available models on the server.
+info <model_name>        : Show informations for a specific model.
+pull [<owner>/<repo>/<file>/<model_name>] : Downloads a model via a file from Hugging Face. Asks for each part if you give none.
+rm <model_name>          : Remove the model.
+load <model_name>        : Loads a specific model.
+unload <model_name>      : Unloads a specific model.
+ps                       : List running models in the server.
+run <model_name>         : Enters conversation mode with the model.
+Options:
+--host=<host>            : Host of the server (default: 127.0.0.1).
+--port=<port>            : Port of the server (default: the port in the configuration).
+To start the server, run rkllama_server.
+```
 
 2. See the available models
 ```bash
