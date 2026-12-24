@@ -238,6 +238,31 @@ def test_route_answers_as_on_main(monkeypatch, tmp_path, caplog, endpoint, api, 
 
 
 @pytest.mark.parametrize("endpoint", ["chat", "generate"])
+def test_an_api_request_without_stream_gets_a_stream(monkeypatch, tmp_path, endpoint):
+    """Ollama docs/api.md: "stream": false turns the stream off."""
+    server, _ = _route(monkeypatch, tmp_path, ScriptedManager(["a", "b"], "finished"))
+    function, path, _ = ROUTES[endpoint]
+    body = _request(endpoint, True)
+    del body["stream"]
+    monkeypatch.setattr(server, "request", FakeRequest(path, body))
+    status, answer, _, _ = _answer(getattr(server, function)())
+    assert status == 200
+    assert [json.loads(line)["done"] for line in answer.splitlines()] == [False, False, True]
+
+
+@pytest.mark.parametrize("endpoint", ["chat", "generate"])
+def test_a_v1_request_without_stream_gets_one_json_object(monkeypatch, tmp_path, endpoint):
+    """OpenAI openapi.yaml, CreateChatCompletionRequest and CreateCompletionRequest: the default is false."""
+    server, _ = _route(monkeypatch, tmp_path, ScriptedManager(["a", "b"], "finished"))
+    function, _, path = ROUTES[endpoint]
+    body = _request(endpoint, True)
+    del body["stream"]
+    monkeypatch.setattr(server, "request", FakeRequest(path, body))
+    status, answer, _, _ = _answer(getattr(server, function)())
+    assert (status, json.loads(answer)["choices"][0]["finish_reason"]) == (200, "stop")
+
+
+@pytest.mark.parametrize("endpoint", ["chat", "generate"])
 def test_v1_stream_whose_client_left_before_the_first_token_answers_499_unconverted(
         monkeypatch, tmp_path, caplog, endpoint):
     caplog.set_level(logging.INFO, logger="rkllama.request")
@@ -284,9 +309,10 @@ class EmbedWorker(EmbeddingManager):
         self.vector = vector
         self.texts = []
 
-    def embedding(self, model_name, text, *args, **kwargs):
+    def embedding(self, model_name, text, prompt_cache_file, options, **kwargs):
         self.texts.append(text)
-        pipe = super().embedding(model_name, text, *args, **kwargs)
+        self.options = options
+        pipe = super().embedding(model_name, text, prompt_cache_file, options, **kwargs)
         pipe.recv = lambda: {"embedding": types.SimpleNamespace(tolist=lambda: list(self.vector)), "num_tokens": 3}
         return pipe
 
@@ -309,6 +335,14 @@ def _assert_400_before_the_load(monkeypatch, server, worker, body, param):
     assert (status, json.loads(response.response)) == (400, body)
     assert (info.value.type, info.value.param) == ("invalid_request_error", param)
     assert (looked_up, worker.loads) == ([], [])
+
+
+@pytest.mark.parametrize("path, text", [("/api/embed", {"input": "a"}), ("/api/embeddings", {"prompt": "a"}),
+                                        ("/v1/embeddings", {"input": "a"})])
+def test_embed_passes_the_options_of_the_request_on(monkeypatch, tmp_path, path, text):
+    server, worker = _embed(monkeypatch, tmp_path, path, {"options": {"num_ctx": 512}, **text})
+    server.embeddings_ollama()
+    assert worker.options == {"num_ctx": 512}
 
 
 @pytest.mark.parametrize("text", [[1212, 318], [[1212], [318]], ["a", 5], 5, 0, False, {}, {"text": "a"}],
