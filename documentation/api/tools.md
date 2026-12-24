@@ -421,7 +421,7 @@ curl -X POST http://localhost:8080/api/chat \
 For detailed tool calling logs:
 
 ```bash
-rkllama serve --debug
+rkllama_server --debug
 ```
 
 This provides detailed logs showing:

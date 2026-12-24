@@ -214,3 +214,13 @@ def test_a_verbose_answer_without_timings_shows_the_tokens_and_no_speed(client, 
     body, out = _send(client, monkeypatch, capsys, FakeResponse(body=answer), False, True)
     assert "stream_options" not in body
     assert "5  (total: 13)" in out and "Tokens/sec" not in out
+
+
+def test_a_command_without_a_server_names_the_command_that_starts_it(client, monkeypatch, capsys):
+    monkeypatch.setattr(client, "check_status", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["rkllama_client", "list"])
+    with pytest.raises(SystemExit):
+        client.main()
+    out = capsys.readouterr().out
+    assert "Server not started" in out
+    assert "rkllama_server" in out

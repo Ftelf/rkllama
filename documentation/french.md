@@ -55,33 +55,32 @@ git clone https://github.com/notpunchnox/rkllama
 cd rkllama
 ```
 
-2. Installez RKLLama :
+2. Installez RKLLama (environnement virtuel recommandé, par exemple conda, uv ou venv) :
 ```bash
-chmod +x setup.sh
-sudo ./setup.sh
+python -m pip install .
 ```
-**Résultat :**
-![Image](./ressources/setup.png)
 
 ## Utilisation
 
 ### Démarrer le serveur
-*La virtualisation avec `conda` démarre automatiquement, ainsi que le réglage de la fréquence du NPU.*  
+*Si le serveur démarre en tant que root, il règle la fréquence du NPU.*
 1. Lancez le serveur :
 ```bash
-rkllama serve
+rkllama_server --models <dossier_des_modèles>
 ```
+Donnez `<dossier_des_modèles>` comme chemin absolu.
+
 **Résultat :**
 ![Image](./ressources/server.png)
 
 ### Démarrer le client
 1. Commande pour lancer le client :
 ```bash
-rkllama
+rkllama_client
 ```
 ou 
 ```bash
-rkllama help
+rkllama_client help
 ```
 **Résultat :**
 ```
@@ -104,14 +103,14 @@ To start the server, run rkllama_server.
 
 2. Voir les modèles disponibles :
 ```bash
-rkllama list
+rkllama_client list
 ```
 **Résultat :**
 ![Image](./ressources/list.png)
 
 3. Exécuter un modèle :
 ```bash
-rkllama run <nom_du_modèle>
+rkllama_client run <nom_du_modèle>
 ```
 **Résultat :**
 ![Image](./ressources/launch_chat.png)
@@ -121,19 +120,20 @@ Ensuite, commencez à discuter *( **mode verbeux** : affiche l'historique format
 
 ## Ajouter un modèle (`fichier.rkllm`)
 
-### **Utiliser la commande `rkllama pull`**
+### **Utiliser la commande `rkllama_client pull`**
 Vous pouvez télécharger et installer un modèle depuis la plateforme Hugging Face avec la commande suivante :
 
 ```bash
-rkllama pull nom_utilisateur/id_repo/fichier_modele.rkllm
+rkllama_client pull nom_utilisateur/id_repo/fichier_modele.rkllm/nom_personnalise_modele
 ```
 
 Sinon, vous pouvez exécuter la commande de manière interactive :
 
 ```bash
-rkllama pull
+rkllama_client pull
 ID du dépôt (exemple : punchnox/Tinnyllama-1.1B-rk3588-rkllm-1.1.4) : <votre réponse>
 Fichier (exemple : TinyLlama-1.1B-Chat-v1.0-rk3588-w8a8-opt-0-hybrid-ratio-0.5.rkllm) : <votre réponse>
+Nom personnalisé du modèle (exemple : tinyllama-chat:1.1b) : <votre réponse>
 ```
 
 Cela téléchargera automatiquement le fichier modèle spécifié et le préparera pour une utilisation avec RKLLAMA.

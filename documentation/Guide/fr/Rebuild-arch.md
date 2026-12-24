@@ -41,7 +41,7 @@ Avant la mise à jour, l'organisation était la suivante :
 Pour remettre en place la nouvelle architecture, il vous suffit d'exécuter la commande suivante :
 
 ```bash
-rkllama list
+rkllama_client list
 ```
 
 Cette commande va :
@@ -58,24 +58,33 @@ Si vous rencontrez l'erreur suivante lors du lancement d'un modèle :
 - Modelfile not found in 'model_name' directory.
 ```
 
-Vous devrez alors lancer le modèle avec la commande suivante :
+Créez le fichier `Modelfile` dans le dossier du modèle (voir « Exemple »). `FROM` est le nom du fichier `.rkllm` et `HUGGINGFACE_PATH` est un dépôt HuggingFace. Lancez ensuite le modèle à nouveau :
 
 ```bash
-rkllama run modelname file.rkllm huggingface_repo
+rkllama_client run model_name
 ```
 
 ### Remarques :
-- **huggingface_repo** : Le dépôt HuggingFace est écrit dans le Modelfile comme `HUGGINGFACE_PATH`, qui reste obligatoire même quand le dossier du modèle contient un dossier `tokenizer/`. Au premier chargement, le tokenizer et le chattemplate y sont téléchargés une seule fois et enregistrés dans `tokenizer/` à l'intérieur du dossier du modèle. Quand ce dossier existe, il est utilisé à la place du téléchargement et aucune connexion internet n'est nécessaire (voir le README). Vous pouvez utiliser un dépôt différent de celui du modèle, à condition que le tokenizer corresponde et que le chattemplate convienne à vos besoins.
-- Pour la version quantisée du modèle `Qwen2.5-3B`, vous pouvez utiliser le dépôt officiel comme **huggingface_repo** (exemple : [https://huggingface.co/Qwen/Qwen2.5-3B](https://huggingface.co/Qwen/Qwen2.5-3B)).
+- **HUGGINGFACE_PATH** : Le dépôt HuggingFace est obligatoire même quand le dossier du modèle contient un dossier `tokenizer/`. Au premier chargement, le tokenizer et le chattemplate y sont téléchargés une seule fois et enregistrés dans `tokenizer/` à l'intérieur du dossier du modèle. Quand ce dossier existe, il est utilisé à la place du téléchargement et aucune connexion internet n'est nécessaire (voir le README). Vous pouvez utiliser un dépôt différent de celui du modèle, à condition que le tokenizer corresponde et que le chattemplate convienne à vos besoins.
+- Pour la version quantisée du modèle `Qwen2.5-3B`, vous pouvez utiliser le dépôt officiel comme **HUGGINGFACE_PATH** (exemple : [https://huggingface.co/Qwen/Qwen2.5-3B](https://huggingface.co/Qwen/Qwen2.5-3B)).
 
 ---
 
-## Exemple de Commande
+## Exemple
 
-Pour un modèle tel que [deepseek-llm-7b-chat-rk3588-1.1.1](https://huggingface.co/c01zaut/deepseek-llm-7b-chat-rk3588-1.1.1), la commande pourrait ressembler à :
+Pour un modèle tel que [deepseek-llm-7b-chat-rk3588-1.1.1](https://huggingface.co/c01zaut/deepseek-llm-7b-chat-rk3588-1.1.1), créez le fichier `~/RKLLAMA/models/deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5/Modelfile` avec ce contenu :
+
+```env
+FROM="deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5.rkllm"
+HUGGINGFACE_PATH="c01zaut/deepseek-llm-7b-chat-rk3588-1.1.1"
+SYSTEM=""
+TEMPERATURE=1.0
+```
+
+Lancez ensuite le modèle :
 
 ```bash
-rkllama run deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5 deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5.rkllm c01zaut/deepseek-llm-7b-chat-rk3588-1.1.1
+rkllama_client run deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5
 ```
 
 Les logs du serveur afficheront :
@@ -85,22 +94,13 @@ FROM: deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5.rkllm
 HuggingFace Path: c01zaut/deepseek-llm-7b-chat-rk3588-1.1.1
 ```
 
-Le **Modelfile** sera initialisé avec les valeurs suivantes :
-
-```env
-FROM="deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5.rkllm"
-HUGGINGFACE_PATH="c01zaut/deepseek-llm-7b-chat-rk3588-1.1.4"
-SYSTEM=""
-TEMPERATURE=1.0
-```
-
 ---
 
 ## En Résumé
 
 - **Nouvelle organisation** : Chaque modèle dispose désormais de son propre dossier avec un Modelfile et le fichier `.rkllm` à l'intérieur.
-- **Mise à jour automatique** : La commande `rkllama list` recrée l'arborescence pour les modèles existants.
-- **Création du Modelfile** : Si le Modelfile n'est pas présent, utilisez la commande `rkllama run modelname file.rkllm huggingface_repo` pour le générer (cette opération est nécessaire une seule fois pour chaque modèle mis à jour).
+- **Mise à jour automatique** : La commande `rkllama_client list` recrée l'arborescence pour les modèles existants.
+- **Création du Modelfile** : Si le Modelfile n'est pas présent, créez-le dans le dossier du modèle (cette opération est nécessaire une seule fois pour chaque modèle mis à jour).
 - **Intégration avec HuggingFace** : Le tokenizer et le chattemplate proviennent du dossier `tokenizer/` du modèle quand il existe ; sinon ils sont téléchargés une seule fois depuis le chemin HuggingFace et enregistrés dans ce dossier. `HUGGINGFACE_PATH` est obligatoire dans les deux cas.
   
 Prenez en compte ces informations si vous avez des modèles installés avant la version 0.0.3.

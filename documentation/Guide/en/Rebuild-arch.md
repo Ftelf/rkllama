@@ -41,7 +41,7 @@ Before the update, the structure was as follows:
 To set up the new architecture, simply run the following command:
 
 ```bash
-rkllama list
+rkllama_client list
 ```
 
 This command will:
@@ -58,24 +58,33 @@ If you encounter the following error when launching a model:
 - Modelfile not found in 'model_name' directory.
 ```
 
-You will need to launch the model using the following command:
+Create the file `Modelfile` in the folder of the model (see "Example"). `FROM` is the name of the `.rkllm` file and `HUGGINGFACE_PATH` is a HuggingFace repository. Then launch the model again:
 
 ```bash
-rkllama run modelname file.rkllm huggingface_repo
+rkllama_client run model_name
 ```
 
 ### Notes:
-- **huggingface_repo**: The HuggingFace repository is written into the Modelfile as `HUGGINGFACE_PATH`, which is required even when the model directory has a `tokenizer/` directory. On the first load the tokenizer and chattemplate are downloaded from it once and saved in `tokenizer/` inside the model directory. When that directory exists, it is used instead of the download and no internet connection is needed (see the README). You can use a repository different from that of the model, as long as the tokenizer is compatible and the chattemplate meets your needs.
-- For the quantized version of the `Qwen2.5-3B` model, you can use the official repository as the **huggingface_repo** (example: [https://huggingface.co/Qwen/Qwen2.5-3B](https://huggingface.co/Qwen/Qwen2.5-3B)).
+- **HUGGINGFACE_PATH**: The HuggingFace repository is required even when the model directory has a `tokenizer/` directory. On the first load the tokenizer and chattemplate are downloaded from it once and saved in `tokenizer/` inside the model directory. When that directory exists, it is used instead of the download and no internet connection is needed (see the README). You can use a repository different from that of the model, as long as the tokenizer is compatible and the chattemplate meets your needs.
+- For the quantized version of the `Qwen2.5-3B` model, you can use the official repository as the **HUGGINGFACE_PATH** (example: [https://huggingface.co/Qwen/Qwen2.5-3B](https://huggingface.co/Qwen/Qwen2.5-3B)).
 
 ---
 
-## Example Command
+## Example
 
-For a model such as [deepseek-llm-7b-chat-rk3588-1.1.1](https://huggingface.co/c01zaut/deepseek-llm-7b-chat-rk3588-1.1.1), the command might look like this:
+For a model such as [deepseek-llm-7b-chat-rk3588-1.1.1](https://huggingface.co/c01zaut/deepseek-llm-7b-chat-rk3588-1.1.1), create the file `~/RKLLAMA/models/deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5/Modelfile` with this content:
+
+```env
+FROM="deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5.rkllm"
+HUGGINGFACE_PATH="c01zaut/deepseek-llm-7b-chat-rk3588-1.1.1"
+SYSTEM=""
+TEMPERATURE=1.0
+```
+
+Then launch the model:
 
 ```bash
-rkllama run deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5 deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5.rkllm c01zaut/deepseek-llm-7b-chat-rk3588-1.1.1
+rkllama_client run deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5
 ```
 
 The server logs will display:
@@ -85,22 +94,13 @@ FROM: deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5.rkllm
 HuggingFace Path: c01zaut/deepseek-llm-7b-chat-rk3588-1.1.1
 ```
 
-The **Modelfile** will be initialized with the following values:
-
-```env
-FROM="deepseek-llm-7b-chat-rk3588-w8a8-opt-0-hybrid-ratio-0.5.rkllm"
-HUGGINGFACE_PATH="c01zaut/deepseek-llm-7b-chat-rk3588-1.1.4"
-SYSTEM=""
-TEMPERATURE=1.0
-```
-
 ---
 
 ## In Summary
 
 - **New Organization**: Each model now has its own folder containing a Modelfile and the `.rkllm` file.
-- **Automatic Update**: The `rkllama list` command reorganizes the directory structure for existing models.
-- **Modelfile Creation**: If the Modelfile is missing, use the command `rkllama run modelname file.rkllm huggingface_repo` to generate it (this step is required only once for each updated model).
+- **Automatic Update**: The `rkllama_client list` command reorganizes the directory structure for existing models.
+- **Modelfile Creation**: If the Modelfile is missing, create it in the folder of the model (this step is required only once for each updated model).
 - **HuggingFace Integration**: The tokenizer and chattemplate come from the model's `tokenizer/` directory when it exists, otherwise they are downloaded once from the HuggingFace path and saved there. `HUGGINGFACE_PATH` is required in either case.
 
 Please take note of these changes if you have models installed prior to version 0.0.3.

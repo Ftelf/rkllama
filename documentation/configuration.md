@@ -61,15 +61,23 @@ Special environment variables:
 
 ## Command-line Arguments
 
-RKLLAMA supports command-line arguments with the highest priority:
+The command-line arguments of `rkllama_server` have the highest priority:
 
 ```bash
-# Load specific configuration file
-python -m rkllama --config /path/to/config.ini
-
-# Set server section values
-python -m rkllama --server_port 8080 --server_debug
+rkllama_server --port 8080 --debug --models /opt/models --processor rk3588 --llamacpp /opt/rk-llama.cpp/build/bin
 ```
+
+Each argument is optional and sets one key:
+
+| Argument | Section | Key |
+|---|---|---|
+| `--port <port>` | `[server]` | `port` |
+| `--debug` | `[server]` | `debug` (sets it to `true`) |
+| `--models <dir>` | `[paths]` | `models` |
+| `--processor <rk3588 or rk3576>` | `[platform]` | `processor` |
+| `--llamacpp <dir>` | `[paths]` | `llamacpp` (the folder with the `llama-server` executable) |
+
+There is no argument for the other keys. Set them with an environment variable `RKLLAMA_<SECTION>_<KEY>` (see "Environment Variables") or in a configuration file.
 
 ## Using the Configuration API
 
