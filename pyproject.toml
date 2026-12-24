@@ -10,7 +10,8 @@ description = "Ollama alternative for Rockchip NPU"
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
-    "Flask==2.3.2",
+    "Flask==2.3.3",
+    "Werkzeug==3.1.9",
     "requests==2.31.0",
     "huggingface_hub==0.35.1",
     "transformers==4.57.6",
