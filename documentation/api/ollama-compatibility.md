@@ -337,6 +337,7 @@ For an `.rkllm` model, the speed of each finished chat and generate request is a
 `POST /v1/images/generations` works with the RKNN models of the README section "For Image Generation Installation". It reads these fields:
 
 - `model` and `prompt`.
+- `size`: `<width>x<height>` in pixels, as in the OpenAI API. The default is `512x512`. It must be a resolution that the model was converted for (see the README section).
 - `seed`: a rkllama field, an integer. The image with the index `i` (from 0) uses the seed `(seed + i) % 2^32`, so you can generate each image of a request again alone. Without `seed`, or with `null`, rkllama takes a random seed below 2^32.
 - `num_inference_steps` (default 4) and `guidance_scale` (default 7.5): rkllama fields.
 

@@ -207,3 +207,8 @@ def test_the_seed_sets_the_first_latents_and_the_noise_between_the_steps(pipelin
     seen = pipeline(seed=7)
     assert seen["generator"] == ("RandomState", 7)
     assert seen["torch_seed"] == 7
+
+
+def test_the_size_is_width_x_height(pipeline):
+    seen = pipeline(size="768x512")
+    assert (seen["width"], seen["height"]) == (768, 512)

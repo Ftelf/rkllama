@@ -343,6 +343,8 @@ Example directory structure for multimodal:
    ```
     python convert-onnx-to-rknn.py --model-dir <directory_download_model> --resolutions 1024x1024 --components "text_encoder,text_encoder_2,unet,vae_decoder" --target_platform rk3588
    ```
+
+   `--resolutions` takes the height first (`<height>x<width>`), but the `size` of a request is `<width>x<height>`. A model converted with `--resolutions 512x768` makes images of the `size` `768x512`.
 3. Create a folder inside the models directory in RKLLAMA for the Stable Diffusion RKNN models, For example: **lcm-stable-diffusion** or **lcm-segmind-stable-diffusion** 
 4. Copy the folders: "scheduler, text_encoder, text_encoder_2 (for SSD1B only), unet, vae_decoder"  from the cloned repo to the new directory model created in RKLLMA. Just copy the *.json and *.rknn files. 
 5. The structure of the model **MUST** be like this:
