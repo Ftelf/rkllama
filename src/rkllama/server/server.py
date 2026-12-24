@@ -1438,8 +1438,8 @@ def generate_image_openai():
         model_name = data.get('model', None)
         size = data.get('size', "512x512")        
         stream = data.get('stream', False)
-        output_format = data.get('output_format', 'png')
-        num_images = data.get('n', 1)
+        output_format = data.get('output_format')
+        num_images = data.get('n')
         response_format = data.get('response_format', 'b64_json')
 
         # OpenAI parameters without an effect here
@@ -1453,15 +1453,26 @@ def generate_image_openai():
 
         # Extensions of rkllama, not in the OpenAI API (openapi.yaml, CreateImageRequest)
         seed = data.get('seed')
-        if seed is None:
-            seed = random.randrange(2**32)
         num_inference_steps = data.get('num_inference_steps', 4)
         guidance_scale = data.get('guidance_scale', 7.5)
         
         
         model_name = _request_model_name(model_name)
 
-        
+        if num_images is None:
+            num_images = 1
+        if isinstance(num_images, bool) or not isinstance(num_images, int) or not 1 <= num_images <= 10:
+            raise ApiError(400, "n must be an integer from 1 to 10", type="invalid_request_error", param="n")
+        if output_format is None:
+            output_format = "png"
+        if output_format not in ("png", "jpeg", "webp", "gif"):
+            raise ApiError(400, "output_format must be one of png, jpeg, webp, gif", type="invalid_request_error",
+                           param="output_format")
+        if seed is None:
+            seed = random.randrange(2**32)
+        elif isinstance(seed, bool) or not isinstance(seed, int):
+            raise ApiError(400, "seed must be an integer or null", type="invalid_request_error", param="seed")
+
         if DEBUG_MODE:
             logger.debug(f"API OpenAI Generate Image request data: {data}")
 
