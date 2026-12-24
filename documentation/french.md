@@ -146,7 +146,7 @@ Cela téléchargera automatiquement le fichier modèle spécifié et le prépare
 ### **Installation manuelle**
 1. **Téléchargez le modèle**  
    - Téléchargez les modèles `.rkllm` directement depuis [Hugging Face](https://huggingface.co).  
-   - Alternativement, convertissez un modèle Hugging Face avec [rkllm-toolkit](https://github.com/airockchip/rknn-llm/tree/release-v1.3.1) de Rockchip. Il fonctionne uniquement sous Linux x86_64 avec Python 3.10 à 3.12. Utilisez la version 1.3.1 du toolkit, celle du runtime de RKLLama.  
+   - Alternativement, convertissez un modèle Hugging Face sur un PC ou un Mac avec le [convertisseur](../converter/README.md) (documentation en anglais). Il télécharge le modèle, le convertit et écrit un dossier de modèle complet avec le `Modelfile`. Copiez ce dossier dans le répertoire `models` et ignorez l'étape 2.  
 
 2. **Placez le modèle**  
    - Accédez au répertoire `~/RKLLAMA/models` sur votre système.  

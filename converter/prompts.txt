@@ -1,0 +1,12 @@
+Explain in three sentences why the sky is blue.
+Write a short, friendly email to a colleague that moves a meeting from Tuesday to Thursday.
+A train travels 180 km in 2 hours and 15 minutes. What is its average speed in km/h? Show each step.
+Write a Python function that returns the second largest number in a list. Handle lists with fewer than two different numbers.
+What does this shell command do? find . -name "*.log" -mtime +7 -delete
+List five ideas for a healthy breakfast that takes less than ten minutes.
+Return only JSON with the keys "city", "country" and "population" for the capital of Japan.
+Summarize this text in one sentence: The museum opened in 1924 in a former railway station. After a fire in 1968 it was closed for eleven years. Today it shows more than four thousand paintings and has a small garden for concerts.
+Is the following statement correct? If a number is divisible by 6, it is also divisible by 4. Give a reason.
+You are the narrator of a detective story. Write the first paragraph. It is night, and the harbor is empty.
+Compare solar panels and wind turbines for a single family house. Use a table with three rows.
+Rewrite in a formal style: The library is closed on public holidays, but you can return books at any time.
