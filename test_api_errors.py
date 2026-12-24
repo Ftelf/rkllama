@@ -403,7 +403,7 @@ def test_a_named_model_still_reaches_the_gguf_lookup_and_the_handler(server, mon
 
 class RawBodyRequest:
     """Copies Werkzeug's get_json(force=True). Invalid JSON, also an empty body, raises, or gives None
-    with silent=True. The catch-all of a route turns an exception into a 500. Valid JSON
+    with silent=True. `_unexpected_error_is_500` turns an exception into a 500. Valid JSON
     comes back as parsed, also if it is not an object."""
 
     def __init__(self, path, raw):
@@ -606,8 +606,8 @@ def test_embed_with_bad_fields_for_a_gguf_model_goes_to_the_proxy(server, monkey
 @pytest.mark.parametrize("route, handler_name, path, body", BODY_ROUTES, ids=[r[2] for r in BODY_ROUTES])
 def test_an_unexpected_exception_of_a_handler_is_a_fixed_500_and_a_traceback_in_the_log(
         server, monkeypatch, caplog, route, handler_name, path, body):
-    """Proves too that the route calls the handler inside its `try`. So in the test of an ApiError of
-    the handler, that error goes through the `except ApiError` of the route."""
+    """Proves too that the route has `_unexpected_error_is_500`. So in the test of an ApiError of the
+    handler, that error goes through the `except ApiError` of the decorator."""
     error = path_error()
 
     def handle_request(**kwargs):
@@ -618,6 +618,18 @@ def test_an_unexpected_exception_of_a_handler_is_a_fixed_500_and_a_traceback_in_
                         types.SimpleNamespace(handle_request=handle_request))
     record = assert_fixed_500_and_traceback(server, caplog, path, getattr(server, route), error)
     assert record.getMessage() == f"Error in {route}"
+
+
+ROUTE_PATHS = [(r[0], r[2]) for r in BODY_ROUTES] + RKNN_ROUTES
+
+
+@pytest.mark.parametrize("route, path", ROUTE_PATHS, ids=[path for _, path in ROUTE_PATHS])
+def test_flask_gets_the_decorated_route_under_its_own_name(server, route, path):
+    """The other tests call the function of the module, so they also pass if `_unexpected_error_is_500`
+    is above `@app.route` and Flask has the function without it. Flask uses the name as the endpoint
+    and refuses two functions with the same one. The fake Flask does not."""
+    assert server.app.routes[path] is getattr(server, route)
+    assert server.app.routes[path].__name__ == route
 
 
 def _gguf_chat(stream=False):

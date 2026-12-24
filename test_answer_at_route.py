@@ -79,7 +79,7 @@ def _route(monkeypatch, tmp_path, worker, client_gone=False):
     for name, value in vars(stub_format_utils).items():
         if not name.startswith("__") and name in vars(server) and getattr(server, name) is value:
             monkeypatch.setattr(server, name, getattr(fu, name))
-    # The `except ApiError` of the route must catch the ApiError of the handlers and of the loader stub
+    # The `except ApiError` of `_unexpected_error_is_500` must catch the ApiError of the handlers and of the loader stub
     monkeypatch.setattr(server, "ApiError", sm.ApiError)
     monkeypatch.setattr(sys.modules["rkllama.api.errors"], "ApiError", sm.ApiError)
     monkeypatch.setattr(server, "jsonify", sm.jsonify)
