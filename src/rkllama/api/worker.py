@@ -1302,7 +1302,7 @@ class WorkerManager:
 
     def set_model_loader(self, loader) -> None:
         """Register how load_and_begin_request() loads a model: loader(model_name, options) returns
-        None on success or an error message."""
+        None on success or an error message. An exception that it raises passes through."""
         self._model_loader = loader
 
     def load_and_begin_request(self, model_name, options=None, request_id=None):

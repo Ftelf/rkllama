@@ -133,14 +133,14 @@ Content-Type: application/json
   }
   ```
 
-- **Code 400** : Modèle introuvable.
+- **Code 400** : Le chargement a échoué. Le texte `error` en donne la raison : pas de `Modelfile` (et pas de `from` / `huggingface_path`), pas de `FROM` ou de `HUGGINGFACE_PATH` dans le `Modelfile`, ou le modèle n'a pas pu être chargé en mémoire.
+
+- **Code 404** : Le répertoire du modèle n'existe pas (ou est un simple fichier).
   ```json
   {
-    "error": "Model directory '<model_name>' not found."
+    "error": "Model '<model_name>' not found"
   }
   ```
-
-- **Code 400** : Le chargement a échoué. Le texte `error` en donne la raison : pas de `Modelfile` (et pas de `from` / `huggingface_path`), pas de `FROM` ou de `HUGGINGFACE_PATH` dans le `Modelfile`, ou le modèle n'a pas pu être chargé en mémoire.
 
 #### **Exemple**
 ```bash
@@ -459,7 +459,7 @@ curl -X GET http://localhost:8080/
 - **400 `Invalid model name`** : sur toutes les routes qui prennent un nom de modèle (chat, generate, embed, `/api/show`, `/load_model`, `/rm`, create, delete, les routes audio et image, et `GET /files/<model>/images/<file>`), quand l'espace de noms ou le nom du modèle n'est pas un simple nom de répertoire : `.`, `..`, vide, ou plus d'un `/`, ou quand le nom du modèle contient un octet NUL (`\u0000`), dépasse 255 octets (comptés en UTF-8, donc `é` compte double) ou ne peut pas être encodé (un surrogate isolé comme `\ud800`). Un seul `namespace/` devant le nom est accepté, et ignoré, sur les routes chat, generate, embed, `/api/show`, create, delete, audio et image. `/load_model`, `/rm` et le nom de modèle local d'un pull rejettent tout `/`. La requête est rejetée avant toute lecture, tout chargement ou toute écriture ; delete et `/rm` répondent donc 400, et non 404, pour un tel nom. `/pull` et `/api/pull` rejettent de la même façon un nom de modèle local invalide, mais sans HTTP 400 : ils répondent 200 avec la ligne `Error: Invalid model name` dans le flux texte et ne téléchargent rien.
 - **400** sur `/api/create`, `/api/pull`, `/api/delete`, `/api/show`, `/api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings` et `/load_model` : `Request body must be a JSON object` pour un JSON invalide, un corps vide ou un JSON qui n'est pas un objet (`/api/show` ne remplace plus `'` par `"`, donc un corps entre apostrophes est un JSON invalide) ; `Missing model name` (create, delete et show) quand `model` est absent, null, vide ou n'est pas une chaîne. Ces trois routes prennent `model` et, à défaut, l'ancien champ `name` ; `model` l'emporte quand les deux sont envoyés. `/api/create` répond aussi 400 `Invalid Modelfile: missing FROM or HUGGINGFACE_PATH` quand `modelfile` est absent, null, n'est pas une chaîne, ou n'a pas de ligne `FROM=` ou pas de ligne `HUGGINGFACE_PATH=` avec une valeur ; rien n'est alors écrit. `/api/create` ne lit que `model` (ou `name`) et `modelfile` : quand `modelfile` est absent, null, n'est pas une chaîne, est vide ou ne contient que des espaces, un champ Ollama non null qu'il n'implémente pas (`from`, `files`, `template`, `system`, `parameters`, `messages`, `license`, `quantize`, `renderer`, `parser`, `draft_files`, `draft_quantize`, `requires`, `capabilities`) répond à la place 400 `Unsupported field: <name>`, en nommant le premier dans cet ordre, et rien n'est écrit ; avec un `modelfile`, ces champs sont ignorés. Pour un modèle `.rkllm`, `/api/generate` répond aussi 400 `raw must be a boolean`, et `raw mode does not support template, system, or context` quand une requête brute a une valeur dans un de ces champs.
 - **404** : Ressource introuvable.  
-- **404 `Model '<name>' not found`** : `/api/show` quand le répertoire du modèle n'existe pas (ou est un simple fichier).
+- **404 `Model '<name>' not found`** : `/api/show`, `/load_model`, les routes chat, generate et embed sous `/api` et `/v1`, et les routes audio et image sous `/v1`, quand le répertoire du modèle n'existe pas (ou est un simple fichier). Aussi `/v1/models/<id>`, quand `/v1/models` ne liste pas le modèle.
 - **404 `Image not found`** : `GET /files/<model>/images/<file>` quand le modèle n'a pas ce fichier image (fichier absent, répertoire, `.` ou `..`, nom contenant un octet NUL ou plus long que 255 octets), ou que le modèle n'a pas de répertoire ou pas de dossier `images/`. Un nom de modèle invalide donne le 400 ci-dessus, pas ce 404.
 - **499** : le client a fermé sa connexion avant la fin de la réponse, et la requête a été interrompue (requêtes de chat et de complétion des modèles rkllm : les requêtes sans streaming de `/api/chat`, `/api/generate`, `/v1/chat/completions` et `/v1/completions` ; en streaming seulement avant le premier token. Les requêtes d'embedding et les modèles `.gguf` ne sont pas vérifiés). Personne ne lit cette réponse ; détails dans `ollama-compatibility.md`, section "A client that disconnects before the answer is complete".
 - **500** : Erreur interne au serveur.

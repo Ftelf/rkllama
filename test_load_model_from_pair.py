@@ -127,3 +127,21 @@ def test_a_valid_pair_replaces_the_modelfile_and_loads(server, monkeypatch, tree
     assert status == 200
     assert 'HUGGINGFACE_PATH="o/ném"' in modelfile.read_text()
     assert added == [str(tree / "models" / "good" / name)]
+
+
+@pytest.mark.parametrize("pair", [{}, PAIR], ids=["no-pair", "pair"])
+def test_a_model_without_a_directory_answers_404_and_writes_nothing(server, monkeypatch, tmp_path, manager, pair):
+    monkeypatch.setattr(sys.modules["flask"], "request", types.SimpleNamespace(headers={}))
+    before = _snapshot(tmp_path)
+    with pytest.raises(server.ApiError) as info:
+        _load(server, monkeypatch, {"model_name": "unknown", **pair})
+    response, status = server.handle_api_error(info.value)
+    assert (status, json.loads(response.response)) == (404, {"error": "Model 'unknown' not found"})
+    assert _snapshot(tmp_path) == before
+
+
+def test_a_model_directory_that_does_not_load_still_answers_400(server, monkeypatch, manager):
+    monkeypatch.setattr(sys.modules["flask"], "request", types.SimpleNamespace(headers={}))
+    monkeypatch.setattr(server, "is_rkllm_model", lambda name: True)
+    assert _load(server, monkeypatch, {"model_name": "good"}) == (
+        400, {"error": "Modelfile not found in 'good' directory."})
