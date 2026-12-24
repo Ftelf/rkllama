@@ -1,4 +1,5 @@
 import sys, os, subprocess, resource, argparse, shutil, time, requests, json, datetime, logging
+import functools
 import re
 from huggingface_hub import hf_hub_url, HfFileSystem
 from flask import Flask, request, jsonify, Response, stream_with_context, send_file
@@ -1196,209 +1197,210 @@ def _unload_answer(model_name, is_chat=False):
 def _json_object_body():
     """The request body as a dict. Raises ApiError 400 if it is not a JSON object (Ollama
     docs/api/errors.mdx, "Status codes")."""
-    # silent, because the catch-all of a route answers 500 for an exception of get_json
+    # silent, because _unexpected_error_is_500 answers 500 for an exception of get_json
     data = request.get_json(force=True, silent=True)
     if not isinstance(data, dict):
         raise ApiError(400, "Request body must be a JSON object", type="invalid_request_error")
     return data
 
 
+def _unexpected_error_is_500(route):
+    """Answer 500 with a fixed text for an exception that is not an ApiError, and log its traceback."""
+    @functools.wraps(route)
+    def wrapper(*args, **kwargs):
+        try:
+            return route(*args, **kwargs)
+        except ApiError:
+            raise
+        except Exception as e:
+            logger.exception(f"Error in {route.__name__}")
+            raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
+    return wrapper
+
+
 @app.route('/api/generate', methods=['POST'])
 @app.route('/v1/completions', methods=['POST'])
+@_unexpected_error_is_500
 def generate_ollama():
-    
     is_openai_request = request.path.startswith('/v1/completions')
 
-    try:
-        data = _json_object_body()
+    data = _json_object_body()
 
-        _require_model_name(data)
-        model_name = _request_model_name(data.get('model'))
+    _require_model_name(data)
+    model_name = _request_model_name(data.get('model'))
 
-        # Before the .gguf branch, so on /api/generate a wrong prompt or keep_alive gets a 400 for a
-        # .gguf model too. /v1/completions has no keep_alive (Ollama openai/openai.go, CompletionRequest)
-        zero_keep_alive = False
-        if not is_openai_request:
-            _prompt_text(data)
-            zero_keep_alive = _keep_alive_is_zero(data)
+    # Before the .gguf branch, so on /api/generate a wrong prompt or keep_alive gets a 400 for a
+    # .gguf model too. /v1/completions has no keep_alive (Ollama openai/openai.go, CompletionRequest)
+    zero_keep_alive = False
+    if not is_openai_request:
+        _prompt_text(data)
+        zero_keep_alive = _keep_alive_is_zero(data)
 
-        if is_gguf_model(model_name):
-            return forward_request_to_llama_cpp_worker(request)
+    if is_gguf_model(model_name):
+        return forward_request_to_llama_cpp_worker(request)
 
-        if is_openai_request:
-           if DEBUG_MODE:
-              logger.debug(f"API OpenAI completions request data: {data}")
-           # Only one text, as in Ollama (openai/openai.go, CompletionRequest). OpenAI also takes a
-           # list of texts and token ids (openapi.yaml, CreateCompletionRequest)
-           _prompt_text(data)
-           include_usage = _include_usage(data)
-           data = openai_to_ollama_generate_request(data)
+    if is_openai_request:
+       if DEBUG_MODE:
+          logger.debug(f"API OpenAI completions request data: {data}")
+       # Only one text, as in Ollama (openai/openai.go, CompletionRequest). OpenAI also takes a
+       # list of texts and token ids (openapi.yaml, CreateCompletionRequest)
+       _prompt_text(data)
+       include_usage = _include_usage(data)
+       data = openai_to_ollama_generate_request(data)
 
-        raw = _is_raw(data)
+    raw = _is_raw(data)
 
-        prompt = data.get('prompt')
-        system = data.get('system', '')
-        stream = data.get('stream', True)
-        images = data.get('images', None)
-        
-        format_spec = data.get('format')
-        options = data.get('options', {})
+    prompt = data.get('prompt')
+    system = data.get('system', '')
+    stream = data.get('stream', True)
+    images = data.get('images', None)
+    
+    format_spec = data.get('format')
+    options = data.get('options', {})
 
-        if DEBUG_MODE:
-            logger.debug(f"API generate request data: {data}")
+    if DEBUG_MODE:
+        logger.debug(f"API generate request data: {data}")
 
-        # A request for a model that does not exist goes on, so it gets an error and no unload answer
-        if zero_keep_alive and _has_no_prompt(data) and os.path.isdir(_model_dir(model_name)):
-            return _unload_answer(model_name)
+    # A request for a model that does not exist goes on, so it gets an error and no unload answer
+    if zero_keep_alive and _has_no_prompt(data) and os.path.isdir(_model_dir(model_name)):
+        return _unload_answer(model_name)
 
-        if raw and (system or data.get('template') or data.get('context')):
-            raise ApiError(400, "raw mode does not support template, system, or context", type="invalid_request_error",
-                           param="raw")
+    if raw and (system or data.get('template') or data.get('context')):
+        raise ApiError(400, "raw mode does not support template, system, or context", type="invalid_request_error",
+                       param="raw")
 
-        # After the unload and before the load, like ValidateLegacyThinking in Ollama
-        # (server/routes.go, GenerateHandler)
-        enable_thinking = _thinking_setting(data, model_name, _request_think(data))
+    # After the unload and before the load, like ValidateLegacyThinking in Ollama
+    # (server/routes.go, GenerateHandler)
+    enable_thinking = _thinking_setting(data, model_name, _request_think(data))
 
-        options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
+    options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
 
-        if not system and not raw:
-            system = _default_system(model_name) or system
+    if not system and not raw:
+        system = _default_system(model_name) or system
 
-        from rkllama.api.server_utils import GenerateEndpointHandler
-        convert = (lambda answer: openai_answer(answer, stream, is_chat=False, include_usage=include_usage)) if is_openai_request else None
-        return GenerateEndpointHandler.handle_request(
-            model_name=model_name,
-            prompt=prompt,
-            system=system,
-            stream=stream,
-            format_spec=format_spec,
-            options=options,
-            enable_thinking=enable_thinking,
-            images=images,
-            raw=raw,
-            api=OPENAI if is_openai_request else OLLAMA,
-            convert=convert
-        )
-    except ApiError:
-        raise
-    except Exception as e:
-        logger.exception("Error in generate_ollama")
-        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
+    from rkllama.api.server_utils import GenerateEndpointHandler
+    convert = (lambda answer: openai_answer(answer, stream, is_chat=False, include_usage=include_usage)) if is_openai_request else None
+    return GenerateEndpointHandler.handle_request(
+        model_name=model_name,
+        prompt=prompt,
+        system=system,
+        stream=stream,
+        format_spec=format_spec,
+        options=options,
+        enable_thinking=enable_thinking,
+        images=images,
+        raw=raw,
+        api=OPENAI if is_openai_request else OLLAMA,
+        convert=convert
+    )
 
 
 @app.route('/api/chat', methods=['POST'])
 @app.route('/v1/chat/completions', methods=['POST'])
+@_unexpected_error_is_500
 def chat_ollama():
-    
     is_openai_request = request.path.startswith('/v1/chat/completions')
         
-    try:
-        data = _json_object_body()
+    data = _json_object_body()
+    
+    _require_model_name(data)
+    model_name = _request_model_name(data.get('model'))
+
+    # Before the .gguf branch, so a wrong value gets a 400 for a .gguf model too. On
+    # /v1/chat/completions, rkllama ignores the field. Ollama uses it there (openai/openai.go,
+    # ChatCompletionRequest and FromChatRequest)
+    zero_keep_alive = not is_openai_request and _keep_alive_is_zero(data)
+
+    if is_gguf_model(model_name):
+        return forward_request_to_llama_cpp_worker(request)
         
-        _require_model_name(data)
-        model_name = _request_model_name(data.get('model'))
+    if is_openai_request:
+       if DEBUG_MODE:
+          logger.debug(f"API OpenAI chat request data: {data}")
+       # An error, not a load as on /api/chat (Ollama middleware/openai.go, ChatMiddleware)
+       messages = data.get('messages')
+       if not isinstance(messages, list) or not messages:
+          raise ApiError(400, "Missing messages", type="invalid_request_error", param="messages")
+       # A string or null, for a message of any role (Ollama openai/openai.go, Message)
+       for message in messages:
+          if isinstance(message, dict) and not isinstance(message.get('reasoning'), (str, type(None))):
+             raise ApiError(400, "reasoning must be a string", type="invalid_request_error", param="messages")
+       think = _think_from_reasoning(data)
+       include_usage = _include_usage(data)
+       data = openai_to_ollama_chat_request(data)
+       if think is not None:
+          data['think'] = think
+    
+    messages = data.get('messages', [])
+    system = data.get('system', '')
+    stream = data.get('stream', True)
+    tools = data.get('tools', None)
 
-        # Before the .gguf branch, so a wrong value gets a 400 for a .gguf model too. On
-        # /v1/chat/completions, rkllama ignores the field. Ollama uses it there (openai/openai.go,
-        # ChatCompletionRequest and FromChatRequest)
-        zero_keep_alive = not is_openai_request and _keep_alive_is_zero(data)
+    format_spec = data.get('format')
+    options = data.get('options', {})
 
-        if is_gguf_model(model_name):
-            return forward_request_to_llama_cpp_worker(request)
-            
-        if is_openai_request:
-           if DEBUG_MODE:
-              logger.debug(f"API OpenAI chat request data: {data}")
-           # An error, not a load as on /api/chat (Ollama middleware/openai.go, ChatMiddleware)
-           messages = data.get('messages')
-           if not isinstance(messages, list) or not messages:
-              raise ApiError(400, "Missing messages", type="invalid_request_error", param="messages")
-           # A string or null, for a message of any role (Ollama openai/openai.go, Message)
-           for message in messages:
-              if isinstance(message, dict) and not isinstance(message.get('reasoning'), (str, type(None))):
-                 raise ApiError(400, "reasoning must be a string", type="invalid_request_error", param="messages")
-           think = _think_from_reasoning(data)
-           include_usage = _include_usage(data)
-           data = openai_to_ollama_chat_request(data)
-           if think is not None:
-              data['think'] = think
-        
-        messages = data.get('messages', [])
-        system = data.get('system', '')
-        stream = data.get('stream', True)
-        tools = data.get('tools', None)
+    if DEBUG_MODE:
+        logger.debug(f"API Ollama chat request data: {data}")
+    
+    # A request for a model that does not exist goes on, so it gets an error and no unload answer
+    if zero_keep_alive and _has_no_messages(data) and os.path.isdir(_model_dir(model_name)):
+        return _unload_answer(model_name, is_chat=True)
 
-        format_spec = data.get('format')
-        options = data.get('options', {})
+    # After the unload and before the load, like ValidateLegacyThinking in Ollama
+    # (server/routes.go, ChatHandler)
+    enable_thinking = _thinking_setting(data, model_name, _request_think(data))
 
+    options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
+
+    from rkllama.api.server_utils import ChatEndpointHandler
+    # Only a load (Ollama server/routes.go, ChatHandler). On /v1, this request got a 400 above
+    if _has_no_messages(data):
+        return ChatEndpointHandler.handle_request(model_name=model_name, messages=None, options=options)
+
+    # A system message replaces the default only if it is the first message, but then also if it is
+    # empty (Ollama server/routes.go, chatMessagesForRequest). The `system` field of the request is
+    # an extension of rkllama. If it is not empty, it replaces the default too
+    default_system = ""
+    if not system and messages[0].get('role') != 'system':
+        default_system = _default_system(model_name)
+        system = default_system or system
+
+    system_contents = []
+    filtered_messages = []
+    
+    for message in messages:
+        if message.get('role') == 'system':
+            system_contents.append(message.get('content', ''))
+        else:
+            filtered_messages.append(message)
+            if message.get('role') == 'user' and 'images' in message:
+                if 'images' not in data:
+                    data['images'] = []
+                data['images'].extend(message['images'])
+    
+    images = data.get('images', None)
+
+    if system_contents:
+        system = _join_system(([default_system] if default_system else []) + system_contents)
+
+    if system_contents or system:
+        messages = filtered_messages
         if DEBUG_MODE:
-            logger.debug(f"API Ollama chat request data: {data}")
-        
-        # A request for a model that does not exist goes on, so it gets an error and no unload answer
-        if zero_keep_alive and _has_no_messages(data) and os.path.isdir(_model_dir(model_name)):
-            return _unload_answer(model_name, is_chat=True)
-
-        # After the unload and before the load, like ValidateLegacyThinking in Ollama
-        # (server/routes.go, ChatHandler)
-        enable_thinking = _thinking_setting(data, model_name, _request_think(data))
-
-        options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
-
-        from rkllama.api.server_utils import ChatEndpointHandler
-        # Only a load (Ollama server/routes.go, ChatHandler). On /v1, this request got a 400 above
-        if _has_no_messages(data):
-            return ChatEndpointHandler.handle_request(model_name=model_name, messages=None, options=options)
-
-        # A system message replaces the default only if it is the first message, but then also if it is
-        # empty (Ollama server/routes.go, chatMessagesForRequest). The `system` field of the request is
-        # an extension of rkllama. If it is not empty, it replaces the default too
-        default_system = ""
-        if not system and messages[0].get('role') != 'system':
-            default_system = _default_system(model_name)
-            system = default_system or system
-
-        system_contents = []
-        filtered_messages = []
-        
-        for message in messages:
-            if message.get('role') == 'system':
-                system_contents.append(message.get('content', ''))
-            else:
-                filtered_messages.append(message)
-                if message.get('role') == 'user' and 'images' in message:
-                    if 'images' not in data:
-                        data['images'] = []
-                    data['images'].extend(message['images'])
-        
-        images = data.get('images', None)
-
-        if system_contents:
-            system = _join_system(([default_system] if default_system else []) + system_contents)
-
-        if system_contents or system:
-            messages = filtered_messages
-            if DEBUG_MODE:
-                logger.debug(f"Using system message: {system}")
-        
-        convert = (lambda answer: openai_answer(answer, stream, is_chat=True, include_usage=include_usage)) if is_openai_request else None
-        return ChatEndpointHandler.handle_request(
-              model_name=model_name,
-              messages=messages,
-              system=system,
-              stream=stream,
-              format_spec=format_spec,
-              options=options,
-              tools=tools,
-              enable_thinking=enable_thinking,
-              images=images,
-              api=OPENAI if is_openai_request else OLLAMA,
-              convert=convert)
-
-    except ApiError:
-        raise
-    except Exception as e:
-        logger.exception("Error in chat_ollama")
-        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
+            logger.debug(f"Using system message: {system}")
+    
+    convert = (lambda answer: openai_answer(answer, stream, is_chat=True, include_usage=include_usage)) if is_openai_request else None
+    return ChatEndpointHandler.handle_request(
+          model_name=model_name,
+          messages=messages,
+          system=system,
+          stream=stream,
+          format_spec=format_spec,
+          options=options,
+          tools=tools,
+          enable_thinking=enable_thinking,
+          images=images,
+          api=OPENAI if is_openai_request else OLLAMA,
+          convert=convert)
 
 
 if DEBUG_MODE:
@@ -1424,77 +1426,71 @@ if DEBUG_MODE:
 @app.route('/api/embeddings', methods=['POST'])
 @app.route('/api/embed', methods=['POST'])
 @app.route('/v1/embeddings', methods=['POST'])
+@_unexpected_error_is_500
 def embeddings_ollama():
-    
     is_openai_request = request.path.startswith('/v1/embeddings')
     is_legacy_request = request.path == '/api/embeddings'
 
-    try:
-        data = _json_object_body()
+    data = _json_object_body()
 
-        _require_model_name(data)
-        model_name = _request_model_name(data.get('model'))
+    _require_model_name(data)
+    model_name = _request_model_name(data.get('model'))
 
-        if is_gguf_model(model_name):
-            return forward_request_to_llama_cpp_worker(request)
-        
-        if is_openai_request:
-           if DEBUG_MODE:
-              logger.debug(f"API OpenAI embedding request data: {data}")
-        
-        truncate = data.get('truncate', True)
-        keep_alive = data.get('keep_alive', False)
-        options = data.get('options', {})
+    if is_gguf_model(model_name):
+        return forward_request_to_llama_cpp_worker(request)
+    
+    if is_openai_request:
+       if DEBUG_MODE:
+          logger.debug(f"API OpenAI embedding request data: {data}")
+    
+    truncate = data.get('truncate', True)
+    keep_alive = data.get('keep_alive', False)
+    options = data.get('options', {})
 
-        if DEBUG_MODE:
-            logger.debug(f"API embedding request data: {data}")
+    if DEBUG_MODE:
+        logger.debug(f"API embedding request data: {data}")
 
-        # /api/embeddings has no dimensions field (Ollama api/types.go, EmbeddingRequest)
-        dimensions = 0 if is_legacy_request else _embed_dimensions(data)
-        encoding_format = _embed_encoding_format(data) if is_openai_request else None
+    # /api/embeddings has no dimensions field (Ollama api/types.go, EmbeddingRequest)
+    dimensions = 0 if is_legacy_request else _embed_dimensions(data)
+    encoding_format = _embed_encoding_format(data) if is_openai_request else None
 
-        # Can be empty on the two /api routes: then the handler only loads the model (Ollama
-        # server/routes.go, EmbedHandler and EmbeddingsHandler)
-        input_text = _prompt_text(data) if is_legacy_request else _embed_text(data)
-        if is_openai_request:
-            # "" is one empty text. Missing, null and [] are an error (Ollama middleware/openai.go,
-            # EmbeddingsMiddleware)
-            if input_text == "":
-                input_text = [""]
-            if not input_text:
-                raise ApiError(400, "invalid input", type="invalid_request_error", param="input")
+    # Can be empty on the two /api routes: then the handler only loads the model (Ollama
+    # server/routes.go, EmbedHandler and EmbeddingsHandler)
+    input_text = _prompt_text(data) if is_legacy_request else _embed_text(data)
+    if is_openai_request:
+        # "" is one empty text. Missing, null and [] are an error (Ollama middleware/openai.go,
+        # EmbeddingsMiddleware)
+        if input_text == "":
+            input_text = [""]
+        if not input_text:
+            raise ApiError(400, "invalid input", type="invalid_request_error", param="input")
 
-        options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
+    options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
 
-        from rkllama.api.server_utils import EmbedEndpointHandler
+    from rkllama.api.server_utils import EmbedEndpointHandler
 
-        def to_openai(answer):
-            response, code = answer
-            return (handle_ollama_embedding_response(response, encoding_format) if code == 200 else response), code
+    def to_openai(answer):
+        response, code = answer
+        return (handle_ollama_embedding_response(response, encoding_format) if code == 200 else response), code
 
-        def to_legacy(answer):
-            # One vector and no other field (Ollama api/types.go, EmbeddingResponse)
-            response, code = answer
-            if code == 200:
-                embeddings = json.loads(response.get_data())["embeddings"]
-                response = jsonify({"embedding": embeddings[0] if embeddings else []})
-            return response, code
+    def to_legacy(answer):
+        # One vector and no other field (Ollama api/types.go, EmbeddingResponse)
+        response, code = answer
+        if code == 200:
+            embeddings = json.loads(response.get_data())["embeddings"]
+            response = jsonify({"embedding": embeddings[0] if embeddings else []})
+        return response, code
 
-        return EmbedEndpointHandler.handle_request(
-            model_name=model_name,
-            input_text=input_text,
-            truncate=truncate,
-            dimensions=dimensions,
-            keep_alive=keep_alive,
-            options=options,
-            api=OPENAI if is_openai_request else OLLAMA,
-            convert=to_openai if is_openai_request else to_legacy if is_legacy_request else None
-        )
-    except ApiError:
-        raise
-    except Exception as e:
-        logger.exception("Error in embeddings_ollama")
-        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
+    return EmbedEndpointHandler.handle_request(
+        model_name=model_name,
+        input_text=input_text,
+        truncate=truncate,
+        dimensions=dimensions,
+        keep_alive=keep_alive,
+        options=options,
+        api=OPENAI if is_openai_request else OLLAMA,
+        convert=to_openai if is_openai_request else to_legacy if is_legacy_request else None
+    )
 
 
 @app.route('/api/version', methods=['GET'])
@@ -1506,78 +1502,71 @@ def ollama_version():
 
 
 @app.route('/v1/images/generations', methods=['POST'])
+@_unexpected_error_is_500
 def generate_image_openai():
+    data = _json_object_body()
     
-    try:
-        data = _json_object_body()
-        
-        prompt = data.get('prompt')
-        model_name = data.get('model', None)
-        size = data.get('size', "512x512")        
-        stream = data.get('stream', False)
-        output_format = data.get('output_format')
-        num_images = data.get('n')
-        response_format = data.get('response_format', 'b64_json')
+    prompt = data.get('prompt')
+    model_name = data.get('model', None)
+    size = data.get('size', "512x512")        
+    stream = data.get('stream', False)
+    output_format = data.get('output_format')
+    num_images = data.get('n')
+    response_format = data.get('response_format', 'b64_json')
 
-        # OpenAI parameters without an effect here
-        background = data.get('background', None)
-        moderation = data.get('moderation', None)
-        output_compression = data.get('output_compression', None)
-        partial_images = data.get('partial_images', None)
-        quality = data.get('quality', None)
-        style = data.get('style', None)
-        user = data.get('user', None)
+    # OpenAI parameters without an effect here
+    background = data.get('background', None)
+    moderation = data.get('moderation', None)
+    output_compression = data.get('output_compression', None)
+    partial_images = data.get('partial_images', None)
+    quality = data.get('quality', None)
+    style = data.get('style', None)
+    user = data.get('user', None)
 
-        # Extensions of rkllama, not in the OpenAI API (openapi.yaml, CreateImageRequest)
-        seed = data.get('seed')
-        num_inference_steps = data.get('num_inference_steps', 4)
-        guidance_scale = data.get('guidance_scale', 7.5)
-        
-        
-        model_name = _request_model_name(model_name)
+    # Extensions of rkllama, not in the OpenAI API (openapi.yaml, CreateImageRequest)
+    seed = data.get('seed')
+    num_inference_steps = data.get('num_inference_steps', 4)
+    guidance_scale = data.get('guidance_scale', 7.5)
+    
+    
+    model_name = _request_model_name(model_name)
 
-        if num_images is None:
-            num_images = 1
-        if isinstance(num_images, bool) or not isinstance(num_images, int) or not 1 <= num_images <= 10:
-            raise ApiError(400, "n must be an integer from 1 to 10", type="invalid_request_error", param="n")
-        if output_format is None:
-            output_format = "png"
-        if output_format not in ("png", "jpeg", "webp", "gif"):
-            raise ApiError(400, "output_format must be one of png, jpeg, webp, gif", type="invalid_request_error",
-                           param="output_format")
-        if seed is None:
-            seed = random.randrange(2**32)
-        elif isinstance(seed, bool) or not isinstance(seed, int):
-            raise ApiError(400, "seed must be an integer or null", type="invalid_request_error", param="seed")
+    if num_images is None:
+        num_images = 1
+    if isinstance(num_images, bool) or not isinstance(num_images, int) or not 1 <= num_images <= 10:
+        raise ApiError(400, "n must be an integer from 1 to 10", type="invalid_request_error", param="n")
+    if output_format is None:
+        output_format = "png"
+    if output_format not in ("png", "jpeg", "webp", "gif"):
+        raise ApiError(400, "output_format must be one of png, jpeg, webp, gif", type="invalid_request_error",
+                       param="output_format")
+    if seed is None:
+        seed = random.randrange(2**32)
+    elif isinstance(seed, bool) or not isinstance(seed, int):
+        raise ApiError(400, "seed must be an integer or null", type="invalid_request_error", param="seed")
 
-        if DEBUG_MODE:
-            logger.debug(f"API OpenAI Generate Image request data: {data}")
+    if DEBUG_MODE:
+        logger.debug(f"API OpenAI Generate Image request data: {data}")
 
-        
-        if not os.path.isdir(_model_dir(model_name)):
-            raise _model_not_found(model_name)
+    
+    if not os.path.isdir(_model_dir(model_name)):
+        raise _model_not_found(model_name)
 
-        # No load and no busy mark here: WorkerManager.generate_image does not use a worker. It starts
-        # a new process for each image
-        from rkllama.api.server_utils import GenerateImageEndpointHandler
-        return GenerateImageEndpointHandler.handle_request(
-              model_name=model_name,
-              prompt=prompt,
-              stream=stream,
-              size=size,
-              response_format=response_format,
-              output_format=output_format,
-              num_images=num_images,
-              seed=seed,
-              num_inference_steps=num_inference_steps,
-              guidance_scale=guidance_scale,
-              base_url=request.host_url)
-
-    except ApiError:
-        raise
-    except Exception as e:
-        logger.exception("Error in generate_image_openai")
-        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
+    # No load and no busy mark here: WorkerManager.generate_image does not use a worker. It starts
+    # a new process for each image
+    from rkllama.api.server_utils import GenerateImageEndpointHandler
+    return GenerateImageEndpointHandler.handle_request(
+          model_name=model_name,
+          prompt=prompt,
+          stream=stream,
+          size=size,
+          response_format=response_format,
+          output_format=output_format,
+          num_images=num_images,
+          seed=seed,
+          num_inference_steps=num_inference_steps,
+          guidance_scale=guidance_scale,
+          base_url=request.host_url)
 
 
 @app.route('/files/<model_name>/images/<file_name>', methods=['GET'])
@@ -1596,143 +1585,122 @@ def get_generated_image(model_name, file_name):
 
 
 @app.route('/v1/audio/speech', methods=['POST'])
+@_unexpected_error_is_500
 def generate_speech_openai():
+    data = _json_object_body()
     
+    input = data.get('input')
+    model_name = data.get('model', None)
+    voice = data.get('voice', None)        
+    response_format = data.get('response_format', 'mp3')
+    stream_format = data.get('stream_format', 'audio')
+    speed = data.get('speed', None)
+    
+    # An OpenAI parameter without an effect here
+    instructions = data.get('instructions', None)
+
+    model_name = _request_model_name(model_name)
+
+    if DEBUG_MODE:
+        logger.debug(f"API OpenAI Generate Speech request data: {data}")
+
+
+    from rkllama.api.server_utils import load_and_begin_request_or_error
+    load_and_begin_request_or_error(model_name)
     try:
-        data = _json_object_body()
-        
-        input = data.get('input')
-        model_name = data.get('model', None)
-        voice = data.get('voice', None)        
-        response_format = data.get('response_format', 'mp3')
-        stream_format = data.get('stream_format', 'audio')
-        speed = data.get('speed', None)
-        
-        # An OpenAI parameter without an effect here
-        instructions = data.get('instructions', None)
-
-        model_name = _request_model_name(model_name)
-
-        if DEBUG_MODE:
-            logger.debug(f"API OpenAI Generate Speech request data: {data}")
-
-
-        from rkllama.api.server_utils import load_and_begin_request_or_error
-        load_and_begin_request_or_error(model_name)
-        try:
-            from rkllama.api.server_utils import GenerateSpeechEndpointHandler
-            return GenerateSpeechEndpointHandler.handle_request(
-                  model_name=model_name,
-                  input=input,
-                  voice=voice,
-                  response_format=response_format,
-                  stream_format=stream_format,
-                  speed=speed)
-        finally:
-            variables.worker_manager_rkllm.end_request(model_name)
-
-    except ApiError:
-        raise
-    except Exception as e:
-        logger.exception("Error in generate_speech_openai")
-        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
+        from rkllama.api.server_utils import GenerateSpeechEndpointHandler
+        return GenerateSpeechEndpointHandler.handle_request(
+              model_name=model_name,
+              input=input,
+              voice=voice,
+              response_format=response_format,
+              stream_format=stream_format,
+              speed=speed)
+    finally:
+        variables.worker_manager_rkllm.end_request(model_name)
 
 
 @app.route('/v1/audio/transcriptions', methods=['POST'])
+@_unexpected_error_is_500
 def generate_transcriptions_openai():
+    form = request.form
+
+    if "file" not in request.files:
+        raise ApiError(400, "file field missing", type="invalid_request_error", param="file")
     
+    file = request.files["file"]
+    model_name = form.get('model', None)
+    language = form.get('language', None)        
+    response_format = form.get('response_format', 'text')
+    stream = form.get('stream', False)
+    
+    # OpenAI parameters without an effect here
+    chunking_strategy = form.get('chunking_strategy', None)
+    known_speaker_names = form.get('known_speaker_names', None)
+    known_speaker_references = form.get('known_speaker_references', None)
+    prompt = form.get('prompt', None)
+    temperature = form.get('temperature', None)
+    timestamp_granularities = form.get('timestamp_granularities', None)
+
+    model_name = _request_model_name(model_name)
+
     try:
-        form = request.form
+        stream = strtobool(stream) if bool(stream) else False
+    except ValueError as e:
+        raise ApiError(400, "stream must be true or false", type="invalid_request_error", param="stream") from e
 
-        if "file" not in request.files:
-            raise ApiError(400, "file field missing", type="invalid_request_error", param="file")
-        
-        file = request.files["file"]
-        model_name = form.get('model', None)
-        language = form.get('language', None)        
-        response_format = form.get('response_format', 'text')
-        stream = form.get('stream', False)
-        
-        # OpenAI parameters without an effect here
-        chunking_strategy = form.get('chunking_strategy', None)
-        known_speaker_names = form.get('known_speaker_names', None)
-        known_speaker_references = form.get('known_speaker_references', None)
-        prompt = form.get('prompt', None)
-        temperature = form.get('temperature', None)
-        timestamp_granularities = form.get('timestamp_granularities', None)
+    file = file.read()
 
-        model_name = _request_model_name(model_name)
+    if DEBUG_MODE:
+        logger.debug(f"API OpenAI Generate Transcription request data: {form}")
 
-        try:
-            stream = strtobool(stream) if bool(stream) else False
-        except ValueError as e:
-            raise ApiError(400, "stream must be true or false", type="invalid_request_error", param="stream") from e
-
-        file = file.read()
-
-        if DEBUG_MODE:
-            logger.debug(f"API OpenAI Generate Transcription request data: {form}")
-
-        from rkllama.api.server_utils import load_and_begin_request_or_error
-        load_and_begin_request_or_error(model_name)
-        try:
-            from rkllama.api.server_utils import GenerateTranscriptionsEndpointHandler
-            return GenerateTranscriptionsEndpointHandler.handle_request(
-                  model_name=model_name,
-                  file=file,
-                  language=language,
-                  response_format=response_format,
-                  stream=stream)
-        finally:
-            variables.worker_manager_rkllm.end_request(model_name)
-
-    except ApiError:
-        raise
-    except Exception as e:
-        logger.exception("Error in generate_transcriptions_openai")
-        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
+    from rkllama.api.server_utils import load_and_begin_request_or_error
+    load_and_begin_request_or_error(model_name)
+    try:
+        from rkllama.api.server_utils import GenerateTranscriptionsEndpointHandler
+        return GenerateTranscriptionsEndpointHandler.handle_request(
+              model_name=model_name,
+              file=file,
+              language=language,
+              response_format=response_format,
+              stream=stream)
+    finally:
+        variables.worker_manager_rkllm.end_request(model_name)
 
 
 @app.route('/v1/audio/translations', methods=['POST'])
+@_unexpected_error_is_500
 def generate_translations_openai():
+    form = request.form
+
+    if "file" not in request.files:
+        raise ApiError(400, "file field missing", type="invalid_request_error", param="file")
     
+    file = request.files["file"]
+    model_name = form.get('model', None)
+    language = form.get('language', None)        
+    response_format = form.get('response_format', 'text')
+    
+    # OpenAI parameters without an effect here
+    prompt = form.get('prompt', None)
+    temperature = form.get('temperature', None)
+    
+    model_name = _request_model_name(model_name)
+
+    if DEBUG_MODE:
+        logger.debug(f"API OpenAI Generate Transcription request data: {form}")
+
+    from rkllama.api.server_utils import load_and_begin_request_or_error
+    load_and_begin_request_or_error(model_name)
     try:
-        form = request.form
-
-        if "file" not in request.files:
-            raise ApiError(400, "file field missing", type="invalid_request_error", param="file")
-        
-        file = request.files["file"]
-        model_name = form.get('model', None)
-        language = form.get('language', None)        
-        response_format = form.get('response_format', 'text')
-        
-        # OpenAI parameters without an effect here
-        prompt = form.get('prompt', None)
-        temperature = form.get('temperature', None)
-        
-        model_name = _request_model_name(model_name)
-
-        if DEBUG_MODE:
-            logger.debug(f"API OpenAI Generate Transcription request data: {form}")
-
-        from rkllama.api.server_utils import load_and_begin_request_or_error
-        load_and_begin_request_or_error(model_name)
-        try:
-            from rkllama.api.server_utils import GenerateTranslationsEndpointHandler
-            return GenerateTranslationsEndpointHandler.handle_request(
-                  model_name=model_name,
-                  file=file,
-                  language=language,
-                  response_format=response_format)
-        finally:
-            variables.worker_manager_rkllm.end_request(model_name)
-
-    except ApiError:
-        raise
-    except Exception as e:
-        logger.exception("Error in generate_translations_openai")
-        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
+        from rkllama.api.server_utils import GenerateTranslationsEndpointHandler
+        return GenerateTranslationsEndpointHandler.handle_request(
+              model_name=model_name,
+              file=file,
+              language=language,
+              response_format=response_format)
+    finally:
+        variables.worker_manager_rkllm.end_request(model_name)
 
 
 

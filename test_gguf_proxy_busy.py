@@ -35,9 +35,13 @@ def _jsonify(obj):
 class FakeApp:
     def __init__(self, *args, **kwargs):
         self.error_handlers = {}
+        self.routes = {}
 
-    def route(self, *args, **kwargs):
-        return lambda func: func
+    def route(self, path, **kwargs):
+        def register(func):
+            self.routes[path] = func
+            return func
+        return register
 
     def register_error_handler(self, exception_class, handler):
         self.error_handlers[exception_class] = handler
