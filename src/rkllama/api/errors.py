@@ -16,6 +16,9 @@ native Rockchip libraries.
 OLLAMA = "ollama"
 OPENAI = "openai"
 
+# A fixed text, because the text of the exception can hold server paths
+INTERNAL_ERROR_MESSAGE = "Internal server error; details are in the rkllama server log"
+
 
 class ApiError(Exception):
     """``type``, ``code`` and ``param`` are fields of the OpenAI error, so only a /v1 answer shows

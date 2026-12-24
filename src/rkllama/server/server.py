@@ -19,7 +19,7 @@ from rkllama.api.model_utils import (
     read_modelfile, get_property_modelfile, get_model_full_options, modelfile_context_length, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path
 )
 from rkllama.api.worker import WorkerManager
-from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI
+from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI, INTERNAL_ERROR_MESSAGE
 
 import rkllama.config
 
@@ -1203,9 +1203,8 @@ def generate_ollama():
     except ApiError:
         raise
     except Exception as e:
-        if DEBUG_MODE:
-            logger.exception(f"Error in generate_ollama: {str(e)}")
-        raise ApiError(500, str(e)) from e
+        logger.exception("Error in generate_ollama")
+        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
 
 
 @app.route('/api/chat', methods=['POST'])
@@ -1320,7 +1319,7 @@ def chat_ollama():
         raise
     except Exception as e:
         logger.exception("Error in chat_ollama")
-        raise ApiError(500, str(e)) from e
+        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
 
 
 if DEBUG_MODE:
@@ -1415,9 +1414,8 @@ def embeddings_ollama():
     except ApiError:
         raise
     except Exception as e:
-        if DEBUG_MODE:
-            logger.exception(f"Error in embeddings_ollama: {str(e)}")
-        raise ApiError(500, str(e)) from e
+        logger.exception("Error in embeddings_ollama")
+        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
 
 
 @app.route('/api/version', methods=['GET'])
@@ -1877,7 +1875,7 @@ def forward_request_to_llama_cpp_worker(request):
     gguf_full_path = Path(gguf_path)
     data['model'] =  gguf_full_path.name
 
-    from rkllama.api.server_utils import load_and_begin_request_or_error, UNEXPECTED_STREAM_ERROR_MESSAGE
+    from rkllama.api.server_utils import load_and_begin_request_or_error
     from rkllama.api.format_utils import ollama_stream_error_to_openai, OPENAI_STREAM_DONE
     # Outside the try: if this call raises, there is no busy mark for the finally to release. Nothing
     # between this call and the try may raise, because the busy mark would stay
@@ -1962,7 +1960,7 @@ def forward_request_to_llama_cpp_worker(request):
                 yield error_frame(str(e))
             except Exception:
                 logger.exception(f"The llama-server stream of model '{model_name}' failed")
-                yield error_frame(UNEXPECTED_STREAM_ERROR_MESSAGE)
+                yield error_frame(INTERNAL_ERROR_MESSAGE)
             finally:
                 variables.worker_manager_rkllm.end_request(model_name)
 
@@ -1974,7 +1972,7 @@ def forward_request_to_llama_cpp_worker(request):
         raise
     except Exception as e:
         logger.exception(f"Error routing to llama-server for model '{model_name}': {e}")
-        raise ApiError(500, str(e)) from e
+        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
     finally:
         if not released_by_stream:
             variables.worker_manager_rkllm.end_request(model_name)
