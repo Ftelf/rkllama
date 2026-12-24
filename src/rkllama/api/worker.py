@@ -8,7 +8,6 @@ import os
 import signal
 import sys
 import threading
-import random
 import ctypes
 import io
 import atexit
@@ -1837,10 +1836,9 @@ class WorkerManager:
 
         for image in range(num_images):
 
-            if image > 1:
-                seed = random.randint(1, 99)
+            image_seed = (seed + image) % 2**32
 
-            model_input = (model_dir, prompt, size, seed, num_inference_steps, guidance_scale)
+            model_input = (model_dir, prompt, size, image_seed, num_inference_steps, guidance_scale)
 
             image_list.append(run_rknn_process(model_name, WORKER_TASK_GENERATE_IMAGE,model_input))
     

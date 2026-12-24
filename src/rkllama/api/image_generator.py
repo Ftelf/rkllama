@@ -610,7 +610,7 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         - num_images_per_prompt must be 1: encode_prompt does not repeat the embeddings.
         - latents is a numpy array.
         - generator gives only the initial latents. The noise between two steps comes from the global
-          torch generator, which rkllama does not seed.
+          torch generator.
         - cross_attention_kwargs, clip_skip, ip_adapter_image, ip_adapter_image_embeds,
           callback_on_step_end and callback_on_step_end_tensor_inputs do not change the image.
         - No safety checker runs, so nsfw_content_detected is None.
@@ -877,6 +877,9 @@ def generate_image(model_dir, prompt, size, seed, num_inference_steps, guidance_
             tokenizer=CLIPTokenizer.from_pretrained("SimianLuo/LCM_Dreamshaper_v7", subfolder="tokenizer"),
             tokenizer_2=None,
         )
+
+    # The scheduler draws the noise between two steps from the global torch generator
+    torch.manual_seed(seed)
 
     logger.info("Beginning image generation.")
     image = pipe(

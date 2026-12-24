@@ -332,6 +332,14 @@ For a `.gguf` model, llama-server decides. The exception is a `/v1/completions` 
 
 For an `.rkllm` model, the speed of each finished chat and generate request is also in the server log (see `documentation/request-log.md`), and `/api/chat` and `/api/generate` send the times with the end of the answer (`prompt_eval_duration`, `eval_duration`). For a `.gguf` model, rkllama gives neither.
 
+## Image generation
+
+`POST /v1/images/generations` works with the RKNN models of the README section "For Image Generation Installation". It reads these fields:
+
+- `model` and `prompt`.
+- `seed`: a rkllama field, an integer. The image with the index `i` (from 0) uses the seed `(seed + i) % 2^32`, so you can generate each image of a request again alone. Without `seed`, or with `null`, rkllama takes a random seed below 2^32.
+- `num_inference_steps` (default 4) and `guidance_scale` (default 7.5): rkllama fields.
+
 ## Errors on /v1
 
 An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), a speech, transcription or translation request (RKNN models), an image request for a bad or unknown model name, or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message. Requests without their main field are an exception. For an rkllm model, `/v1/embeddings` answers 400 if `input` is missing, `null` or `[]`, but `/api/embed` and `/api/embeddings` answer 200 without text (see "Fields of the embed routes"). `/v1/chat/completions` without `messages` answers 400 too, but `/api/chat` answers 200. A field that only some routes read is an exception too. For an rkllm model, a bad `encoding_format` answers 400 only on `/v1/embeddings`. Bad `dimensions` answer 400 on `/v1/embeddings` and `/api/embed`. The other embed routes ignore the field. For an rkllm model, a message `reasoning` that is not a string or `null` answers 400 only on `/v1/chat/completions`. `/api/chat` does not check it. Bad `stream_options` answer 400 only on `/v1/chat/completions` and `/v1/completions`. The `/api` routes ignore the field. A bad `keep_alive` answers 400 only on `/api/chat` and `/api/generate`. The `/v1` routes ignore the field. For a `.gguf` model, llama-server decides the status of these requests on `/v1`, except for bad `stream_options` in a `/v1/completions` request without `prompt`. The `type` follows from the status, as in Ollama's `openai.NewError` (`openai/openai.go`): 400 is `invalid_request_error`, 404 is `not_found_error`, and any other status is `api_error`. An error answer of llama-server keeps its status and its message. Its other fields go only to the server log (see "Errors of llama-server (.gguf models)"):
