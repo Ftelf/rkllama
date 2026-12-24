@@ -257,7 +257,8 @@ def list_models():
     models_dir = rkllama.config.get_path("models")
     
     if not os.path.exists(models_dir):
-        return jsonify({"error": f"The models directory {models_dir} is not found."}), 500
+        logger.error(f"The models directory {models_dir} is not found.")
+        return jsonify({"error": "The models directory is not found."}), 500
 
     direct_models = [f for f in os.listdir(models_dir) if f.endswith(".rkllm") or f.endswith(".gguf")]
 
@@ -303,9 +304,9 @@ def rm_model():
         shutil.rmtree(model_path)
         
         return jsonify({"message": f"The model has been successfully deleted!"}), 200
-    except Exception as e:
-        logger.error(f"Failed to delete model '{model_name}': {str(e)}")
-        return jsonify({"error": f"Failed to delete model: {str(e)}"}), 500
+    except Exception:
+        logger.exception(f"Failed to delete model '{model_name}'")
+        return jsonify({"error": "Failed to delete model; details are in the rkllama server log"}), 500
 
 @app.route('/pull', methods=['POST'])
 def pull_model():
@@ -926,9 +927,9 @@ def delete_model_ollama():
         shutil.rmtree(model_path)
         
         return jsonify({"message": f"The model has been successfully deleted!"}), 200
-    except Exception as e:
-        logger.error(f"Failed to delete model '{model_name}': {str(e)}")
-        return jsonify({"error": f"Failed to delete model: {str(e)}"}), 500
+    except Exception:
+        logger.exception(f"Failed to delete model '{model_name}'")
+        return jsonify({"error": "Failed to delete model; details are in the rkllama server log"}), 500
 
 
 def _require_model_name(data):

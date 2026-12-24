@@ -1,5 +1,8 @@
 """A bad check must not touch files outside the test: no bad name leads out of tmp_path. So the tests
 compare the whole tmp_path tree, with a victim directory next to the models directory."""
+import json
+import logging
+
 import pytest
 
 from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server
@@ -196,6 +199,30 @@ def test_rm_still_deletes_a_model(server, monkeypatch, tree):
     _, status = _call(server, monkeypatch, "rm_model", "/rm", {"model": "good"})
     assert status == 200
     assert not (tree / "models" / "good").exists()
+
+
+@pytest.mark.parametrize("route, path", [("rm_model", "/rm"), ("delete_model_ollama", "/api/delete")])
+def test_a_failed_delete_is_a_fixed_500_and_a_traceback_in_the_log(server, monkeypatch, caplog, route, path):
+    error = PermissionError(13, "Permission denied", "/abs/models/good")
+
+    def rmtree(model_path):
+        raise error
+
+    monkeypatch.setattr(server.shutil, "rmtree", rmtree)
+    response, status = _call(server, monkeypatch, route, path, {"model": "good"})
+    assert (status, json.loads(response.response)) == (
+        500, {"error": "Failed to delete model; details are in the rkllama server log"})
+    [record] = [r for r in caplog.records if r.name == "rkllama.server"]
+    assert (record.levelno, record.getMessage()) == (logging.ERROR, "Failed to delete model 'good'")
+    assert record.exc_info[1] is error
+
+
+def test_a_missing_models_directory_is_a_500_with_its_path_only_in_the_log(server, monkeypatch, caplog, tree):
+    (tree / "models").rename(tree / "moved")
+    response, status = _call(server, monkeypatch, "list_models", "/models", {})
+    assert (status, json.loads(response.response)) == (500, {"error": "The models directory is not found."})
+    [record] = [r for r in caplog.records if r.name == "rkllama.server"]
+    assert record.levelno == logging.ERROR and str(tree / "models") in record.getMessage()
 
 
 def test_api_delete_of_a_missing_model_is_still_404(server, monkeypatch):
