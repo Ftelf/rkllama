@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from test_gguf_proxy_busy import FakeRequest
+from test_gguf_proxy_busy import FakeRequest, flask_answer
 from test_model_path_containment import ManagerSpy, manager, server, tree  # noqa: F401 (fixtures)
 
 
@@ -71,7 +71,7 @@ def test_show_looks_up_model_first_then_the_legacy_name(server, monkeypatch, tre
 
 
 def test_show_answers_404_for_a_missing_model_before_listing_anything(server, monkeypatch, listed):
-    response, status = _show(server, monkeypatch, {"model": "nope"})
+    response, status = flask_answer(server, lambda: _show(server, monkeypatch, {"model": "nope"}))
 
     assert status == 404
     assert json.loads(response.response) == {"error": "Model 'nope' not found"}
@@ -81,7 +81,8 @@ def test_show_answers_404_for_a_missing_model_before_listing_anything(server, mo
 def test_show_answers_404_for_a_plain_file_named_like_a_model(server, monkeypatch, tree, listed):
     (tree / "models" / "stray").write_text("not a model dir")
 
-    response, status = _show(server, monkeypatch, {"model": "stray"})
+    response, status = flask_answer(server, lambda: _show(server, monkeypatch, {"model": "stray"}))
 
     assert status == 404
+    assert json.loads(response.response) == {"error": "Model 'stray' not found"}
     assert listed == []

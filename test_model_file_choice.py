@@ -5,7 +5,7 @@ import types
 
 import pytest
 
-from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server, _real_model_utils
+from test_gguf_proxy_busy import FakeManager, FakeRequest, flask_answer, _load_server, _real_model_utils
 
 # Not UTF-8, so a read as text raises
 NOT_TEXT = b"FROM=\xff\xfe\n"
@@ -55,7 +55,7 @@ def _model(tmp_path, files, name="m", **texts):
 
 def _show(server, monkeypatch, name="m", expected_status=200):
     monkeypatch.setattr(server, "request", FakeRequest("/api/show", {"model": name}))
-    response, status = server.show_model_info()
+    response, status = flask_answer(server, server.show_model_info)
     assert status == expected_status
     return json.loads(response.response)
 

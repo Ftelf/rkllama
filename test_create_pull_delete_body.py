@@ -1,7 +1,7 @@
 import pytest
 
 from test_api_errors import BAD_BODIES, RawBodyRequest
-from test_gguf_proxy_busy import FakeRequest
+from test_gguf_proxy_busy import FakeRequest, flask_answer
 from test_model_path_containment import (MODELFILE, _snapshot, hf_spy, manager, server,  # noqa: F401 (fixtures)
                                          tree)
 
@@ -53,8 +53,8 @@ def test_delete_takes_model_and_falls_back_to_name(server, monkeypatch, tree, bo
 
 
 def test_delete_prefers_model_over_name(server, monkeypatch, tree):
-    _, status = _call(server, monkeypatch, "delete_model_ollama",
-                      FakeRequest("/api/delete", {"model": "missing", "name": "good"}))
+    request = FakeRequest("/api/delete", {"model": "missing", "name": "good"})
+    _, status = flask_answer(server, lambda: _call(server, monkeypatch, "delete_model_ollama", request))
     assert status == 404
     assert (tree / "models" / "good").exists()
 

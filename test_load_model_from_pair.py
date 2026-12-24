@@ -4,7 +4,7 @@ import types
 
 import pytest
 
-from test_gguf_proxy_busy import FakeRequest, _real_model_utils
+from test_gguf_proxy_busy import FakeRequest, flask_answer, _real_model_utils
 from test_model_path_containment import _snapshot, manager, server, tree
 
 PAIR = {"from": "good.rkllm", "huggingface_path": "o/good"}
@@ -24,7 +24,7 @@ def load_spy(server, monkeypatch):
 
 def _load(server, monkeypatch, body):
     monkeypatch.setattr(server, "request", FakeRequest("/load_model", body))
-    resp, status = server.load_model_route()
+    resp, status = flask_answer(server, server.load_model_route)
     return status, json.loads(resp.response)
 
 
@@ -61,6 +61,13 @@ def test_one_key_answers_400_even_when_the_model_is_already_loaded(server, monke
     status, body = _load(server, monkeypatch, {"model_name": "good", "from": "good.rkllm"})
     assert status == 400
     assert body["error"].startswith("Missing 'huggingface_path'")
+    assert load_spy == []
+
+
+def test_a_load_of_a_loaded_model_answers_200_and_loads_nothing(server, monkeypatch, manager, load_spy):
+    monkeypatch.setattr(manager, "exists_model_loaded", lambda name: True)
+    assert _load(server, monkeypatch, {"model_name": "good"}) == (
+        200, {"error": "A model is already loaded. Nothing to do."})
     assert load_spy == []
 
 
@@ -133,10 +140,8 @@ def test_a_valid_pair_replaces_the_modelfile_and_loads(server, monkeypatch, tree
 def test_a_model_without_a_directory_answers_404_and_writes_nothing(server, monkeypatch, tmp_path, manager, pair):
     monkeypatch.setattr(sys.modules["flask"], "request", types.SimpleNamespace(headers={}))
     before = _snapshot(tmp_path)
-    with pytest.raises(server.ApiError) as info:
-        _load(server, monkeypatch, {"model_name": "unknown", **pair})
-    response, status = server.handle_api_error(info.value)
-    assert (status, json.loads(response.response)) == (404, {"error": "Model 'unknown' not found"})
+    status, body = _load(server, monkeypatch, {"model_name": "unknown", **pair})
+    assert (status, body) == (404, {"error": "Model 'unknown' not found"})
     assert _snapshot(tmp_path) == before
 
 
