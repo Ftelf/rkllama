@@ -105,6 +105,18 @@ def test_generate_sends_the_prompt_as_a_chat_and_answers_in_the_generate_shape(p
                        "done": True, "done_reason": "stop", "prompt_eval_count": 7, "eval_count": 2}
 
 
+def test_generate_sends_the_json_format(proxy):
+    proxy.ask("/api/generate", {"prompt": "Why?", "format": "json"}, LlamaServerAnswer(_completion(content="{}")))
+    assert proxy.sent[0][1]["response_format"] == {"type": "json_object"}
+
+
+def test_generate_with_images_but_no_prompt_only_loads_the_model(proxy):
+    """Only the prompt decides (Ollama server/routes.go, GenerateHandler)."""
+    content, status = proxy.ask("/api/generate", {"images": ["QUJD"]}, LlamaServerAnswer(_completion(content="hi")))
+    assert (status, content["response"], content["done_reason"]) == (200, "", "load")
+    assert proxy.sent == []
+
+
 def test_generate_answer_without_thinking_has_no_thinking_key(proxy):
     content, _ = proxy.ask("/api/generate", {"prompt": "Why?"},
                            LlamaServerAnswer(_completion(content="Because.", reasoning_content="")))
@@ -153,9 +165,13 @@ def test_legacy_embeddings_sends_the_prompt_and_answers_one_vector(proxy):
     ("/api/embeddings", {"input": "a"}, {"embedding": []}),
     ("/api/embeddings", {"prompt": None}, {"embedding": []}),
 ], ids=["embed-only-prompt", "embed-empty", "embed-empty-list", "legacy-only-input", "legacy-null"])
-def test_embed_without_its_own_text_loads_the_model_and_answers_no_vector(proxy, path, body, empty):
-    """As in Ollama (server/routes.go, EmbedHandler and EmbeddingsHandler)."""
-    assert proxy.ask(path, body, LlamaServerAnswer(_embeddings([1.0]))) == (empty, 200)
+def test_embed_without_its_own_text_loads_the_model_and_answers_no_vector(proxy, monkeypatch, path, body, empty):
+    """As in Ollama (server/routes.go, EmbedHandler and EmbeddingsHandler). A `keep_alive` of 0 does not
+    unload the model instead, as it does on the generate and chat routes."""
+    unloads = []
+    monkeypatch.setattr(proxy.manager, "unload_when_idle", lambda *args, **kwargs: unloads.append(args), raising=False)
+    assert proxy.ask(path, {**body, "keep_alive": 0}, LlamaServerAnswer(_embeddings([1.0]))) == (empty, 200)
+    assert unloads == []
     assert proxy.sent == []
     assert (proxy.manager.begin_calls, proxy.manager.end_calls) == (1, 1)
 
@@ -171,6 +187,11 @@ def test_embed_text_of_a_wrong_type_answers_400_before_the_load(proxy, path, bod
         proxy.ask(path, body, LlamaServerAnswer(_embeddings([1.0], [2.0])))
     assert (info.value.status, info.value.message) == (400, message)
     assert (proxy.sent, proxy.manager.begin_calls) == ([], 0)
+
+
+def test_v1_chat_without_messages_goes_to_llama_server(proxy):
+    proxy.ask("/v1/chat/completions", {"messages": []}, LlamaServerAnswer({}))
+    assert proxy.sent == [(f"{BASE_URL}/v1/chat/completions", {"model": GGUF_FILE, "messages": []})]
 
 
 @pytest.mark.parametrize("path", ["/api/embed", "/api/embeddings"])

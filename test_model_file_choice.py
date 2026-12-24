@@ -157,8 +157,6 @@ def test_a_request_to_a_folder_with_only_a_projector_names_the_cause(server, man
     _model(tmp_path, {"mmproj.gguf": 1})
     monkeypatch.setattr(server, "get_gguf_model_path", utils.get_gguf_model_path)
     request = FakeRequest("/api/chat", {"model": "m", "messages": [{"role": "user", "content": "x"}]})
-    monkeypatch.setattr(server, "GGUF_ADAPTERS", {"/api/chat": types.SimpleNamespace(
-        stream=False, is_empty=lambda data: False, request=lambda data: data)})
     with pytest.raises(server.ApiError) as info:
         server.forward_request_to_llama_cpp_worker(request)
     assert (info.value.status, info.value.message) == (500, "No model file found in 'm' directory")
