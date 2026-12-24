@@ -212,3 +212,29 @@ def test_the_seed_sets_the_first_latents_and_the_noise_between_the_steps(pipelin
 def test_the_size_is_width_x_height(pipeline):
     seen = pipeline(size="768x512")
     assert (seen["width"], seen["height"]) == (768, 512)
+
+
+@pytest.mark.parametrize("field, value, message", [
+    *[("n", value, "n must be an integer from 1 to 10") for value in (0, 11, -1, True, 2.0, "2", [2])],
+    *[("output_format", value, "output_format must be one of png, jpeg, webp, gif")
+      for value in ("svg", "jpg", "x/y", "", 1, ["png"])],
+    *[("seed", value, "seed must be an integer or null") for value in ("7", 1.5, True, [7])],
+])
+def test_an_invalid_field_answers_400_before_the_generation(route, server, field, value, message):
+    with pytest.raises(server.ApiError) as info:
+        route(**{field: value})
+    error = info.value
+    assert (error.status, error.message, error.type, error.param) == (400, message, "invalid_request_error", field)
+    assert route.calls == []
+
+
+@pytest.mark.parametrize("fields, expected", [
+    ({}, (1, "png")),
+    ({"n": None, "output_format": None}, (1, "png")),
+    ({"n": 1, "output_format": "jpeg"}, (1, "jpeg")),
+    ({"n": 10, "output_format": "webp"}, (10, "webp")),
+    ({"output_format": "gif"}, (1, "gif")),
+])
+def test_a_valid_count_and_format_reach_the_handler(route, fields, expected):
+    call = route(**fields)
+    assert (call["num_images"], call["output_format"]) == expected
