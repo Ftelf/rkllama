@@ -884,8 +884,8 @@ def generate_image(model_dir, prompt, size, seed, num_inference_steps, guidance_
     logger.info("Beginning image generation.")
     image = pipe(
         prompt=prompt,
-        height=int(size.split("x")[0]),
-        width=int(size.split("x")[1]),
+        height=int(size.split("x")[1]),
+        width=int(size.split("x")[0]),
         num_inference_steps=num_inference_steps,
         guidance_scale=guidance_scale,
         generator=np.random.RandomState(seed),
