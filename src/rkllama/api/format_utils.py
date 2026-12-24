@@ -16,7 +16,6 @@ import requests
 from PIL import Image
 import io
 
-import rkllama.config
 
 try:
     from pydantic import BaseModel, ValidationError, create_model
@@ -1431,9 +1430,9 @@ def get_base64_image_from_pil(image: Image.Image, output_format) -> str:
     return base64.b64encode(img_bytes).decode("utf-8")
 
 
-def get_url_image_from_pil(image: Image.Image, model_name, output_dir, output_format) -> str:
-    """Save the image in ``output_dir`` and return its URL. The URL finds the image only if
-    ``output_dir`` is the directory images of the model, because GET
+def get_url_image_from_pil(image: Image.Image, model_name, output_dir, output_format, base_url) -> str:
+    """Save the image in ``output_dir`` and return its URL below ``base_url``, which ends with "/".
+    The URL finds the image only if ``output_dir`` is the directory images of the model, because GET
     /files/<model_name>/images/<file_name> reads only there."""
     os.makedirs(output_dir, exist_ok=True)
 
@@ -1442,9 +1441,7 @@ def get_url_image_from_pil(image: Image.Image, model_name, output_dir, output_fo
 
     image.save(out_path) 
 
-    port = rkllama.config.get("server", "port", "8080")
-
-    return f"http://localhost:{port}/files/{model_name}/images/{file_name}"
+    return f"{base_url}files/{model_name}/images/{file_name}"
 
 
 

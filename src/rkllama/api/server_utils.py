@@ -1525,13 +1525,13 @@ class EmbedEndpointHandler(EndpointHandler):
 
 class GenerateImageEndpointHandler(EndpointHandler):
     @staticmethod
-    def format_complete_response(image_list, model_name, model_dir, output_format, response_format, metrics):
-        data = [{"b64_json": get_base64_image_from_pil(img, output_format)} for img in image_list]
-
+    def format_complete_response(image_list, model_name, model_dir, output_format, response_format, metrics, base_url):
         if response_format == "url":
             output_dir = f"{model_dir}/images"
 
-            data = [{"url": get_url_image_from_pil(img, model_name, output_dir, output_format)} for img in image_list]
+            data = [{"url": get_url_image_from_pil(img, model_name, output_dir, output_format, base_url)} for img in image_list]
+        else:
+            data = [{"b64_json": get_base64_image_from_pil(img, output_format)} for img in image_list]
 
         response = {
             "created": int(time.time()),
@@ -1550,12 +1550,12 @@ class GenerateImageEndpointHandler(EndpointHandler):
         return response
     
     @classmethod
-    def handle_request(cls,  model_name, prompt, stream, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale):
+    def handle_request(cls,  model_name, prompt, stream, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale, base_url):
         if DEBUG_MODE:
             logger.debug(f"GenerateImageEndpointHandler: processing request for {model_name}")
         
         if not stream:
-            ollama_response, code =  cls.handle_complete(model_name, prompt, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale)
+            ollama_response, code =  cls.handle_complete(model_name, prompt, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale, base_url)
         
             return ollama_response, code
         else:
@@ -1563,7 +1563,7 @@ class GenerateImageEndpointHandler(EndpointHandler):
         
     
     @classmethod
-    def handle_complete(cls, model_name, prompt, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale):
+    def handle_complete(cls, model_name, prompt, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale, base_url):
         start_time = time.time()
         prompt_eval_time = None
         
@@ -1574,38 +1574,13 @@ class GenerateImageEndpointHandler(EndpointHandler):
         
         metrics = cls.calculate_durations(start_time, prompt_eval_time)
         
-        response = cls.format_complete_response(image_list, model_name, model_dir, output_format, response_format, metrics)
+        response = cls.format_complete_response(image_list, model_name, model_dir, output_format, response_format, metrics, base_url)
 
         return jsonify(response), 200
     
 
 
 class GenerateSpeechEndpointHandler(EndpointHandler):
-    @staticmethod
-    def format_complete_response(audio, model_name, model_dir, output_format, response_format, metrics):
-        data = [{"b64_json": get_base64_image_from_pil(img, output_format)} for img in image_list]
-
-        if response_format == "url":
-            output_dir = f"{model_dir}/images"
-
-            data = [{"url": get_url_image_from_pil(img, model_name, output_dir, output_format)} for img in image_list]
-
-        response = {
-            "created": int(time.time()),
-            "data": data,
-            "usage": {
-                "total_tokens": 0,
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "input_tokens_details": {
-                    "text_tokens": 0,
-                    "image_tokens": 0
-                }
-            }
-        }
-        
-        return response
-    
     @classmethod
     def handle_request(cls, model_name,input,voice,response_format,stream_format,speed):
         def stream_bytes(data: bytes, chunk_size: int = 1024):

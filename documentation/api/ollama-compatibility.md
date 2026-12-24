@@ -340,9 +340,14 @@ For an `.rkllm` model, the speed of each finished chat and generate request is a
 - `n`: the number of images, an integer from 1 to 10. The default is 1, also for `null`.
 - `output_format`: `png` (the default, also for `null`), `jpeg`, `webp` or `gif`. The value `svg` of the OpenAI API is not supported.
 - `size`: `<width>x<height>` in pixels, as in the OpenAI API. The default is `512x512`. It must be a resolution that the model was converted for (see the README section). `null` and the value `auto` of the OpenAI API are not supported.
+- `response_format`: `b64_json` (the default) sends the image in the answer. `url` saves it in `<model>/images/` in the models directory and sends its URL.
 - `seed`: a rkllama field, an integer. The image with the index `i` (from 0) uses the seed `(seed + i) % 2^32`, so you can generate each image of a request again alone. Without `seed`, or with `null`, rkllama takes a random seed below 2^32.
 - `num_inference_steps` (default 4) and `guidance_scale` (default 7.5): rkllama fields.
 - `stream`: a true value gets a 400, because rkllama cannot stream images.
+
+The URL is `<scheme>://<host>/files/<model>/images/<file>`. The host and port come from the `Host` header of the request, so the URL has the address that the client used. A reverse proxy must pass the `Host` header of the client on. The scheme is that of the connection to rkllama, so it is `http` behind a proxy that ends TLS.
+
+rkllama does not delete the saved files. They stay until the model is deleted, and anyone who can reach the server can read them at their URL without a login. If you use `url` often, delete old files in `<model>/images/` yourself.
 
 ## Errors on /v1
 

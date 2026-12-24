@@ -36,13 +36,14 @@ def generate(env, monkeypatch):
 
     monkeypatch.setattr(env.worker_mod, "Process", process)
 
-    def call(generate_image, timeout):
+    def call(generate_image, timeout, response_format="b64_json"):
         monkeypatch.setattr(env.worker_mod.rkllama.config, "get", lambda *a, **k: str(timeout))
         monkeypatch.setitem(sys.modules, "rkllama.api.image_generator",
                             types.SimpleNamespace(generate_image=generate_image))
         response, status = answer_of(server_utils, lambda: server_utils.GenerateImageEndpointHandler.handle_request(
-            model_name=MODEL, prompt="a cat", stream=False, size="512x512", response_format="b64_json",
-            output_format="png", num_images=1, seed=1, num_inference_steps=4, guidance_scale=7.5), openai=True)
+            model_name=MODEL, prompt="a cat", stream=False, size="512x512", response_format=response_format,
+            output_format="png", num_images=1, seed=1, num_inference_steps=4, guidance_scale=7.5,
+            base_url="http://rkllama:8080/"), openai=True)
         return response, status, json.loads(response.get_data())
 
     call.processes = processes
@@ -238,3 +239,27 @@ def test_an_invalid_field_answers_400_before_the_generation(route, server, field
 def test_a_valid_count_and_format_reach_the_handler(route, fields, expected):
     call = route(**fields)
     assert (call["num_images"], call["output_format"]) == expected
+
+
+class FileOnlyImage:
+    """The base64 path calls save with a format, so it raises TypeError here."""
+
+    def save(self, path):
+        with open(path, "wb") as f:
+            f.write(b"image")
+
+
+def test_a_url_answer_saves_the_image_and_builds_no_base64(generate, env, monkeypatch, tmp_path):
+    monkeypatch.setattr(env.worker_mod.rkllama.config, "get_path", lambda key: str(tmp_path / key))
+
+    _, status, body = generate(lambda *args: FileOnlyImage(), timeout=20, response_format="url")
+
+    assert status == 200
+    [saved] = (tmp_path / "models" / MODEL / "images").iterdir()
+    assert body["data"] == [{"url": f"http://rkllama:8080/files/{MODEL}/images/{saved.name}"}]
+    assert saved.read_bytes() == b"image"
+
+
+def test_the_image_url_starts_with_the_host_of_the_request(route, monkeypatch):
+    monkeypatch.setattr(FakeRequest, "host_url", "http://rkllama:8080/")
+    assert route(response_format="url")["base_url"] == "http://rkllama:8080/"

@@ -77,6 +77,8 @@ class FakeManager:
 
 
 class FakeRequest:
+    host_url = "http://localhost:8080/"
+
     def __init__(self, path, body):
         self.path = path
         self._body = body
