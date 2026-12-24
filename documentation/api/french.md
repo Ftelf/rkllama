@@ -45,7 +45,7 @@ GET /models
 - **Code 500** : Répertoire introuvable.
   ```json
   {
-    "error": "Le dossier ~/RKLLAMA/models est introuvable."
+    "error": "The models directory is not found."
   }
   ```
 

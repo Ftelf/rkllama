@@ -45,7 +45,7 @@ GET /models
 - **500 Internal Server Error**: Directory not found.
   ```json
   {
-    "error": "The directory ~/RKLLAMA/models is not found."
+    "error": "The models directory is not found."
   }
   ```
 
