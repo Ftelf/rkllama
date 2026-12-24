@@ -20,7 +20,7 @@ from rkllama.api.model_utils import (
     read_modelfile, get_property_modelfile, get_model_full_options, modelfile_context_length, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path
 )
 from rkllama.api.worker import WorkerManager
-from rkllama.api.errors import ApiError, protocol_of, error_body, OPENAI, INTERNAL_ERROR_MESSAGE
+from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI, INTERNAL_ERROR_MESSAGE
 
 import rkllama.config
 
@@ -246,6 +246,26 @@ def unload_model(model_name):
     variables.worker_manager_rkllm.unload_when_idle(model_name, reason="api")
 
 
+def _delete_model(model_name):
+    model_path = _model_dir(model_name)
+    if not os.path.exists(model_path):
+        raise ApiError(404, f"Model directory for '{model_name}' not found", type="not_found_error")
+
+    if variables.worker_manager_rkllm.exists_model_loaded(model_name):
+        if DEBUG_MODE:
+            logger.debug(f"Unloading model '{model_name}' before deletion")
+        unload_model(model_name)
+
+    if DEBUG_MODE:
+        logger.debug(f"Deleting model directory: {model_path}")
+    try:
+        shutil.rmtree(model_path)
+    except Exception as e:
+        logger.exception(f"Failed to delete model '{model_name}'")
+        raise ApiError(500, "Failed to delete model; details are in the rkllama server log") from e
+    return jsonify({"message": "The model has been successfully deleted!"}), 200
+
+
 app = Flask(__name__)
 CORS(app)
 
@@ -265,7 +285,7 @@ def list_models():
     
     if not os.path.exists(models_dir):
         logger.error(f"The models directory {models_dir} is not found.")
-        return jsonify({"error": "The models directory is not found."}), 500
+        raise ApiError(500, "The models directory is not found.")
 
     direct_models = [f for f in os.listdir(models_dir) if f.endswith(".rkllm") or f.endswith(".gguf")]
 
@@ -292,28 +312,12 @@ def list_models():
 def rm_model():
     data = request.get_json(force=True)
     if "model" not in data:
-        return jsonify({"error": "Please specify a model."}), 400
+        raise ApiError(400, "Please specify a model.", type="invalid_request_error")
 
     model_name = data['model']
 
-    model_path = _model_dir(model_name)
-    if not os.path.exists(model_path):
-        return jsonify({"error": f"Model directory for '{model_name}' not found"}), 404
+    return _delete_model(model_name)
 
-    if variables.worker_manager_rkllm.exists_model_loaded(model_name):   
-        if DEBUG_MODE:
-            logger.debug(f"Unloading model '{model_name}' before deletion")
-        unload_model(model_name)
-    
-    try:
-        if DEBUG_MODE:
-            logger.debug(f"Deleting model directory: {model_path}")
-        shutil.rmtree(model_path)
-        
-        return jsonify({"message": f"The model has been successfully deleted!"}), 200
-    except Exception:
-        logger.exception(f"Failed to delete model '{model_name}'")
-        return jsonify({"error": "Failed to delete model; details are in the rkllama server log"}), 500
 
 def _pull_events(path, model_name):
     """Download a model file from Hugging Face into the directory of a model. `path` is
@@ -438,18 +442,20 @@ def load_model_route():
     data = _json_object_body()
     model_name = data.get('model_name', None)
     if model_name is None:
-        return jsonify({"error": "Please enter the name of the model to be loaded."}), 400
+        raise ApiError(400, "Please enter the name of the model to be loaded.", type="invalid_request_error")
     _model_dir(model_name)
     
     if ("from" in data) != ("huggingface_path" in data):
         missing = "huggingface_path" if "from" in data else "from"
-        return jsonify({"error": f"Missing '{missing}': send both 'from' and 'huggingface_path', or neither."}), 400
+        raise ApiError(400, f"Missing '{missing}': send both 'from' and 'huggingface_path', or neither.",
+                       type="invalid_request_error")
 
     # Both null counts as neither
     if data.get("from") is not None or data.get("huggingface_path") is not None:
         for key in ("from", "huggingface_path"):
             if not _fits_modelfile(data[key]):
-                return jsonify({"error": f"Invalid '{key}': send a text on one line without a double quote or a backslash."}), 400
+                raise ApiError(400, f"Invalid '{key}': send a text on one line without a double quote or a backslash.",
+                               type="invalid_request_error")
 
     if variables.worker_manager_rkllm.exists_model_loaded(model_name):    
         return jsonify({"error": "A model is already loaded. Nothing to do."}), 200
@@ -460,7 +466,7 @@ def load_model_route():
         _, error = load_model(model_name)
 
     if error:
-        return jsonify({"error": error}), 400
+        raise ApiError(400, error, type="invalid_request_error")
 
     return jsonify({"message": f"Model {model_name} loaded successfully."}), 200
 
@@ -470,10 +476,10 @@ def unload_model_route():
     data = request.get_json(force=True)
     model_name = data.get('model_name', (data.get('model', None)))
     if model_name is None:
-        return jsonify({"error": "Please enter the name of the model to be unloaded."}), 400
+        raise ApiError(400, "Please enter the name of the model to be unloaded.", type="invalid_request_error")
     
     if not variables.worker_manager_rkllm.exists_model_loaded(model_name):   
-        return jsonify({"error": f"No model {model_name} are currently loaded."}), 400
+        raise ApiError(400, f"No model {model_name} are currently loaded.", type="invalid_request_error")
 
     unload_model(model_name)
     return jsonify({"message": f"Model {model_name} successfully unloaded!"}), 200
@@ -621,11 +627,11 @@ def show_model_info():
     model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
 
     if not os.path.isdir(model_dir):
-        return jsonify({"error": f"Model '{model_name}' not found"}), 404
+        raise _model_not_found(model_name)
 
     file_path = find_model_file(model_name)
     if not file_path:
-        return jsonify({"error": f"Model file not found in '{model_name}' directory"}), 404
+        raise ApiError(404, f"Model file not found in '{model_name}' directory", type="not_found_error")
 
     model_format = _model_format(file_path)
     size = os.path.getsize(file_path)
@@ -926,13 +932,13 @@ def create_model():
     if not modelfile.strip():
         for field in _UNSUPPORTED_CREATE_FIELDS:
             if data.get(field) is not None:
-                return jsonify({"error": f"Unsupported field: {field}"}), 400
+                raise ApiError(400, f"Unsupported field: {field}", type="invalid_request_error")
 
     # All checks come before the first write, so a request that gets a 400 creates no directory and
     # leaves an existing Modelfile unchanged
     values = read_modelfile(modelfile)
     if not values.get("FROM") or not values.get("HUGGINGFACE_PATH"):
-        return jsonify({"error": "Invalid Modelfile: missing FROM or HUGGINGFACE_PATH"}), 400
+        raise ApiError(400, "Invalid Modelfile: missing FROM or HUGGINGFACE_PATH", type="invalid_request_error")
 
     os.makedirs(model_dir, exist_ok=True)
 
@@ -975,7 +981,7 @@ def pull_model_ollama():
                 yield json.dumps({"status": f"pulling {file}", "total": total, "completed": received}) + "\n"
             yield json.dumps({"status": "success"}) + "\n"
         except ApiError as e:
-            yield json.dumps({"error": e.message}) + "\n"
+            yield json.dumps(error_body(OLLAMA, e)) + "\n"
         finally:
             events.close()
 
@@ -991,24 +997,7 @@ def delete_model_ollama():
     if DEBUG_MODE:
         logger.debug(f"API delete request data: {data}")
 
-    model_path = _model_dir(model_name)
-    if not os.path.exists(model_path):
-        return jsonify({"error": f"Model directory for '{model_name}' not found"}), 404
-
-    if variables.worker_manager_rkllm.exists_model_loaded(model_name):   
-        if DEBUG_MODE:
-            logger.debug(f"Unloading model '{model_name}' before deletion")
-        unload_model(model_name)
-    
-    try:
-        if DEBUG_MODE:
-            logger.debug(f"Deleting model directory: {model_path}")
-        shutil.rmtree(model_path)
-        
-        return jsonify({"message": f"The model has been successfully deleted!"}), 200
-    except Exception:
-        logger.exception(f"Failed to delete model '{model_name}'")
-        return jsonify({"error": "Failed to delete model; details are in the rkllama server log"}), 500
+    return _delete_model(model_name)
 
 
 def _require_model_name(data):
@@ -1190,7 +1179,7 @@ def _unload_answer(model_name, empty_answer):
     """Unload the model and answer as Ollama does for a request without a prompt or messages whose
     `keep_alive` is 0 (server/routes.go, GenerateHandler and ChatHandler). Caller must hold no busy
     mark on this model, because the unload waits for its running requests."""
-    variables.worker_manager_rkllm.unload_when_idle(model_name, reason="api")
+    unload_model(model_name)
     return jsonify(empty_answer("unload")), 200
 
 

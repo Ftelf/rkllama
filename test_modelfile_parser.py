@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server, _real_model_utils
+from test_gguf_proxy_busy import FakeManager, FakeRequest, flask_answer, _load_server, _real_model_utils
 
 NOT_DEFINED = "FROM or HUGGINGFACE_PATH not defined in Modelfile."
 
@@ -108,7 +108,9 @@ def test_all_readers_give_the_same_value(server, monkeypatch, tmp_path, manager,
 def test_create_and_load_refuse_the_same_modelfile(server, monkeypatch, tmp_path, manager, text, key, other):
     modelfile = f"{other}=o/r\n{text.replace('K', key)}\n"
     monkeypatch.setattr(server, "request", FakeRequest("/api/create", {"model": "new", "modelfile": modelfile}))
-    assert server.create_model()[1] == 400
+    response, status = flask_answer(server, server.create_model)
+    assert (status, json.loads(response.response)) == (
+        400, {"error": "Invalid Modelfile: missing FROM or HUGGINGFACE_PATH"})
     assert not (tmp_path / "new").exists()
 
     _model(tmp_path, "m", modelfile)

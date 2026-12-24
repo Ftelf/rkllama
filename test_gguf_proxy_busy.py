@@ -93,6 +93,13 @@ class FakeRequest:
         return dict(self._body)
 
 
+def flask_answer(server, route):
+    try:
+        return route()
+    except server.ApiError as error:
+        return server.handle_api_error(error)
+
+
 class FakeLlamaServerResponse:
     """An exception in ``lines`` is raised at its place in the stream."""
     status_code = 200

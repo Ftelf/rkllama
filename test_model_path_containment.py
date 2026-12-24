@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server
+from test_gguf_proxy_busy import FakeManager, FakeRequest, flask_answer, _load_server
 
 
 class ManagerSpy(FakeManager):
@@ -49,6 +49,10 @@ def _snapshot(path):
 def _call(server, monkeypatch, route, path, body):
     monkeypatch.setattr(server, "request", FakeRequest(path, body))
     return getattr(server, route)()
+
+
+def _answer(server, monkeypatch, route, path, body):
+    return flask_answer(server, lambda: _call(server, monkeypatch, route, path, body))
 
 
 def assert_invalid_name(err):
@@ -190,7 +194,7 @@ def test_load_model_rejects_a_name_outside_the_models_dir(server, monkeypatch, t
 @pytest.mark.parametrize("name", ["a" * 255, "é" * 127], ids=["255 bytes", "127 chars 254 bytes"])
 def test_a_name_of_up_to_255_bytes_passes_and_one_more_char_does_not(server, monkeypatch, tree, name):
     assert server._model_dir(name) == str(tree / "models" / name)
-    _, status = _call(server, monkeypatch, "rm_model", "/rm", {"model": name})
+    _, status = _answer(server, monkeypatch, "rm_model", "/rm", {"model": name})
     assert status == 404
     with pytest.raises(server.ApiError) as info:
         server._model_dir(name + name[0])  # 256 bytes in both cases
@@ -219,7 +223,7 @@ def test_a_failed_delete_is_a_fixed_500_and_a_traceback_in_the_log(server, monke
         raise error
 
     monkeypatch.setattr(server.shutil, "rmtree", rmtree)
-    response, status = _call(server, monkeypatch, route, path, {"model": "good"})
+    response, status = _answer(server, monkeypatch, route, path, {"model": "good"})
     assert (status, json.loads(response.response)) == (
         500, {"error": "Failed to delete model; details are in the rkllama server log"})
     [record] = [r for r in caplog.records if r.name == "rkllama.server"]
@@ -229,14 +233,42 @@ def test_a_failed_delete_is_a_fixed_500_and_a_traceback_in_the_log(server, monke
 
 def test_a_missing_models_directory_is_a_500_with_its_path_only_in_the_log(server, monkeypatch, caplog, tree):
     (tree / "models").rename(tree / "moved")
-    response, status = _call(server, monkeypatch, "list_models", "/models", {})
+    response, status = _answer(server, monkeypatch, "list_models", "/models", {})
     assert (status, json.loads(response.response)) == (500, {"error": "The models directory is not found."})
     [record] = [r for r in caplog.records if r.name == "rkllama.server"]
     assert record.levelno == logging.ERROR and str(tree / "models") in record.getMessage()
 
 
+@pytest.mark.parametrize("route, path, body, status, message", [
+    ("rm_model", "/rm", {}, 400, "Please specify a model."),
+    ("rm_model", "/rm", {"model": "missing"}, 404, "Model directory for 'missing' not found"),
+    ("delete_model_ollama", "/api/delete", {"model": "missing"}, 404, "Model directory for 'missing' not found"),
+    ("load_model_route", "/load_model", {}, 400, "Please enter the name of the model to be loaded."),
+    ("unload_model_route", "/unload_model", {}, 400, "Please enter the name of the model to be unloaded."),
+    ("unload_model_route", "/unload_model", {"model": "good"}, 400, "No model good are currently loaded."),
+])
+def test_the_error_answer_of_a_management_route(server, monkeypatch, tmp_path, manager, route, path, body, status,
+                                                message):
+    before = _snapshot(tmp_path)
+    response, answered = _answer(server, monkeypatch, route, path, body)
+    assert (answered, json.loads(response.response)) == (status, {"error": message})
+    assert _snapshot(tmp_path) == before
+    assert manager.loaded_checks == ([body["model"]] if path == "/unload_model" and body else [])
+
+
+@pytest.mark.parametrize("route, path", [("rm_model", "/rm"), ("delete_model_ollama", "/api/delete")])
+def test_a_delete_unloads_a_loaded_model_before_it_deletes_the_files(server, monkeypatch, manager, tree, route, path):
+    events = []
+    monkeypatch.setattr(manager, "exists_model_loaded", lambda name: name == "good")
+    manager.unload_when_idle = lambda name, reason: events.append((name, (tree / "models" / "good").exists()))
+    response, status = _call(server, monkeypatch, route, path, {"model": "good"})
+    assert (status, json.loads(response.response)) == (200, {"message": "The model has been successfully deleted!"})
+    assert events == [("good", True)]
+    assert not (tree / "models" / "good").exists()
+
+
 def test_api_delete_of_a_missing_model_is_still_404(server, monkeypatch):
-    _, status = _call(server, monkeypatch, "delete_model_ollama", "/api/delete", {"name": "missing"})
+    _, status = _answer(server, monkeypatch, "delete_model_ollama", "/api/delete", {"name": "missing"})
     assert status == 404
 
 

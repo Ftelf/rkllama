@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from test_gguf_proxy_busy import FakeRequest
+from test_gguf_proxy_busy import FakeRequest, flask_answer
 from test_model_path_containment import MODELFILE, _snapshot, manager, server, tree  # noqa: F401 (fixtures)
 
 BAD_MODELFILES = {
@@ -34,6 +34,10 @@ def _create(server, monkeypatch, body):
     return server.create_model()
 
 
+def _create_answer(server, monkeypatch, body):
+    return flask_answer(server, lambda: _create(server, monkeypatch, body))
+
+
 def _assert_invalid_modelfile(answer):
     resp, status = answer
     assert status == 400
@@ -43,7 +47,7 @@ def _assert_invalid_modelfile(answer):
 @pytest.mark.parametrize("extra", BAD_MODELFILES.values(), ids=BAD_MODELFILES.keys())
 def test_a_rejected_create_of_a_new_model_writes_nothing(server, monkeypatch, tmp_path, extra):
     before = _snapshot(tmp_path)
-    _assert_invalid_modelfile(_create(server, monkeypatch, {"model": "alpaca", **extra}))
+    _assert_invalid_modelfile(_create_answer(server, monkeypatch, {"model": "alpaca", **extra}))
     assert _snapshot(tmp_path) == before
 
 
@@ -52,7 +56,7 @@ def test_a_rejected_create_keeps_the_modelfile_of_an_existing_model(server, monk
     modelfile = tree / "models" / "good" / "Modelfile"
     modelfile.write_text(MODELFILE)
     before = _snapshot(tmp_path)
-    _assert_invalid_modelfile(_create(server, monkeypatch, {"model": "good", **extra}))
+    _assert_invalid_modelfile(_create_answer(server, monkeypatch, {"model": "good", **extra}))
     assert modelfile.read_text() == MODELFILE
     assert _snapshot(tmp_path) == before
 
@@ -108,7 +112,7 @@ def test_an_unsupported_field_without_a_modelfile_answers_400_and_writes_nothing
         server, monkeypatch, tmp_path, name, no_modelfile):
     before = _snapshot(tmp_path)
     body = {"model": "alpaca", name: UNSUPPORTED_FIELDS[name], **no_modelfile}
-    _assert_unsupported_field(_create(server, monkeypatch, body), name)
+    _assert_unsupported_field(_create_answer(server, monkeypatch, body), name)
     assert _snapshot(tmp_path) == before
 
 
@@ -117,7 +121,7 @@ def test_an_unsupported_field_keeps_the_modelfile_of_an_existing_model(server, m
     modelfile = tree / "models" / "good" / "Modelfile"
     modelfile.write_text(MODELFILE)
     before = _snapshot(tmp_path)
-    _assert_unsupported_field(_create(server, monkeypatch, {"model": "good", name: UNSUPPORTED_FIELDS[name]}), name)
+    _assert_unsupported_field(_create_answer(server, monkeypatch, {"model": "good", name: UNSUPPORTED_FIELDS[name]}), name)
     assert modelfile.read_text() == MODELFILE
     assert _snapshot(tmp_path) == before
 
@@ -127,18 +131,18 @@ def test_two_unsupported_fields_name_the_first_in_the_fixed_order(server, monkey
     before = _snapshot(tmp_path)
     # The body has the later field first, so its order would give the wrong name
     body = {"model": "alpaca", later: UNSUPPORTED_FIELDS[later], first: UNSUPPORTED_FIELDS[first]}
-    _assert_unsupported_field(_create(server, monkeypatch, body), first)
+    _assert_unsupported_field(_create_answer(server, monkeypatch, body), first)
     assert _snapshot(tmp_path) == before
 
 
 def test_all_unsupported_fields_in_reverse_body_order_name_from(server, monkeypatch):
     body = {"model": "alpaca", **dict(reversed(list(UNSUPPORTED_FIELDS.items())))}
-    _assert_unsupported_field(_create(server, monkeypatch, body), "from")
+    _assert_unsupported_field(_create_answer(server, monkeypatch, body), "from")
 
 
 def test_a_null_unsupported_field_counts_as_absent(server, monkeypatch, tmp_path):
     before = _snapshot(tmp_path)
-    _assert_invalid_modelfile(_create(server, monkeypatch, {"model": "alpaca", "from": None, "system": None}))
+    _assert_invalid_modelfile(_create_answer(server, monkeypatch, {"model": "alpaca", "from": None, "system": None}))
     assert _snapshot(tmp_path) == before
 
 
@@ -161,7 +165,7 @@ def test_a_modelfile_with_unsupported_fields_still_writes_it(server, monkeypatch
 @pytest.mark.parametrize("name", UNSUPPORTED_FIELDS.keys())
 def test_a_falsy_unsupported_field_still_answers_400(server, monkeypatch, tmp_path, name):
     before = _snapshot(tmp_path)
-    _assert_unsupported_field(_create(server, monkeypatch, {"model": "alpaca", name: FALSY_FIELDS[name]}), name)
+    _assert_unsupported_field(_create_answer(server, monkeypatch, {"model": "alpaca", name: FALSY_FIELDS[name]}), name)
     assert _snapshot(tmp_path) == before
 
 
@@ -169,7 +173,7 @@ def test_a_falsy_unsupported_field_still_answers_400(server, monkeypatch, tmp_pa
 def test_the_full_fixed_order_names_the_earliest_field_present(server, monkeypatch, start):
     names = list(UNSUPPORTED_FIELDS)[start:]
     body = {"model": "alpaca", **{name: UNSUPPORTED_FIELDS[name] for name in reversed(names)}}
-    _assert_unsupported_field(_create(server, monkeypatch, body), names[0])
+    _assert_unsupported_field(_create_answer(server, monkeypatch, body), names[0])
 
 
 def test_an_invalid_model_name_comes_before_an_unsupported_field(server, monkeypatch, tmp_path):
