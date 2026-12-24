@@ -1493,7 +1493,8 @@ def generate_image_openai():
               num_images=num_images,
               seed=seed,
               num_inference_steps=num_inference_steps,
-              guidance_scale=guidance_scale)
+              guidance_scale=guidance_scale,
+              base_url=request.host_url)
 
     except ApiError:
         raise
