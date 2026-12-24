@@ -18,25 +18,23 @@ This guide provides step-by-step instructions to install **RKLLama**, a solution
 ```
 
 
-2. **Run the Setup Script:**
+2. **Install RKLLama** (a virtual environment is recommended, for example conda, uv or venv):
 ```bash
-   chmod +x setup.sh
-   sudo ./setup.sh
+   python -m pip install .
 ```
-
-
-   *Note:* To install without Miniconda, execute `sudo ./setup.sh --no-conda`.
 
 ## Post-Installation
 
 - **Start the Server:**
 
 ```bash
-  rkllama serve
+  rkllama_server --models <models_dir>
 ```
+
+  Give `<models_dir>` as an absolute path.
 
 - **Access the Client:**
 
 ```bash
-  rkllama
+  rkllama_client
 ```

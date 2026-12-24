@@ -459,11 +459,7 @@ A client can also close a stream of an rkllm model in the middle of the answer. 
 For troubleshooting purposes, RKLLAMA includes an optional debug mode that can be enabled when starting the server:
 
 ```bash
-# Using the rkllama command
-rkllama serve --debug
-
-# Or directly with the server script
-bash ~/RKLLAMA/server.sh --debug
+rkllama_server --debug
 ```
 
 When debug mode is enabled:
