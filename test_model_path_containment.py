@@ -144,21 +144,31 @@ PULL_BAD = [{"model": "o/r/f.rkllm", "model_name": n}
 def hf_spy(server, monkeypatch):
     calls = []
 
-    def hf_file_system():
+    def hf_file_system(**kwargs):
         calls.append(True)
         raise RuntimeError("no network in tests")
 
     monkeypatch.setattr(server, "HfFileSystem", hf_file_system)
+    monkeypatch.setattr(server, "hf_hub_url", lambda repo_id, filename: None)
     return calls
 
 
-@pytest.mark.parametrize("route, path", [("pull_model", "/pull"), ("pull_model_ollama", "/api/pull")])
 @pytest.mark.parametrize("body", PULL_BAD, ids=_ids([b.get("model_name", b["model"]) for b in PULL_BAD]))
-def test_pull_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, hf_spy, route, path, body):
+def test_pull_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, hf_spy, body):
     body = {k: _name(v, tree) for k, v in body.items()}
     before = _snapshot(tmp_path)
-    stream = _call(server, monkeypatch, route, path, body)
+    stream = _call(server, monkeypatch, "pull_model", "/pull", body)
     assert list(stream.response) == ["Error: Invalid model name\n"]
+    assert hf_spy == []
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("body", PULL_BAD, ids=_ids([b.get("model_name", b["model"]) for b in PULL_BAD]))
+def test_api_pull_rejects_a_name_outside_the_models_dir(server, monkeypatch, tmp_path, tree, hf_spy, body):
+    before = _snapshot(tmp_path)
+    with pytest.raises(server.ApiError) as info:
+        _call(server, monkeypatch, "pull_model_ollama", "/api/pull", {k: _name(v, tree) for k, v in body.items()})
+    assert_invalid_name(info.value)
     assert hf_spy == []
     assert _snapshot(tmp_path) == before
 
@@ -238,5 +248,5 @@ def test_api_create_still_writes_a_namespaced_tagged_model(server, monkeypatch, 
 
 def test_pull_still_reaches_the_download_for_a_valid_name(server, monkeypatch, hf_spy):
     stream = _call(server, monkeypatch, "pull_model", "/pull", {"model": "o/r/f.rkllm", "model_name": "new:tag"})
-    assert list(stream.response) == ["Error: no network in tests\n"]
+    assert list(stream.response) == [f"Error: {server.INTERNAL_ERROR_MESSAGE}\n"]
     assert hf_spy == [True]

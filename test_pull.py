@@ -1,0 +1,397 @@
+"""/api/pull and /pull with a fake Hugging Face: no test uses the network."""
+import json
+import logging
+import sys
+
+import pytest
+
+from test_gguf_proxy_busy import FakeRequest
+from test_model_path_containment import (_snapshot_with_content, manager, server, tree)  # noqa: F401 (fixtures)
+
+SIGNED_URL = "https://cdn.example/f.rkllm?X-Amz-Signature=secret"
+CONTENT = b"0123456789" * 100
+CHUNKS = [CONTENT[i:i + 5] for i in range(0, len(CONTENT), 5)]  # two chunks for each percent
+OLD_MODELFILE = 'FROM="f.rkllm"\nHUGGINGFACE_PATH="o/old"\nSYSTEM="keep"\n'
+
+
+class HuggingFace:
+    """An exception in ``chunks`` is raised at its place in the body."""
+
+    def __init__(self):
+        self.info = {"type": "file", "size": len(CONTENT)}
+        self.status = 200
+        self.chunks = CHUNKS
+        self.asked = []
+        self.gets = []
+        self.closed = 0
+
+    def file_system(self, **kwargs):
+        return FileSystem(self, kwargs)
+
+    def get(self, url, **kwargs):
+        self.gets.append((url, kwargs))
+        if isinstance(self.status, Exception):
+            raise self.status
+        return Download(self)
+
+
+class FileSystem:
+    def __init__(self, hub, options):
+        self.hub, self.options = hub, options
+
+    def info(self, path, refresh=False):
+        self.hub.asked.append((path, refresh, self.options))
+        if isinstance(self.hub.info, Exception):
+            raise self.hub.info
+        return self.hub.info
+
+
+class Download:
+    def __init__(self, hub):
+        self.hub, self.status_code = hub, hub.status
+
+    def __bool__(self):
+        return self.status_code < 400
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.hub.closed += 1
+
+    def iter_content(self, chunk_size):
+        for chunk in self.hub.chunks:
+            if isinstance(chunk, Exception):
+                raise chunk
+            yield chunk
+
+
+@pytest.fixture
+def hub(server, monkeypatch):
+    fake = HuggingFace()
+    monkeypatch.setattr(server, "HfFileSystem", fake.file_system)
+    monkeypatch.setattr(server, "hf_hub_url", lambda repo_id, filename: f"https://hub.example/{repo_id}/{filename}")
+    monkeypatch.setattr(server.requests, "get", fake.get)
+    return fake
+
+
+@pytest.fixture
+def models(tree):
+    return tree / "models"
+
+
+@pytest.fixture
+def old_model(models):
+    (models / "m").mkdir()
+    (models / "m" / "f.rkllm").write_bytes(b"old")
+    (models / "m" / "Modelfile").write_text(OLD_MODELFILE)
+    return models / "m"
+
+
+def _api_pull(server, monkeypatch, **body):
+    monkeypatch.setattr(server, "request", FakeRequest("/api/pull", {"model": "o/r/f.rkllm/m", **body}))
+    return server.pull_model_ollama()
+
+
+def _legacy_pull(server, monkeypatch, **body):
+    monkeypatch.setattr(server, "request", FakeRequest("/pull", {"model": "o/r/f.rkllm/m", **body}))
+    return server.pull_model()
+
+
+def _assert_pulled(model_dir, repo="o/r"):
+    assert sorted(p.name for p in model_dir.iterdir()) == ["Modelfile", "f.rkllm"]
+    assert (model_dir / "f.rkllm").read_bytes() == CONTENT
+    assert f'\nFROM="f.rkllm"\n\nHUGGINGFACE_PATH="{repo}"\n' in (model_dir / "Modelfile").read_text()
+
+
+def test_a_stream_has_one_json_line_for_each_percent(server, monkeypatch, hub, models):
+    response = _api_pull(server, monkeypatch)
+    assert response.content_type == "application/x-ndjson"
+    lines = list(response.response)
+    assert all(line.endswith("\n") and line.count("\n") == 1 for line in lines)
+    events = [json.loads(line) for line in lines]
+    assert events[0] == {"status": "pulling manifest"}
+    assert events[-1] == {"status": "success"}
+    # 5 bytes are 0 %, and then each percent has 10 bytes
+    assert events[1:-1] == [{"status": "pulling f.rkllm", "total": 1000, "completed": n}
+                            for n in [5, *range(10, 1001, 10)]]
+    _assert_pulled(models / "m")
+    assert hub.closed == 1
+
+
+def test_a_pull_asks_for_fresh_metadata_and_bounds_the_wait(server, monkeypatch, hub):
+    list(_api_pull(server, monkeypatch).response)
+    assert hub.asked == [("o/r/f.rkllm", True, {"skip_instance_cache": True})]
+    [(url, kwargs)] = hub.gets
+    assert url == "https://hub.example/o/r/f.rkllm"
+    connect, read = kwargs["timeout"]
+    assert kwargs["stream"] is True and 0 < connect and 0 < read
+
+
+def test_stream_false_is_one_object(server, monkeypatch, hub, models):
+    response, status = _api_pull(server, monkeypatch, stream=False)
+    assert (status, json.loads(response.response)) == (200, {"status": "success"})
+    _assert_pulled(models / "m")
+
+
+def test_stream_null_is_a_stream(server, monkeypatch, hub):
+    assert len(list(_api_pull(server, monkeypatch, stream=None).response)) > 1
+
+
+@pytest.mark.parametrize("body, name", [({"model": "o/r/f.rkllm"}, "f.rkllm"),
+                                        ({"model": None, "name": "o/r/f.rkllm/legacy"}, "legacy"),
+                                        ({"name": "x/y/z/other"}, "m"),
+                                        ({"model_name": "own"}, "own")])
+def test_the_local_name_comes_from_the_body(server, monkeypatch, hub, models, body, name):
+    list(_api_pull(server, monkeypatch, **body).response)
+    assert sorted(p.name for p in models.iterdir()) == sorted({"good", name})
+
+
+def test_a_pull_replaces_an_existing_model_and_its_modelfile(server, monkeypatch, hub, old_model):
+    list(_api_pull(server, monkeypatch).response)
+    _assert_pulled(old_model)
+
+
+@pytest.mark.parametrize("name", ["gemma4", "library/gemma4:latest"])
+def test_an_ollama_registry_name_is_400(server, monkeypatch, hub, name):
+    with pytest.raises(server.ApiError) as info:
+        _api_pull(server, monkeypatch, model=name)
+    assert info.value.status == 400
+    assert name in info.value.message and "<owner>/<repo>/<file>" in info.value.message
+    assert hub.asked == []
+
+
+@pytest.mark.parametrize("path", ['o"/r/f.rkllm/m', 'o/r"/f.rkllm/m', 'o/r/f".rkllm/m', "o/r/f\\.rkllm/m",
+                                  "o/r/f\n.rkllm/m", "o/r//m", "//f.rkllm/m"])
+def test_a_path_that_does_not_fit_the_modelfile_is_400(server, monkeypatch, hub, tmp_path, path):
+    before = _snapshot_with_content(tmp_path)
+    with pytest.raises(server.ApiError) as info:
+        _api_pull(server, monkeypatch, model=path)
+    assert (info.value.status, info.value.message.partition(":")[0]) == (400, "Invalid path")
+    assert hub.asked == [] and _snapshot_with_content(tmp_path) == before
+
+
+def _set_missing(hub, server):
+    hub.info = FileNotFoundError("o/r/f.rkllm (repository not found)")
+
+
+def _set_directory(hub, server):
+    hub.info = {"type": "directory", "size": 0}
+
+
+def _set_empty(hub, server):
+    hub.info = {"type": "file", "size": 0}
+
+
+def _set_info_503(hub, server):
+    hub.info = server.requests.HTTPError(f"503 for url {SIGNED_URL}", response=Download(HuggingFace()))
+    hub.info.response.status_code = 503
+
+
+def _set_info_crash(hub, server):
+    hub.info = RuntimeError("/abs/path")
+
+
+def _set_get_status(status):
+    def set_status(hub, server):
+        hub.status = status
+    return set_status
+
+
+def _set_get_timeout(hub, server):
+    hub.status = server.requests.ConnectTimeout(f"timeout for {SIGNED_URL}")
+
+
+NOT_FOUND = "File 'f.rkllm' of 'o/r' does not exist at Hugging Face or is not accessible"
+INTERNAL = "Internal server error; details are in the rkllama server log"
+FAILS_BEFORE = {
+    "missing": (_set_missing, 404, NOT_FOUND),
+    "directory": (_set_directory, 404, NOT_FOUND),
+    "empty file": (_set_empty, 500, "Unable to retrieve file size."),
+    "info 503": (_set_info_503, 500, "Hugging Face answered HTTP 503 for 'f.rkllm' of 'o/r'"),
+    "info crash": (_set_info_crash, 500, INTERNAL),
+    "get 401": (_set_get_status(401), 404, "Hugging Face answered HTTP 401 for 'f.rkllm' of 'o/r'"),
+    "get 403": (_set_get_status(403), 404, "Hugging Face answered HTTP 403 for 'f.rkllm' of 'o/r'"),
+    "get 404": (_set_get_status(404), 404, "Hugging Face answered HTTP 404 for 'f.rkllm' of 'o/r'"),
+    "get 500": (_set_get_status(500), 500, "Hugging Face answered HTTP 500 for 'f.rkllm' of 'o/r'"),
+    "get timeout": (_set_get_timeout, 500, "Download of 'f.rkllm' from 'o/r' failed: ConnectTimeout"),
+}
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+@pytest.mark.parametrize("stream", [True, False], ids=["stream", "non-stream"])
+@pytest.mark.parametrize("case", FAILS_BEFORE)
+def test_a_failure_before_the_download_is_a_status(server, monkeypatch, request, caplog, hub, tmp_path, case, stream,
+                                                   existing):
+    set_up, status, message = FAILS_BEFORE[case]
+    set_up(hub, server)
+    if existing:
+        request.getfixturevalue("old_model")
+    before = _snapshot_with_content(tmp_path)
+    with pytest.raises(server.ApiError) as info:
+        _api_pull(server, monkeypatch, stream=stream)
+    assert (info.value.status, info.value.message) == (status, message)
+    assert _snapshot_with_content(tmp_path) == before
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.parametrize("case", FAILS_BEFORE)
+def test_the_legacy_pull_reports_a_failure_before_the_download_as_an_error_line(server, monkeypatch, hub, case):
+    set_up, _, message = FAILS_BEFORE[case]
+    set_up(hub, server)
+    assert list(_legacy_pull(server, monkeypatch).response) == [f"Error: {message}\n"]
+
+
+def _set_short_body(hub, server, monkeypatch):
+    hub.chunks = CHUNKS[:-1]
+
+
+def _set_long_body(hub, server, monkeypatch):
+    hub.chunks = [*CHUNKS, b"x"]
+
+
+def _set_broken_connection(hub, server, monkeypatch):
+    hub.chunks = [*CHUNKS[:50], server.requests.ConnectionError(f"reset, {SIGNED_URL}")]
+
+
+def _set_crash(hub, server, monkeypatch):
+    hub.chunks = [*CHUNKS[:50], RuntimeError("/abs/path")]
+
+
+def _set_full_disk_at_the_modelfile(hub, server, monkeypatch):
+    def create_modelfile(huggingface_path, From, model_name, filename="Modelfile"):
+        import rkllama.config
+        with open(f"{rkllama.config.get_path('models')}/{model_name}/{filename}", "w") as f:
+            f.write("FROM=")
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(server, "create_modelfile", create_modelfile)
+
+
+FAILS_AFTER = {
+    "short": (_set_short_body, "Download of 'f.rkllm' from 'o/r' is incomplete: 995 of 1000 bytes"),
+    "long": (_set_long_body, "Download of 'f.rkllm' from 'o/r' is incomplete: 1001 of 1000 bytes"),
+    "connection": (_set_broken_connection, "Download of 'f.rkllm' from 'o/r' failed: ConnectionError"),
+    "crash": (_set_crash, INTERNAL),
+    "full disk": (_set_full_disk_at_the_modelfile, INTERNAL),
+}
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+@pytest.mark.parametrize("case", FAILS_AFTER)
+def test_a_failure_in_the_download_is_the_last_line(server, monkeypatch, request, caplog, hub, tmp_path, case,
+                                                    existing):
+    set_up, message = FAILS_AFTER[case]
+    set_up(hub, server, monkeypatch)
+    if existing:
+        request.getfixturevalue("old_model")
+    before = _snapshot_with_content(tmp_path)
+    events = [json.loads(line) for line in _api_pull(server, monkeypatch).response]
+    assert events[-1] == {"error": message}
+    assert {"status": "success"} not in events and "completed" in events[-2]
+    assert _snapshot_with_content(tmp_path) == before
+    assert hub.closed == 1
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.parametrize("case", FAILS_AFTER)
+def test_a_failure_in_the_download_without_a_stream_is_500(server, monkeypatch, hub, case):
+    set_up, message = FAILS_AFTER[case]
+    set_up(hub, server, monkeypatch)
+    with pytest.raises(server.ApiError) as info:
+        _api_pull(server, monkeypatch, stream=False)
+    assert (info.value.status, info.value.message) == (500, message)
+
+
+def test_an_unexpected_exception_has_its_traceback_in_the_log(server, monkeypatch, caplog, hub):
+    _set_crash(hub, server, monkeypatch)
+    list(_api_pull(server, monkeypatch).response)
+    [record] = [r for r in caplog.records if r.name == "rkllama.server"]
+    assert record.levelno == logging.ERROR and record.exc_info[1] is hub.chunks[-1]
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+@pytest.mark.parametrize("pull", [_api_pull, _legacy_pull], ids=["/api/pull", "/pull"])
+def test_a_client_drop_removes_the_partial_download(server, monkeypatch, request, hub, tmp_path, pull, existing):
+    if existing:
+        request.getfixturevalue("old_model")
+    before = _snapshot_with_content(tmp_path)
+    stream = pull(server, monkeypatch).response
+    for _ in range(5):
+        next(stream)
+    assert [p for p in tmp_path.rglob("*.part")]
+    stream.close()
+    assert _snapshot_with_content(tmp_path) == before
+    assert hub.closed == 1
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+def test_a_client_that_leaves_stops_a_pull_without_a_stream(server, monkeypatch, request, hub, tmp_path, existing):
+    if existing:
+        request.getfixturevalue("old_model")
+    before = _snapshot_with_content(tmp_path)
+    sent = []
+    server_utils = sys.modules["rkllama.api.server_utils"]
+    monkeypatch.setattr(server_utils, "_client_socket", lambda: "socket")
+    monkeypatch.setattr(server_utils, "_peer_closed", lambda sock: sock == "socket" and len(sent) > 5)
+
+    def chunks():
+        for chunk in CHUNKS:
+            sent.append(chunk)
+            yield chunk
+
+    hub.chunks = chunks()
+    with pytest.raises(server.ApiError) as info:
+        _api_pull(server, monkeypatch, stream=False)
+    assert info.value.status == 499
+    assert len(sent) < 10
+    assert _snapshot_with_content(tmp_path) == before
+
+
+def test_a_repository_name_that_hugging_face_refuses_is_400(server, monkeypatch, hub):
+    def refuse(repo_id, filename):
+        raise ValueError(repo_id)
+
+    monkeypatch.setattr(server, "hf_hub_url", refuse)
+    with pytest.raises(server.ApiError) as info:
+        _api_pull(server, monkeypatch, model="o/r@main/f.rkllm/m")
+    assert (info.value.status, info.value.message.partition(":")[0]) == (400, "Invalid path")
+    assert hub.asked == []
+
+
+def test_a_part_file_that_cannot_be_removed_does_not_hide_the_error(server, monkeypatch, hub):
+    def remove(path):
+        raise OSError("read-only")
+
+    hub.chunks = CHUNKS[:3]
+    monkeypatch.setattr(server.os, "remove", remove)
+    assert "incomplete" in json.loads(list(_api_pull(server, monkeypatch).response)[-1])["error"]
+
+
+def test_two_pulls_of_one_model_do_not_share_a_file(server, monkeypatch, hub, models):
+    first, second = (_api_pull(server, monkeypatch).response for _ in range(2))
+    for _ in range(5):
+        next(first), next(second)
+    assert len(list((models / "m").glob("*.part"))) == 2
+    first.close()
+    assert json.loads(list(second)[-1]) == {"status": "success"}
+    _assert_pulled(models / "m")
+
+
+def test_the_legacy_pull_keeps_its_text(server, monkeypatch, hub, models):
+    response = _legacy_pull(server, monkeypatch)
+    assert response.content_type == "text/plain"
+    assert list(response.response) == ["Downloading f.rkllm (0.00 MB)...\n", *(f"{n}%\n" for n in range(101))]
+    _assert_pulled(models / "m")
+
+
+@pytest.mark.parametrize("body, line", [({}, "Error: Model not specified.\n"),
+                                        ({"model": "gemma4"}, "Error: Invalid path 'gemma4'\n")])
+def test_the_legacy_pull_keeps_its_errors_for_a_bad_body(server, monkeypatch, hub, body, line):
+    monkeypatch.setattr(server, "request", FakeRequest("/pull", body))
+    assert list(server.pull_model().response) == [line]
+
+
+def test_the_legacy_pull_names_a_failure_in_the_download(server, monkeypatch, hub):
+    _set_short_body(hub, server, monkeypatch)
+    assert list(_legacy_pull(server, monkeypatch).response)[-1] == (
+        "Error during download: Download of 'f.rkllm' from 'o/r' is incomplete: 995 of 1000 bytes\n")

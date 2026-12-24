@@ -81,8 +81,8 @@ def _model_not_found(model_name):
 
 def _model_or_name(data):
     """The model name of a request body: `model`, or `name` (deprecated in Ollama api/types.go,
-    CreateRequest, ShowRequest and DeleteRequest) if `model` is missing or null. Raises ApiError 400
-    if the result is not a string or is empty."""
+    CreateRequest, ShowRequest, PullRequest and DeleteRequest) if `model` is missing or null. Raises
+    ApiError 400 if the result is not a string or is empty."""
     model = data.get('model')
     if model is None:
         model = data.get('name')
@@ -138,7 +138,13 @@ def _join_system(contents):
     return "\n\n".join(str(text) for content in filled for text in texts(content))
 
 
-def create_modelfile(huggingface_path, From, model_name):
+def _fits_modelfile(value):
+    """Whether create_modelfile can write the value: it puts it between double quotes on one line."""
+    return (isinstance(value, str) and bool(value.strip()) and value.isprintable()
+            and '"' not in value and "\\" not in value)
+
+
+def create_modelfile(huggingface_path, From, model_name, filename="Modelfile"):
     struct_modelfile = f"""
 FROM="{From}"
 
@@ -178,7 +184,7 @@ MIROSTAT_ETA={rkllama.config.get("model", "default_mirostat_eta")}
     if not os.path.exists(path):
         os.makedirs(path)
 
-    with open(os.path.join(path, "Modelfile"), "w") as f:
+    with open(os.path.join(path, filename), "w") as f:
         f.write(struct_modelfile)
 
 
@@ -308,6 +314,97 @@ def rm_model():
         logger.exception(f"Failed to delete model '{model_name}'")
         return jsonify({"error": "Failed to delete model; details are in the rkllama server log"}), 500
 
+def _pull_events(path, model_name):
+    """Download a model file from Hugging Face into the directory of a model. `path` is
+    <owner>/<repo>/<file>, and a further part is not read.
+
+    Yields (file, total bytes, received bytes): once with 0 received bytes when the download can start,
+    then at each change of the whole percent. The model is ready when the generator ends. Raises
+    only ApiError. If the generator raises or is closed, an existing model is unchanged."""
+    parts = path.split("/")
+    if len(parts) < 3:
+        raise ApiError(400, f"Invalid path '{path}'")
+    model_dir = _model_dir(model_name)
+    if not all(_fits_modelfile(part) for part in parts[:3]):
+        raise ApiError(400, "Invalid path: owner, repo and file must each be a text on one line without a "
+                            "double quote or a backslash")
+    repo, file = f"{parts[0]}/{parts[1]}", parts[2]
+    try:
+        url = hf_hub_url(repo_id=repo, filename=file)
+    except ValueError:
+        raise ApiError(400, f"Invalid path: '{repo}' is not a valid name of a Hugging Face repository") from None
+    not_found = ApiError(404, f"File '{file}' of '{repo}' does not exist at Hugging Face or is not accessible")
+
+    # Unique names, because two requests can pull the same model at the same time
+    token = os.urandom(8).hex()
+    model_part = os.path.join(model_dir, f"{token}.part")
+    modelfile_part = os.path.join(model_dir, f"{token}.Modelfile.part")
+    created = False
+    try:
+        try:
+            # With refresh=True alone, a shared instance still answers from its cache that a file is missing
+            file_info = HfFileSystem(skip_instance_cache=True).info(f"{repo}/{file}", refresh=True)
+        except FileNotFoundError:
+            raise not_found
+        if file_info["type"] == "directory":
+            raise not_found
+        total = file_info["size"]
+        if not total:
+            raise ApiError(500, "Unable to retrieve file size.")
+
+        with requests.get(url, stream=True, timeout=(10, 60)) as r:
+            if r.status_code != 200:
+                raise requests.HTTPError(response=r)
+            created = not os.path.isdir(model_dir)
+            os.makedirs(model_dir, exist_ok=True)
+            with open(model_part, "wb") as f:
+                yield file, total, 0
+                received, percent = 0, None
+                for chunk in r.iter_content(chunk_size=8192):
+                    f.write(chunk)
+                    received += len(chunk)
+                    if received * 100 // total != percent:
+                        percent = received * 100 // total
+                        yield file, total, received
+        if received != total:
+            raise ApiError(500, f"Download of '{file}' from '{repo}' is incomplete: {received} of {total} bytes")
+
+        create_modelfile(huggingface_path=repo, From=file, model_name=model_name,
+                         filename=os.path.basename(modelfile_part))
+        os.replace(model_part, os.path.join(model_dir, file))
+        os.replace(modelfile_part, os.path.join(model_dir, "Modelfile"))
+    except ApiError as e:
+        logger.error(e.message)
+        raise
+    except requests.RequestException as e:
+        # No exception text and no traceback, because they can hold a signed URL. `is None`, because a
+        # Response with an error status is false
+        if e.response is None:
+            error = ApiError(500, f"Download of '{file}' from '{repo}' failed: {type(e).__name__}")
+        else:
+            status = e.response.status_code
+            error = ApiError(404 if status in (401, 403, 404) else 500,
+                             f"Hugging Face answered HTTP {status} for '{file}' of '{repo}'")
+        logger.error(error.message)
+        raise error from None
+    except Exception as e:
+        logger.exception(f"Pull of '{file}' from '{repo}' failed")
+        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
+    finally:
+        for part in (model_part, modelfile_part):
+            try:
+                if os.path.exists(part):
+                    os.remove(part)
+            except OSError:
+                # An exception here would hide the ApiError of the pull
+                logger.exception("A file of a failed pull could not be removed")
+        if created:
+            try:
+                os.rmdir(model_dir)
+            except OSError:
+                pass  # not empty: it has the model, or the files of another pull
+
+
 @app.route('/pull', methods=['POST'])
 def pull_model():
     @stream_with_context
@@ -317,63 +414,22 @@ def pull_model():
             yield "Error: Model not specified.\n"
             return
 
-        splitted = data["model"].split('/')
-        if len(splitted) < 3:
-            yield f"Error: Invalid path '{data['model']}'\n"
-            return
-
-        model_name = splitted[len(splitted)-1] if "model_name" not in data else data["model_name"]
+        path = data["model"]
+        events = _pull_events(path, data.get("model_name", path.split("/")[-1]))
+        # rkllama_client reads a line that starts with "Error" as a failure
+        prefix = "Error"
         try:
-            _model_dir(model_name)
+            file, total, _ = next(events)
+            prefix = "Error during download"
+            yield f"Downloading {file} ({total / (1024**2):.2f} MB)...\n"
+            for _, _, received in events:
+                yield f"{received * 100 // total}%\n"
         except ApiError as e:
-            yield f"Error: {e.message}\n"
-            return
-        file = splitted[2]
-        repo = f"{splitted[0]}/{splitted[1]}"
+            yield f"{prefix}: {e.message}\n"
+        finally:
+            events.close()
 
-        try:
-            fs = HfFileSystem()
-            file_info = fs.info(repo + "/" + file)
-
-            total_size = file_info["size"]
-            if total_size == 0:
-                yield "Error: Unable to retrieve file size.\n"
-                return
-
-            model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
-            os.makedirs(model_dir, exist_ok=True)
-
-            local_filename = os.path.join(model_dir, file)
-
-            create_modelfile(huggingface_path=repo, From=file, model_name=model_name)
-
-            yield f"Downloading {file} ({total_size / (1024**2):.2f} MB)...\n"
-
-            try:
-                url = hf_hub_url(repo_id=repo, filename=file)
-                with requests.get(url, stream=True) as r, open(local_filename, "wb") as f:
-                    downloaded_size = 0
-                    chunk_size = 8192
-
-                    for chunk in r.iter_content(chunk_size=chunk_size):
-                        if chunk:
-                            f.write(chunk)
-                            downloaded_size += len(chunk)
-                            progress = int((downloaded_size / total_size) * 100)
-                            yield f"{progress}%\n"
-
-            except Exception as download_error:
-                if os.path.exists(local_filename):
-                    os.remove(local_filename)
-                yield f"Error during download: {str(download_error)}\n"
-                return
-
-        except Exception as e:
-            yield f"Error: {str(e)}\n"
-
-    is_ollama_request = request.path.startswith('/api/')
-    content_type = 'application/x-ndjson' if is_ollama_request else 'text/plain'
-    return Response(generate_progress(), content_type=content_type)
+    return Response(generate_progress(), content_type='text/plain')
 
 @app.route('/load_model', methods=['POST'])
 def load_model_route():
@@ -391,10 +447,7 @@ def load_model_route():
     # Both null counts as neither
     if data.get("from") is not None or data.get("huggingface_path") is not None:
         for key in ("from", "huggingface_path"):
-            value = data[key]
-            # The Modelfile gets the value between double quotes on one line
-            if (not isinstance(value, str) or not value.strip() or not value.isprintable()
-                    or '"' in value or "\\" in value):
+            if not _fits_modelfile(data[key]):
                 return jsonify({"error": f"Invalid '{key}': send a text on one line without a double quote or a backslash."}), 400
 
     if variables.worker_manager_rkllm.exists_model_loaded(model_name):    
@@ -890,17 +943,42 @@ def create_model():
 @app.route('/api/pull', methods=['POST'])
 def pull_model_ollama():
     data = _json_object_body()
-    model = data.get('name',data.get('model'))
-    
+    path = _model_or_name(data)
+
     if DEBUG_MODE:
         logger.debug(f"API pull request data: {data}")
 
-    if not model:
-        return jsonify({"error": "Missing model name"}), 400
+    parts = path.split("/")
+    if len(parts) < 3:
+        raise ApiError(400, f"Cannot pull '{path}': rkllama has no access to the Ollama registry. Send a "
+                            "Hugging Face path: <owner>/<repo>/<file>[/<custom name>]")
 
-    response_stream = pull_model()
-    response_stream.content_type = 'application/x-ndjson'
-    return response_stream
+    events = _pull_events(path, data.get("model_name", parts[-1]))
+    file, total, _ = next(events)
+
+    # Ollama streams also for null (server/routes.go, PullHandler)
+    if data.get("stream") is False:
+        from rkllama.api.server_utils import _client_socket, _peer_closed, CLIENT_GONE_STATUS
+        client = _client_socket()
+        for _ in events:
+            if client is not None and _peer_closed(client):
+                events.close()
+                logger.info(f"The client disconnected during the pull of '{file}': pull stopped")
+                raise ApiError(CLIENT_GONE_STATUS, "The client disconnected before the pull was complete.")
+        return jsonify({"status": "success"}), 200
+
+    def generate_lines():
+        try:
+            yield json.dumps({"status": "pulling manifest"}) + "\n"
+            for _, _, received in events:
+                yield json.dumps({"status": f"pulling {file}", "total": total, "completed": received}) + "\n"
+            yield json.dumps({"status": "success"}) + "\n"
+        except ApiError as e:
+            yield json.dumps({"error": e.message}) + "\n"
+        finally:
+            events.close()
+
+    return Response(generate_lines(), content_type='application/x-ndjson')
 
 @app.route('/api/delete', methods=['DELETE'])
 def delete_model_ollama():
