@@ -23,7 +23,3 @@ ENV/
 # IDE files
 .vscode/
 .idea/
-
-# Converter directory
-# Uncomment if you want to ignore it
-# converter/

@@ -12,7 +12,7 @@ English version : [cliquer ici](../README.md)
 ## Aperçu
 Un serveur permettant d'exécuter et d'interagir avec des modèles LLM optimisés pour les plateformes Rockchip RK3588(S) et RK3576. La différence avec d'autres logiciels similaires tels que [Ollama](https://ollama.com) ou [Llama.cpp](https://github.com/ggerganov/llama.cpp) est que RKLLama permet l'exécution des modèles sur le NPU.
 
-* Version `Lib rkllm-runtime` : V1.1.4.
+* Version `Lib rkllm-runtime` : V1.3.1.
 * Testé sur un `Orange Pi 5 Pro (16 Go de RAM)`.
 
 ## Structure des fichiers
@@ -146,7 +146,7 @@ Cela téléchargera automatiquement le fichier modèle spécifié et le prépare
 ### **Installation manuelle**
 1. **Téléchargez le modèle**  
    - Téléchargez les modèles `.rkllm` directement depuis [Hugging Face](https://huggingface.co).  
-   - Alternativement, convertissez vos modèles GGUF au format `.rkllm` (outil de conversion à venir sur [mon GitHub](https://github.com/notpunchnox)).  
+   - Alternativement, convertissez un modèle Hugging Face avec [rkllm-toolkit](https://github.com/airockchip/rknn-llm/tree/release-v1.3.1) de Rockchip. Il fonctionne uniquement sous Linux x86_64 avec Python 3.10 à 3.12. Utilisez la version 1.3.1 du toolkit, celle du runtime de RKLLama.  
 
 2. **Placez le modèle**  
    - Accédez au répertoire `~/RKLLAMA/models` sur votre système.  
@@ -183,7 +183,6 @@ Cela téléchargera automatiquement le fichier modèle spécifié et le prépare
 - Possibilité de télécharger des modèles  
 - Ajout de modèles multimodaux  
 - Ajout de modèles d'embedding  
-- Logiciel de conversion `GGUF vers RKLLM`  
 
 ---
 
