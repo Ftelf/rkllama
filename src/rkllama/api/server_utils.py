@@ -1558,7 +1558,8 @@ class GenerateImageEndpointHandler(EndpointHandler):
         
             return ollama_response, code
         else:
-            return Response("Streaming not supported yet for image generation", status=400)
+            raise ApiError(400, "Streaming not supported yet for image generation", type="invalid_request_error",
+                           param="stream")
         
     
     @classmethod
@@ -1591,7 +1592,8 @@ class GenerateSpeechEndpointHandler(EndpointHandler):
         
         if stream_format == "sse":
 
-            return Response("Streaming not supported yet for audio generation", status=400)
+            raise ApiError(400, "Streaming not supported yet for audio generation", type="invalid_request_error",
+                           param="stream_format")
         
 
         else:
@@ -1644,7 +1646,8 @@ class GenerateTranscriptionsEndpointHandler(EndpointHandler):
         
         if stream:
 
-            return Response("Streaming not supported yet for audio transcription", status=400)
+            raise ApiError(400, "Streaming not supported yet for audio transcription", type="invalid_request_error",
+                           param="stream")
         
 
         else:
