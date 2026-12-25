@@ -18,7 +18,7 @@ from rkllama.api.model_utils import (
     extract_model_details, 
     get_huggingface_model_info,
     read_modelfile, get_property_modelfile, get_model_full_options, modelfile_context_length, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, leaves_model_dir, rkllm_file,
-    unparsed_modelfile_lines
+    unparsed_modelfile_lines, get_rknn_onnx_files_from_model
 )
 from rkllama.api.worker import WorkerManager
 from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI, INTERNAL_ERROR_MESSAGE
@@ -79,6 +79,10 @@ def _model_dir(model_name):
 
 def _model_not_found(model_name):
     return ApiError(404, f"Model '{model_name}' not found", type="not_found_error")
+
+
+def _model_file_not_found(model_name):
+    return ApiError(404, f"Model file not found in '{model_name}' directory", type="not_found_error")
 
 
 def _model_or_name(data):
@@ -263,6 +267,9 @@ def load_model(model_name, huggingface_path=None, From=None, request_options=Non
 
     elif is_gguf_model(model_name):
         model_path = get_gguf_model_path(model_name)
+
+    elif not get_rknn_onnx_files_from_model(model_dir):
+        raise _model_file_not_found(model_name)
 
     if not request_options:
         request_options = get_model_full_options(model_name, rkllama.config.get_path("models"), request_options)
@@ -666,7 +673,7 @@ def show_model_info():
 
     file_path = find_model_file(model_name)
     if not file_path:
-        raise ApiError(404, f"Model file not found in '{model_name}' directory", type="not_found_error")
+        raise _model_file_not_found(model_name)
 
     model_format = _model_format(file_path)
     size = os.path.getsize(file_path)

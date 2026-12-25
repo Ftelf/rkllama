@@ -180,7 +180,8 @@ def _load_server(monkeypatch, tmp_path, manager):
                  is_gguf_model=None, get_gguf_model_path=lambda name: f"/models/{name}/{name}.gguf",
                  read_modelfile=model_utils.read_modelfile, leaves_model_dir=model_utils.leaves_model_dir,
                  rkllm_file=model_utils.rkllm_file,
-                 unparsed_modelfile_lines=model_utils.unparsed_modelfile_lines)
+                 unparsed_modelfile_lines=model_utils.unparsed_modelfile_lines,
+                 get_rknn_onnx_files_from_model=model_utils.get_rknn_onnx_files_from_model)
     _stub_module(monkeypatch, "rkllama.api.worker", WorkerManager=lambda: manager)
 
     def load_and_begin_request_or_error(model_name, options=None, request_id=None):
