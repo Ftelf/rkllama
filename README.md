@@ -299,6 +299,8 @@ This will automatically download the specified model file and prepare it for use
 
    *The first load with an internet connection saves the tokenizer in a `tokenizer/` directory inside the model directory. When that directory exists, it is used instead of the download and no internet connection is needed for the tokenizer. If you create it yourself, it must hold the tokenizer files of the HuggingFace repository including the chat template: without a chat template the prompt cannot be built. `HUGGINGFACE_PATH` is still required in the Modelfile, the model does not load without it, even when `tokenizer/` exists.*
 
+   *rkllama never runs Python code of a tokenizer. A model whose tokenizer has its own code needs a `tokenizer.json` (see "Tokenizers with their own code" in the [Compatibility guide](./documentation/api/ollama-compatibility.md)).*
+
 
 ### **For Multimodal Encoder Model (.rknn) Installation**
 1. **Download the encoder model .rknn**
@@ -332,6 +334,7 @@ This will automatically download the specified model file and prepare it for use
     IMG_END=</image>
     IMG_CONTENT=<unk>
    ```
+   - rkllama never runs Python code of a tokenizer. If the tokenizer of a model has its own code (for example MiniCPM-V 4 and 4.5), rkllama loads its `tokenizer.json` as data and writes a warning to the server log. If there is no `tokenizer.json`, chat and generate requests fail. What you can do then is in the [Compatibility guide](./documentation/api/ollama-compatibility.md), "Tokenizers with their own code".
 
 Example directory structure for multimodal:
    ```

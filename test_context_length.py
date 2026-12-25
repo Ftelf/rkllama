@@ -20,8 +20,11 @@ def _server_utils(monkeypatch):
     flask.stream_with_context = lambda gen: gen
     monkeypatch.setitem(sys.modules, "flask", flask)
     transformers = types.ModuleType("transformers")
-    transformers.AutoTokenizer = object
+    transformers.AutoTokenizer = transformers.PreTrainedTokenizerFast = object
     monkeypatch.setitem(sys.modules, "transformers", transformers)
+    transformers_utils = types.ModuleType("transformers.utils")
+    transformers_utils.cached_file = None
+    monkeypatch.setitem(sys.modules, "transformers.utils", transformers_utils)
     format_utils = types.ModuleType("rkllama.api.format_utils")
     for name in ("create_format_instruction", "validate_format_response", "get_tool_calls", "extract_tool_calls", "handle_ollama_response",
                  "handle_ollama_embedding_response", "get_base64_image_from_pil", "get_url_image_from_pil",

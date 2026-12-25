@@ -11,7 +11,8 @@ import re
 import socket
 import rkllama.api.variables as variables
 from .worker import worker_error_message, WORKER_TASK_ERROR
-from transformers import AutoTokenizer
+from transformers import AutoTokenizer, PreTrainedTokenizerFast
+from transformers.utils import cached_file
 from flask import jsonify, Response
 from .format_utils import create_format_instruction, validate_format_response, get_tool_calls, extract_tool_calls, get_base64_image_from_pil, get_url_image_from_pil, new_thinking_parser, ollama_empty_answer
 from .model_utils import get_property_modelfile, context_length_from_options, prompt_too_long_message
@@ -289,6 +290,54 @@ def fit_embed_input(text, tokenizer, context_length, truncate):
     return tokenizer.decode(ids[:fit]), None
 
 
+def _tokenizer_file(source, name):
+    """The path of a file of ``source``, a folder or a Hugging Face repository (downloaded if needed).
+    None if the file is missing, or if it is not cached and the download failed. Some errors raise, for
+    example the one of a gated repository."""
+    return cached_file(source, name, _raise_exceptions_for_missing_entries=False)
+
+
+def tokenizer_has_code(source):
+    """Whether AutoTokenizer would look for a Python class in ``source``. As transformers 4.57.6,
+    models/auto/tokenization_auto.py, AutoTokenizer.from_pretrained: ``auto_map`` of config.json counts
+    only if tokenizer_config.json names no class."""
+    for name in ("tokenizer_config.json", "config.json"):
+        path = _tokenizer_file(source, name)
+        config = {}
+        if path is not None:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    config = json.load(f)
+            except ValueError as e:
+                raise ValueError(f"{path} is not valid JSON: {e}") from e
+        auto_map = config.get("auto_map")
+        # A list is the old form of the entry for AutoTokenizer
+        if auto_map.get("AutoTokenizer") if isinstance(auto_map, dict) else auto_map:
+            return True
+        if config.get("tokenizer_class") is not None:
+            return False
+    return False
+
+
+def load_tokenizer_as_data(model_name, source):
+    """The tokenizer of ``source``, a folder or a Hugging Face repository. No Python code of ``source``
+    runs."""
+    if not tokenizer_has_code(source):
+        return AutoTokenizer.from_pretrained(source, trust_remote_code=False)
+    tokenizer_file = _tokenizer_file(source, "tokenizer.json")
+    if tokenizer_file is None:
+        # Not an error, because an embed request works without the tokenizer
+        logger.warning(f"The tokenizer in {source} needs its own Python code, which rkllama does not run. Its "
+                       f"tokenizer.json is missing or could not be downloaded")
+        raise ApiError(500, f"The tokenizer of model '{model_name}' needs its own Python code, which rkllama does not "
+                            f"run. Its tokenizer.json is missing or could not be downloaded. Put one into the "
+                            f"tokenizer/ folder of the model, together with the other tokenizer files.")
+    logger.warning(f"The tokenizer in {source} has its own Python code. rkllama does not run it and loads the "
+                   f"tokenizer.json as data")
+    # The argument wins over a tokenizer_file entry of tokenizer_config.json, which can be null or old
+    return PreTrainedTokenizerFast.from_pretrained(source, trust_remote_code=False, tokenizer_file=tokenizer_file)
+
+
 def load_and_begin_request_or_error(model_name, options=None, request_id=None):
     """WorkerManager.load_and_begin_request with two failures as ApiError: 503 if no NPU domain became
     free in time, 500 if the loader returned an error. An exception of the loader passes through. If it
@@ -478,13 +527,13 @@ class EndpointHandler:
             model_in_hf = get_property_modelfile(model_name, "HUGGINGFACE_PATH", rkllama.config.get_path("models"))
             logger.info(f"Download the tokenizer only one time from Hugging face repo: {model_in_hf}")
             
-            tokenizer = AutoTokenizer.from_pretrained(model_in_hf, trust_remote_code=True)
+            tokenizer = load_tokenizer_as_data(model_name, model_in_hf)
 
             tokenizer.save_pretrained(local_tokenizer_path)
 
         else:     
             logger.debug("Local Tokenizer found! Using it...")
-            tokenizer = AutoTokenizer.from_pretrained(local_tokenizer_path, trust_remote_code=True)    
+            tokenizer = load_tokenizer_as_data(model_name, local_tokenizer_path)
 
         return tokenizer
 

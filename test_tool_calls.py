@@ -102,7 +102,8 @@ def _server_utils(monkeypatch, tokens, prompt_text="prompt", patch_prepare_promp
     whether an answer with thinking on starts inside the thinking."""
     _install_fakes()
     _load_format_utils(monkeypatch, "rkllama.api.format_utils")
-    _stub_module(monkeypatch, "transformers", AutoTokenizer=object)
+    _stub_module(monkeypatch, "transformers", AutoTokenizer=object, PreTrainedTokenizerFast=object)
+    _stub_module(monkeypatch, "transformers.utils", cached_file=None)
     _stub_module(monkeypatch, "rkllama.api.variables",
                  worker_manager_rkllm=FakeManager(tokens))
     _load_worker_module()
