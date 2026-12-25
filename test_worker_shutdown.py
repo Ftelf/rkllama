@@ -13,6 +13,34 @@ from test_unload_busy import _FakeProcess, _worker_logs
 from test_worker_signals import _wait_until_single_threaded
 
 
+class _Survivor(_FakeProcess):
+    """Stands in for a process that hangs in a driver call: SIGKILL does not end it."""
+    pid = 4242
+
+    def kill(self):
+        self.kills += 1
+
+
+class _LlamaServerSurvivor(subprocess.Popen):
+    pid = 4242
+    returncode = 0
+
+    def __init__(self):
+        self.kills = 0
+
+    def poll(self):
+        return None
+
+    def wait(self, timeout=None):
+        raise subprocess.TimeoutExpired("llama-server", timeout)
+
+    def kill(self):
+        self.kills += 1
+
+    def __del__(self):
+        pass
+
+
 @pytest.fixture
 def llama_server():
     process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -126,6 +154,40 @@ def test_an_error_before_the_kill_does_not_prevent_it(env, models_dir, monkeypat
     assert closed == [True]
     problems = _worker_logs(caplog, logging.WARNING) + _worker_logs(caplog, logging.ERROR)
     assert len(problems) == 1 and "broken step" in problems[0]
+
+
+def test_a_kill_that_raises_does_not_stop_the_unload_of_the_other_models(env, models_dir, monkeypatch, caplog):
+    process, other = _Survivor(), _FakeProcess()
+    worker = _load(env, "a", process, domain=1)
+    _load(env, "b", other, domain=2)
+    closed = []
+    monkeypatch.setattr(worker.task_queue, "close", lambda: closed.append(True), raising=False)
+
+    def denied():
+        raise PermissionError("kill denied")
+
+    monkeypatch.setattr(process, "kill", denied)
+
+    env.manager.stop_all()
+
+    assert "Failed to kill worker a: kill denied" in _worker_logs(caplog, logging.ERROR)
+    assert closed == [True]
+    assert other.kills == 1
+    assert env.manager.workers == {}
+
+
+@pytest.mark.parametrize("process_type", [_Survivor, _LlamaServerSurvivor])
+def test_a_process_that_survives_the_kill_is_reported_and_not_called_stopped(env, models_dir, caplog, process_type):
+    caplog.set_level(logging.INFO, logger="rkllama.worker")
+    process = process_type()
+    _load(env, "m", process)
+
+    env.manager.stop_worker("m", timeout=0)
+
+    assert process.kills == 1
+    [error] = _worker_logs(caplog, logging.ERROR)
+    assert "Worker m " in error and "4242" in error
+    assert "Worker m stopped." not in _worker_logs(caplog, logging.INFO)
 
 
 def test_a_failed_unload_does_not_stop_the_expiry_of_the_other_models(env, models_dir, monkeypatch, caplog):

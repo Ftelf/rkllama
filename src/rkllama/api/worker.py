@@ -24,6 +24,8 @@ PR_SET_PDEATHSIG = 1
 # a 2B worker, 2.1 s for a 4B worker.
 ORPHAN_EXIT_WAIT_SECONDS = 15
 
+KILL_EXIT_WAIT_SECONDS = 5
+
 
 def _set_parent_death_signal():
     """Does nothing, on purpose. The kernel ties PR_SET_PDEATHSIG to the thread that forked the
@@ -59,8 +61,13 @@ def _kill_orphaned_workers():
             )
             proc.kill()
             killed.append(proc)
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except psutil.NoSuchProcess:
             continue
+        except psutil.AccessDenied:
+            logger.warning(
+                "Could not kill the orphaned worker pid=%s: access denied. It keeps its NPU memory, and the port may still be bound",
+                proc.pid,
+            )
     if not killed:
         return
     gone, alive = psutil.wait_procs(killed, timeout=ORPHAN_EXIT_WAIT_SECONDS)
@@ -1045,7 +1052,7 @@ class WorkerManager:
 
         process.kill()
 
-        self.join_process(process, timeout=5) 
+        self.join_process(process, timeout=KILL_EXIT_WAIT_SECONDS)
 
 
     def get_process_exitcode(self, process):
@@ -1061,8 +1068,9 @@ class WorkerManager:
 
 
     def join_process(self, process, timeout = None):
-        """Wait for the exit of the process, at most `timeout` seconds. The process can still be alive
-        afterwards."""
+        """Wait for the exit of the process. After `timeout` seconds this returns without an exception,
+        and the process can still be alive. Exception: Process.join waits without a limit for a process
+        that closed its file descriptors but did not exit."""
         if isinstance(process, subprocess.Popen):
             try:
                 process.wait(timeout=timeout)
@@ -1685,7 +1693,13 @@ class WorkerManager:
             except Exception as e:
                 logger.error(f"Failed to kill worker {model_name}: {e}")
 
-        logger.info(f"Worker {model_name} stopped.")
+        if process is not None and self.is_process_alive(process):
+            logger.error(
+                f"Worker {model_name} (pid {process.pid}) is still alive {KILL_EXIT_WAIT_SECONDS} s after SIGKILL. "
+                "It keeps its memory and its NPU domain."
+            )
+        else:
+            logger.info(f"Worker {model_name} stopped.")
 
         try:
             task_queue.close()
