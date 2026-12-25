@@ -101,6 +101,23 @@ def test_rkllm_file_is_from_or_the_first_by_name(server, utils, tmp_path, listin
     assert utils.find_model_file("m") == str(tmp_path / "m" / expected)
 
 
+@pytest.mark.parametrize("value", ["../out-7b_w8a8.rkllm", "{outside}"], ids=["relative", "absolute"])
+def test_the_model_routes_do_not_describe_a_file_outside_the_model_folder(server, manager, monkeypatch, tmp_path, value):
+    outside = tmp_path / "out-7b_w8a8.rkllm"
+    outside.write_bytes(b"\0" * 99)
+    _model(tmp_path, TWO_RKLLM, Modelfile=f"FROM={value.format(outside=outside)}\n")
+    show, tags, ps = _show(server, monkeypatch), _tags(server)["m"], _ps(server, manager)
+    assert (show["size"], tags["size"]) == (11, 11)
+    assert [answer["details"]["parameter_size"] for answer in (show, tags, ps)] == ["1.5B"] * 3
+
+
+def test_a_linked_file_in_the_model_folder_is_the_model(server, utils, tmp_path):
+    (tmp_path / "shared.rkllm").write_bytes(b"")
+    _model(tmp_path, {"a.rkllm": 1}, Modelfile="FROM=linked.rkllm\n")
+    (tmp_path / "m" / "linked.rkllm").symlink_to(tmp_path / "shared.rkllm")
+    assert utils.find_model_file("m") == str(tmp_path / "m" / "linked.rkllm")
+
+
 @pytest.mark.parametrize("files, config, expected", [
     (["model.gguf", "MMPROJ-F16.gguf"], None, "model.gguf"),
     (["model.gguf", "b.gguf"], None, "b.gguf"),

@@ -144,11 +144,27 @@ def get_huggingface_model_info(model_path):
         return None
 
 
+def leaves_model_dir(from_value):
+    """Whether a FROM= value is an absolute path or has a ".." part. Reads only the text, so a symbolic
+    link in the model folder can lead to a file outside."""
+    return os.path.isabs(from_value) or ".." in from_value.split("/")
+
+
+def rkllm_file(model_dir, from_value):
+    """The path of the .rkllm file that a FROM= value names in the model folder or a subfolder. None if
+    there is no such file."""
+    path = os.path.join(model_dir, from_value)
+    if leaves_model_dir(from_value) or not path.endswith(".rkllm") or not os.path.isfile(path):
+        return None
+    return path
+
+
 def find_model_file(model_name):
     """The path of the .rkllm or .gguf file that load_model loads, or None if there is none.
 
-    If FROM= names no .rkllm file, or if the Modelfile or config.ini cannot be read, the model cannot
-    load. It then gets the first file by name in the model folder, because /api/tags lists it."""
+    If FROM= names no .rkllm file of the model folder, or if the Modelfile or config.ini cannot be read,
+    the model cannot load. It then gets the first file by name in the model folder, because /api/tags
+    lists it."""
     models_dir = rkllama.config.get_path("models")
     model_dir = os.path.join(models_dir, model_name)
     is_rkllm = is_rkllm_model(model_name)
@@ -159,8 +175,8 @@ def find_model_file(model_name):
         if not is_rkllm:
             return get_gguf_model_path(model_name)
         if os.path.isfile(os.path.join(model_dir, "Modelfile")):
-            path = os.path.join(model_dir, get_property_modelfile(model_name, "FROM", models_dir) or "")
-            if path.endswith(".rkllm") and os.path.isfile(path):
+            path = rkllm_file(model_dir, get_property_modelfile(model_name, "FROM", models_dir) or "")
+            if path:
                 return path
     except (OSError, UnicodeDecodeError, configparser.Error) as e:
         logger.warning(f"Cannot read the Modelfile or config.ini of model {model_name}: {e}")

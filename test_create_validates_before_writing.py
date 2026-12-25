@@ -3,7 +3,7 @@ import json
 import pytest
 
 from test_gguf_proxy_busy import FakeRequest, flask_answer
-from test_model_path_containment import MODELFILE, _snapshot, manager, server, tree  # noqa: F401 (fixtures)
+from test_model_path_containment import MODELFILE, _snapshot, _snapshot_with_content, manager, server, tree  # noqa: F401 (fixtures)
 
 BAD_MODELFILES = {
     "junk": {"modelfile": "x"},
@@ -66,6 +66,27 @@ def test_a_valid_create_still_writes_the_modelfile(server, monkeypatch, tree):
     assert status == 200
     assert json.loads(resp.response) == {"status": "success", "model": "alpaca"}
     assert (tree / "models" / "alpaca" / "Modelfile").read_text() == MODELFILE
+
+
+@pytest.mark.parametrize("name", ["alpaca", "good"], ids=["new", "existing"])
+@pytest.mark.parametrize("value", ["/models/a.rkllm", "../a.rkllm", "sub/../a.rkllm"])
+def test_a_from_that_leaves_the_model_directory_answers_400_and_writes_nothing(server, monkeypatch, tmp_path, tree,
+                                                                               name, value):
+    (tree / "models" / "good" / "Modelfile").write_text(MODELFILE)
+    before = _snapshot_with_content(tmp_path)
+    resp, status = _create_answer(server, monkeypatch, {
+        "model": name, "modelfile": f'FROM="{value}"\nHUGGINGFACE_PATH="o/r"'})
+    assert (status, json.loads(resp.response)) == (
+        400, {"error": "Invalid Modelfile: FROM must name a file in the model directory"})
+    assert _snapshot_with_content(tmp_path) == before
+
+
+@pytest.mark.parametrize("value", ["missing.rkllm", "sub/a..b.rkllm"])
+def test_create_accepts_a_file_that_does_not_exist_yet(server, monkeypatch, tree, value):
+    _, status = _create(server, monkeypatch, {
+        "model": "alpaca", "modelfile": f'FROM="{value}"\nHUGGINGFACE_PATH="o/r"'})
+    assert status == 200
+    assert value in (tree / "models" / "alpaca" / "Modelfile").read_text()
 
 
 def test_a_filled_last_line_wins_over_an_earlier_empty_one(server, monkeypatch, tree):

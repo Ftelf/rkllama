@@ -178,7 +178,8 @@ def _load_server(monkeypatch, tmp_path, manager):
                  get_huggingface_model_info=None, get_property_modelfile=None, get_model_full_options=None,
                  modelfile_context_length=None, find_model_file=model_utils.find_model_file, is_rkllm_model=None,
                  is_gguf_model=None, get_gguf_model_path=lambda name: f"/models/{name}/{name}.gguf",
-                 read_modelfile=model_utils.read_modelfile)
+                 read_modelfile=model_utils.read_modelfile, leaves_model_dir=model_utils.leaves_model_dir,
+                 rkllm_file=model_utils.rkllm_file)
     _stub_module(monkeypatch, "rkllama.api.worker", WorkerManager=lambda: manager)
 
     def load_and_begin_request_or_error(model_name, options=None, request_id=None):

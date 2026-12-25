@@ -91,16 +91,15 @@ def test_all_readers_give_the_same_value(server, monkeypatch, tmp_path, manager,
     for key in ("FROM", "HUGGINGFACE_PATH"):
         other = "HUGGINGFACE_PATH" if key == "FROM" else "FROM"
         name = f"m-{key.lower()}"
-        modelfile = f"{other}=other\n{text.replace('K', key)}"
+        modelfile = f"{other}={name}.rkllm\n{text.replace('K', key)}"
         _model(tmp_path, name)
         monkeypatch.setattr(server, "request", FakeRequest("/api/create", {"model": name, "modelfile": modelfile}))
 
         assert server.create_model()[1] == 200
         assert server.get_property_modelfile(name, key, models) == value
         assert server.get_model_full_options(name, models)[key.lower()] == value
-        assert _load(server, name) is None
-        if key == "FROM":
-            assert manager.added[-1][0] == os.path.join(models, name, value)
+        # No FROM value of FORMS names a file, so the error shows the value that the load read
+        assert _load(server, name) == (f"No .rkllm file '{value}' in '{name}' directory." if key == "FROM" else None)
 
 
 @pytest.mark.parametrize("key, other", [("FROM", "HUGGINGFACE_PATH"), ("HUGGINGFACE_PATH", "FROM")])

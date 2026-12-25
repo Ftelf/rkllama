@@ -111,16 +111,20 @@ def added(server, monkeypatch, manager):
     return calls
 
 
-@pytest.mark.parametrize("name", ["typo.rkllm", "vision.rknn", "Modelfile", "folder.rkllm", "../other.rkllm", "{outside}"])
+@pytest.mark.parametrize("source", ["argument", "modelfile"])
+@pytest.mark.parametrize("name", ["typo.rkllm", "vision.rknn", "Modelfile", "folder.rkllm", "../other.rkllm",
+                                  "folder.rkllm/../good.rkllm", "{outside}"])
 def test_a_from_that_is_no_rkllm_file_of_the_model_answers_400_and_keeps_the_modelfile(server, monkeypatch, modelfile,
-                                                                                       added, name):
+                                                                                       added, name, source):
     outside = modelfile.parent.parent / "other.rkllm"
     outside.write_bytes(b"")
     name = name.format(outside=outside)
     (modelfile.parent / "vision.rknn").write_bytes(b"")
     (modelfile.parent / "folder.rkllm").mkdir()
+    if source == "modelfile":
+        modelfile.write_text(f'FROM="{name}"\nHUGGINGFACE_PATH="o/good"\n')
     before = modelfile.read_bytes()
-    status, body = _load(server, monkeypatch, {"model_name": "good", **PAIR, "from": name})
+    status, body = _load(server, monkeypatch, {"model_name": "good", **({**PAIR, "from": name} if source == "argument" else {})})
     assert (status, body) == (400, {"error": f"No .rkllm file '{name}' in 'good' directory."})
     assert modelfile.read_bytes() == before
     assert added == []
@@ -134,6 +138,18 @@ def test_a_valid_pair_replaces_the_modelfile_and_loads(server, monkeypatch, tree
     assert status == 200
     assert 'HUGGINGFACE_PATH="o/ném"' in modelfile.read_text()
     assert added == [str(tree / "models" / "good" / name)]
+
+
+@pytest.mark.parametrize("name", ["sub/v1..2.rkllm", "linked.rkllm"])
+def test_a_modelfile_can_name_a_file_in_a_subfolder_and_a_linked_file(server, monkeypatch, tree, modelfile, added, name):
+    (modelfile.parent / "sub").mkdir()
+    (modelfile.parent / "sub" / "v1..2.rkllm").write_bytes(b"")
+    (tree / "shared.rkllm").write_bytes(b"")
+    (modelfile.parent / "linked.rkllm").symlink_to(tree / "shared.rkllm")
+    modelfile.write_text(f'FROM="{name}"\nHUGGINGFACE_PATH="o/good"\n')
+    status, _ = _load(server, monkeypatch, {"model_name": "good"})
+    assert status == 200
+    assert added == [str(modelfile.parent / name)]
 
 
 @pytest.mark.parametrize("pair", [{}, PAIR], ids=["no-pair", "pair"])
