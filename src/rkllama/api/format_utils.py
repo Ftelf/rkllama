@@ -149,63 +149,79 @@ def get_example_value(type_name: str) -> str:
         return "null"
     return '""'
 
+# json.loads: ValueError also for an integer with too many digits, RecursionError for deep nesting
+_JSON_ERRORS = (ValueError, RecursionError)
+
+def _outermost_json_texts(text):
+    """Yields (part, closed) for each part of the text from a { or [ to its closing bracket, also if it
+    is not valid JSON. A part without a closing bracket goes to the end of the text. A closing bracket of
+    the wrong kind is skipped, so that no part starts inside a broken value. A quote starts a JSON string
+    only inside a part, because prose can have a single one."""
+    closers = []
+    in_string = escaped = False
+    for i, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char in "{[":
+            if not closers:
+                start = i
+            closers.append("}" if char == "{" else "]")
+        elif closers and char == '"':
+            in_string = True
+        elif closers and char == closers[-1]:
+            closers.pop()
+            if not closers:
+                yield text[start:i + 1], True
+    if closers:
+        yield text[start:], False
+
 def extract_json(text):
-    """Find JSON in the text. Returns (its text, the parsed value) or (None, None). A value in a code
-    block comes first. Outside a code block, only objects count."""
-    
-    code_block_pattern = r'```(?:json)?\s*([\s\S]*?)\s*```'
-    code_matches = re.findall(code_block_pattern, text)
-    
-    for potential_json in code_matches:
+    """Find JSON in the text. Returns (its text, the parsed value) or (None, None). The order: the
+    whole text, an object or a list in a closed code block, the first outermost object, the first
+    outermost list."""
+    blocks = [part.removeprefix("json").strip() for part in text.split("```")[1:-1:2]]
+    for candidate in (text, *blocks):
         try:
-            parsed = json.loads(potential_json)
-            return potential_json.strip(), parsed
-        except json.JSONDecodeError:
+            value = json.loads(candidate)
+        except _JSON_ERRORS:
             continue
-    
-    # The pattern allows one level of nested objects. Of a deeper object it finds only an inner part
-    json_pattern = r'(\{(?:[^{}]|(?:\{[^{}]*\}))*\})'
-    json_matches = re.findall(json_pattern, text)
-    
-    for potential_json in json_matches:
+        if candidate is text or isinstance(value, (dict, list)):
+            return candidate, value
+
+    first_list = None, None
+    broken_answer = False
+    for candidate, closed in _outermost_json_texts(text):
         try:
-            parsed = json.loads(potential_json)
-            return potential_json.strip(), parsed
-        except json.JSONDecodeError:
+            value = json.loads(candidate)
+        except _JSON_ERRORS:
+            # A broken object or a part without its end can be the answer. A list beside it is then
+            # not the answer, but for example the [1] of a footnote
+            broken_answer = broken_answer or not closed or "{" in candidate
             continue
-    
-    # The last try can damage values: it drops each character outside a fixed set, also non-ASCII
-    # letters, and turns each ' into "
-    more_lenient_pattern = r'\{[\s\S]*?\}'
-    lenient_matches = re.findall(more_lenient_pattern, text)
-    
-    for potential_json in lenient_matches:
-        cleaned = re.sub(r'[^\{\}\[\],:."\'0-9a-zA-Z_\s-]', '', potential_json)
-        cleaned = cleaned.replace("'", '"')
-        
-        try:
-            parsed = json.loads(cleaned)
-            return cleaned.strip(), parsed
-        except json.JSONDecodeError:
-            continue
-    
-    return None, None
+        if isinstance(value, dict):
+            return candidate, value
+        if first_list[0] is None:
+            first_list = candidate, value
+    return (None, None) if broken_answer else first_list
 
 def validate_format_response(text, format_spec):
     """Returns (success, parsed_data, error_message, cleaned_json).
 
-    Of an object schema, only `required` and a single `type` name (except null) of each top-level
-    field are checked, not other keywords such as enum, and not the contents of nested objects and
-    arrays. If the schema has properties, the result holds only the fields that `properties` or
-    `required` name, so it can be {} on success. For any other format, each JSON value that
-    extract_json finds passes. If extract_json finds a falsy value, for example {}, every format
-    fails."""
+    For an object schema, the JSON must be an object. Of its fields, only `required` and a single
+    `type` name (except null) at the top level are checked, not other keywords such as enum or
+    additionalProperties, and not the contents of nested objects and arrays. For any other format, each
+    JSON value that extract_json finds passes."""
     if not format_spec:
         return False, None, "No format specification provided", None
     
     json_text, parsed_data = extract_json(text)
     
-    if not json_text or not parsed_data:
+    if json_text is None:
         return False, None, "Could not extract valid JSON from response", None
     
     if format_spec == 'json' or (isinstance(format_spec, str) and format_spec.lower() == 'json') or \
@@ -213,6 +229,9 @@ def validate_format_response(text, format_spec):
         return True, parsed_data, None, json_text
     
     if isinstance(format_spec, dict) and format_spec.get('type') == 'object':
+        if not isinstance(parsed_data, dict):
+            return False, None, "The JSON is not an object", None
+
         properties = format_spec.get('properties', {})
         required = format_spec.get('required', [])
         
@@ -230,32 +249,16 @@ def validate_format_response(text, format_spec):
                 
                 if expected_type == 'string' and not isinstance(value, str):
                     return False, None, f"Field '{field}' should be a string", None
-                elif expected_type == 'number' and not isinstance(value, (int, float)):
+                elif expected_type == 'number' and type(value) not in (int, float):
                     return False, None, f"Field '{field}' should be a number", None
-                elif expected_type == 'integer':
-                    if isinstance(value, float) and value.is_integer():
-                        parsed_data[field] = int(value)
-                    elif not isinstance(value, int):
-                        return False, None, f"Field '{field}' should be an integer", None
+                elif expected_type == 'integer' and type(value) is not int and not (type(value) is float and value.is_integer()):
+                    return False, None, f"Field '{field}' should be an integer", None
                 elif expected_type == 'boolean' and not isinstance(value, bool):
                     return False, None, f"Field '{field}' should be a boolean", None
                 elif expected_type == 'array' and not isinstance(value, list):
                     return False, None, f"Field '{field}' should be an array", None
                 elif expected_type == 'object' and not isinstance(value, dict):
                     return False, None, f"Field '{field}' should be an object", None
-        
-        if properties:
-            clean_data = {}
-            for field in properties.keys():
-                if field in parsed_data:
-                    clean_data[field] = parsed_data[field]
-            
-            for field in required:
-                if field not in clean_data and field in parsed_data:
-                    clean_data[field] = parsed_data[field]
-            
-            cleaned_json = json.dumps(clean_data, indent=2)
-            return True, clean_data, None, cleaned_json
     
     return True, parsed_data, None, json_text
 
