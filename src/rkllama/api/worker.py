@@ -15,16 +15,38 @@ import subprocess
 import configparser
 from multiprocessing import Process, Queue, Pipe, parent_process
 from multiprocessing.connection import wait
+from queue import Empty
 
 
 
 PR_SET_PDEATHSIG = 1
 
-# Limit of the wait for killed orphans in _kill_orphaned_workers. Measured on RK3588: 0.9 s for
-# a 2B worker, 2.1 s for a 4B worker.
+# Limit of the wait for a process that is certain to end: a killed orphan, or a worker that already
+# closed its sentinel. For a worker, the wait holds _load_lock, so it also delays the loads and unloads
+# of other models. Measured on RK3588 for killed workers: 0.9 s for a 2B model, 2.1 s for a 4B model.
 ORPHAN_EXIT_WAIT_SECONDS = 15
 
 KILL_EXIT_WAIT_SECONDS = 5
+
+
+def _is_process_ending(process) -> bool:
+    """True if the sentinel of the process is ready. The process can still run then: is_alive() of a
+    killed worker can stay true for some time after that. False for a process without a sentinel
+    (llama-server)."""
+    sentinel = getattr(process, "sentinel", None)
+    return sentinel is not None and bool(wait([sentinel], 0))
+
+
+def _wait_for_exit(is_alive, timeout) -> bool:
+    """Poll is_alive() until it is false, for at most `timeout` seconds. Returns False if the process
+    still runs. Process.join(timeout) does not keep its limit for a process that closed its sentinel but
+    did not exit."""
+    deadline = time.monotonic() + timeout
+    while is_alive():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def _set_parent_death_signal():
@@ -859,10 +881,10 @@ def run_rknn_process(name, task, model_input):
         rknn_process.join(DEAD_WORKER_EXIT_WAIT_SECONDS)
 
 
-# Limit of the wait for a worker process to exit after its request pipe closed without a result.
-# For a loaded worker, the wait holds _load_lock, so it also delays the loads and unloads of other
-# models. Measured on RK3588 with a killed RKLLM worker (2.9 GB model): it exited about 1 s after its
-# pipe closed.
+# Limit of the wait for a worker process to exit after its request pipe closed without a result, and
+# after the SIGTERM of a failed load or of an image process. For a loaded worker and a failed load, the
+# wait holds _load_lock, so it also delays the loads and unloads of other models. Measured on RK3588 with
+# a killed RKLLM worker (2.9 GB model): it exited about 1 s after its pipe closed.
 DEAD_WORKER_EXIT_WAIT_SECONDS = 3
 
 
@@ -1966,19 +1988,41 @@ class Worker:
                 
             self.process.start() 
 
-            try:
-                creation_status = result_queue.get(timeout=int(rkllama.config.get('model', 'max_seconds_waiting_worker_response')))
-                result_queue.close()
-            except:
-                logger.error(f"No response received creating the Worker of the model {self.worker_model_info.model} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
-                result_queue.close()
-                self.process.terminate()
-                return False
-                
+            creation_status = self._wait_for_load_result(result_queue)
+            result_queue.close()
+
             if creation_status == WORKER_TASK_ERROR:
-                result_queue.close()
                 self.process.terminate()
+                if not _wait_for_exit(self.process.is_alive, DEAD_WORKER_EXIT_WAIT_SECONDS):
+                    self.process.kill()
+                    if not _wait_for_exit(self.process.is_alive, KILL_EXIT_WAIT_SECONDS):
+                        logger.error(
+                            f"The worker process of the model {self.worker_model_info.model} (pid {self.process.pid}) is still "
+                            f"alive {KILL_EXIT_WAIT_SECONDS} s after SIGKILL. It keeps its memory and its NPU domain."
+                        )
                 return False
             
             return True
-            
+
+    def _wait_for_load_result(self, result_queue):
+        """Return what the worker process reports about its load, or WORKER_TASK_ERROR if it ends
+        without a report or sends none within max_seconds_waiting_worker_response."""
+        model_name = self.worker_model_info.model
+        timeout = int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))
+        deadline = time.monotonic() + timeout
+        while True:
+            # Checked before the read, because a process that ended can have sent its result
+            ending = _is_process_ending(self.process) or not self.process.is_alive()
+            try:
+                return result_queue.get(timeout=min(0.25, max(0, deadline - time.monotonic())))
+            except Empty:
+                if ending:
+                    if _wait_for_exit(self.process.is_alive, ORPHAN_EXIT_WAIT_SECONDS):
+                        logger.error(f"The worker process of the model {model_name} exited (exitcode={self.process.exitcode}) during the load.")
+                    else:
+                        logger.error(f"The worker process of the model {model_name} (pid {self.process.pid}) closed its files during the load "
+                                     f"but is still running after {ORPHAN_EXIT_WAIT_SECONDS} s.")
+                    return WORKER_TASK_ERROR
+                if time.monotonic() >= deadline:
+                    logger.error(f"No response received creating the Worker of the model {model_name} in {timeout} seconds.")
+                    return WORKER_TASK_ERROR
