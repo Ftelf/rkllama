@@ -15,7 +15,7 @@ class RKLLM(object):
     # Calls of rkllm_run so far. The worker reads it to see whether a run reached the runtime
     runs_started = 0
 
-    def __init__(self, callback, model_path, model_dir, options=None, base_domain_id = 1):
+    def __init__(self, callback, model_path, model_dir, options, base_domain_id):
         
         logger.debug(f"Initializing RKLLM model from {model_path} with options: {options}")
 
@@ -35,7 +35,7 @@ class RKLLM(object):
         self.rkllm_param.model_path = bytes(model_path, 'utf-8')
         self.rkllm_param.max_context_len = context_length_from_options(options)
         self.rkllm_param.max_new_tokens = int(options.get("max_new_tokens", rkllama.config.get("model", "default_max_new_tokens")))
-        self.rkllm_param.top_k = float(options.get("top_k", rkllama.config.get("model", "default_top_k")))
+        self.rkllm_param.top_k = int(float(options.get("top_k", rkllama.config.get("model", "default_top_k"))))
         self.rkllm_param.top_p = float(options.get("top_p", rkllama.config.get("model", "default_top_p")))
         self.rkllm_param.temperature = float(options.get("temperature", rkllama.config.get("model", "default_temperature")))
         self.rkllm_param.repeat_penalty = float(options.get("repeat_penalty", rkllama.config.get("model", "default_repeat_penalty")))
