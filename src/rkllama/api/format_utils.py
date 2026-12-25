@@ -1142,29 +1142,33 @@ def extract_json_tools_from_text(s, index=0):
             index += 1
 
 
+def _holds_json_object(arguments):
+    """Whether ``arguments`` is a JSON object or a string that holds one, without NaN or Infinity."""
+    try:
+        text = arguments if isinstance(arguments, str) else json.dumps(arguments)
+        return isinstance(_strict_json_loads(text), dict)
+    except (ValueError, RecursionError):
+        return False
+
+
 def get_tool_calls_generic(response):
     """The tool calls in a text, as [{"function": {"name": ..., "arguments": ...}}, ...]: each JSON
-    object with the key ``name`` and the key ``arguments`` or ``parameters``. The values are not
-    checked, and other keys of the object stay. A call inside another JSON object is not found.
+    object with the key ``name`` and, as ``arguments`` or ``parameters``, an object or a string that
+    holds one. If both fit, ``arguments`` counts (Ollama tools/tools.go, findArguments). Arguments that
+    are a string stay a string. The name is not checked, and other keys of the object stay. A call
+    inside another JSON object is not found.
 
     Llama 3.2 writes its calls as such objects, without <tool_call> tags."""
 
     logger.debug(f"Searching tools with generic method: get_tool_calls_generic")
 
-    json_tool_list = list(extract_json_tools_from_text(response))
-
-    required_keys_for_tools_option1 = set(["name", "arguments"])
-    required_keys_for_tools_option2 = set(["name", "parameters"])
-     
     tool_calls = []
-    tool_calls += [{ "function": tool } for tool in json_tool_list if required_keys_for_tools_option1.issubset(tool.keys()) or required_keys_for_tools_option2.issubset(tool.keys())]
-
-    tool_calls_renamed = []
-    for tool in tool_calls:
-      if "parameters" in tool["function"]:
-          tool["function"]["arguments"] = tool["function"].pop("parameters")
-      tool_calls_renamed.append(tool)
-    return tool_calls_renamed
+    for tool in extract_json_tools_from_text(response):
+        if not _holds_json_object(tool.get("arguments")) and _holds_json_object(tool.get("parameters")):
+            tool["arguments"] = tool.pop("parameters")
+        if "name" in tool and _holds_json_object(tool.get("arguments")):
+            tool_calls.append({"function": tool})
+    return tool_calls
 
 
 _TOOL_CALL_OPEN = "<tool_call>"

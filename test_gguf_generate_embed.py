@@ -2,6 +2,7 @@
 of /api are in Ollama api/types.go: GenerateRequest and GenerateResponse, EmbedRequest and
 EmbedResponse, EmbeddingRequest and EmbeddingResponse. Some requests have a field of another request
 type, which the route must ignore."""
+import copy
 import json
 import logging
 import sys
@@ -216,17 +217,22 @@ def test_legacy_embeddings_ignores_stream(proxy):
     ("/v1/chat/completions", {"messages": [{"role": "user", "content": "Why?"}], "stream_options": {"include_usage": 1}}),
     ("/v1/completions", {"prompt": "Why?", "stream_options": {"include_usage": 1}}),
     ("/v1/embeddings", {"input": ""}),
+    ("/v1/chat/completions", {"messages": [{"role": "assistant", "content": None, "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "f", "arguments": '{"a": 1}'}}]}]}),
+    ("/v1/chat/completions", {"messages": [{"role": "assistant", "content": None, "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "f", "arguments": "abc"}}]}]}),
 ], ids=["chat", "completions", "completions-token-ids", "completions-empty-list", "chat-stream-options",
-        "completions-stream-options", "embeddings-empty-input"])
+        "completions-stream-options", "embeddings-empty-input", "chat-tool-call", "chat-bad-tool-call"])
 def test_v1_stream_body_and_lines_pass_through(proxy, monkeypatch, path, body):
     """Also for bodies that rkllama refuses or changes for an .rkllm model: a list as the prompt, an
-    include_usage that is no boolean, an empty embedding input. The blank lines end the SSE events."""
+    include_usage that is no boolean, an empty embedding input, a tool call. The blank lines end the SSE
+    events."""
     kept = []
     monkeypatch.setattr(proxy.manager, "update_expiration_date_for_model", kept.append)
     answer = LlamaServerAnswer()
     answer._lines = [b'data: {"id": 1}', b"", b"data: [DONE]", b""]
 
-    response = proxy.ask(path, {**body, "stream": True}, answer)
+    response = proxy.ask(path, copy.deepcopy({**body, "stream": True}), answer)
 
     stream = iter(response.response)
     first = next(stream)
