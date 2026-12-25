@@ -17,7 +17,7 @@ from rkllama.api.format_utils import strtobool, _strict_json_loads, openai_to_ol
 from rkllama.api.model_utils import (
     extract_model_details, 
     get_huggingface_model_info,
-    read_modelfile, get_property_modelfile, get_model_full_options, modelfile_context_length, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path
+    read_modelfile, get_property_modelfile, get_model_full_options, modelfile_context_length, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, leaves_model_dir, rkllm_file
 )
 from rkllama.api.worker import WorkerManager
 from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI, INTERNAL_ERROR_MESSAGE
@@ -208,8 +208,7 @@ def load_model(model_name, huggingface_path=None, From=None, request_options=Non
         if not os.path.exists(os.path.join(model_dir, "Modelfile")) and (huggingface_path is None and From is None):
             return None, f"Modelfile not found in '{model_name}' directory."
         elif huggingface_path is not None and From is not None:
-            outside = os.path.isabs(From) or ".." in From.split("/")
-            if outside or not From.endswith(".rkllm") or not os.path.isfile(os.path.join(model_dir, From)):
+            if not rkllm_file(model_dir, From):
                 return None, f"No .rkllm file '{From}' in '{model_name}' directory."
             create_modelfile(huggingface_path=huggingface_path, From=From, model_name=model_name)
             time.sleep(0.1)
@@ -222,7 +221,9 @@ def load_model(model_name, huggingface_path=None, From=None, request_options=Non
         if not from_value or not huggingface_path:
             return None, "FROM or HUGGINGFACE_PATH not defined in Modelfile."
 
-        model_path = os.path.join(model_dir, from_value)
+        model_path = rkllm_file(model_dir, from_value)
+        if not model_path:
+            return None, f"No .rkllm file '{from_value}' in '{model_name}' directory."
 
     elif is_gguf_model(model_name):
         model_path = get_gguf_model_path(model_name)
@@ -939,6 +940,9 @@ def create_model():
     values = read_modelfile(modelfile)
     if not values.get("FROM") or not values.get("HUGGINGFACE_PATH"):
         raise ApiError(400, "Invalid Modelfile: missing FROM or HUGGINGFACE_PATH", type="invalid_request_error")
+    if leaves_model_dir(values["FROM"]):
+        raise ApiError(400, "Invalid Modelfile: FROM must name a file in the model directory",
+                       type="invalid_request_error")
 
     os.makedirs(model_dir, exist_ok=True)
 
