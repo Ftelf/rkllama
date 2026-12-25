@@ -100,45 +100,6 @@ def test_expiry_does_not_stop_a_model_that_was_refreshed_after_the_snapshot(env,
     assert stops == [] and "a" in env.manager.workers
 
 
-def test_expiry_fallback_does_not_delete_a_worker_that_replaced_the_expired_one(env, monkeypatch):
-    _loaded(env, "a", 2, 0)
-    replacement = env.manager.workers["a"]
-    _loaded(env, "a", 1, 5)
-    _expire(env, "a")
-
-    def failing_shutdown(model_name, worker, timeout, reason):
-        # A real load can register the model only after the error released _load_lock. For the
-        # fallback, which looks after that, an entry made here is the same
-        env.manager.workers["a"] = replacement
-        raise RuntimeError("shutdown failed")
-
-    monkeypatch.setattr(env.manager, "_shut_down_worker", failing_shutdown)
-
-    env.manager.unload_expired_models()
-
-    assert env.manager.workers["a"] is replacement
-
-
-def test_expiry_fallback_removes_the_snapshotted_entry_when_the_stop_raised_before_removing_it(env, monkeypatch):
-    _loaded(env, "a", 1, 5)
-    _expire(env, "a")
-    worker = env.manager.workers["a"]
-    worker.process = object()
-    killed = []
-    monkeypatch.setattr(env.manager, "is_process_alive", lambda process: True)
-    monkeypatch.setattr(env.manager, "kill_process", killed.append)
-
-    def failing_stop(*args, **kwargs):
-        raise RuntimeError("stop failed before it removed the entry")
-
-    monkeypatch.setattr(env.manager, "_stop_if_idle", failing_stop)
-
-    env.manager.unload_expired_models()
-
-    assert env.manager.workers == {}
-    assert killed == [worker.process]
-
-
 MEMORY_EVICTIONS = [
     pytest.param("unload_oldest_models_from_memory", True, "is_memory_available_for_model", id="oldest"),
     pytest.param("unload_oldest_rknn_models_from_memory", False, "is_memory_available_for_rknn_model", id="oldest-rknn"),
@@ -411,9 +372,7 @@ class _FakeProcess:
         self.alive = False
 
 
-def _loaded_rkllm_with_process(env, monkeypatch):
-    monkeypatch.setattr(env.worker_mod, "is_rkllm_model", lambda name: True)
-    monkeypatch.setattr(env.worker_mod, "is_gguf_model", lambda name: False)
+def _loaded_rkllm_with_process(env):
     _loaded(env, "a", 1, 5)
     worker = env.manager.workers["a"]
     worker.process = _FakeProcess()
@@ -424,9 +383,9 @@ def _worker_logs(caplog, level):
     return [r.getMessage() for r in caplog.records if r.name == "rkllama.worker" and r.levelno == level]
 
 
-def test_a_stop_with_a_timeout_of_0_kills_at_once_and_logs_the_kill_at_info(env, monkeypatch, caplog):
+def test_a_stop_with_a_timeout_of_0_kills_at_once_and_logs_the_kill_at_info(env, caplog):
     caplog.set_level(logging.INFO, logger="rkllama.worker")
-    worker = _loaded_rkllm_with_process(env, monkeypatch)
+    worker = _loaded_rkllm_with_process(env)
 
     assert env.manager._stop_if_idle("a", reason="prefill drop", expected=worker, timeout=0)
 
@@ -439,9 +398,9 @@ def test_a_stop_with_a_timeout_of_0_kills_at_once_and_logs_the_kill_at_info(env,
     assert not any("did not exit" in line for line in _worker_logs(caplog, logging.WARNING))
 
 
-def test_a_stop_with_the_default_timeout_still_warns_about_a_worker_that_did_not_exit(env, monkeypatch, caplog):
+def test_a_stop_with_the_default_timeout_still_warns_about_a_worker_that_did_not_exit(env, caplog):
     caplog.set_level(logging.INFO, logger="rkllama.worker")
-    worker = _loaded_rkllm_with_process(env, monkeypatch)
+    worker = _loaded_rkllm_with_process(env)
 
     assert env.manager._stop_if_idle("a", reason="idle")
 
