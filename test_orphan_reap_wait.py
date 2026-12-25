@@ -147,4 +147,18 @@ def test_kill_of_a_vanished_process_does_not_break_the_reap(env):
     assert len(env.wait_calls) == 1
     assert env.wait_calls[0][0] == [b]
     assert ("info", "Reaped 1 orphaned worker(s) from previous run") in env.events
+    assert not any("Could not kill" in str(e[1]) for e in env.events)
     assert _warnings_after_wait(env.events) == []
+
+
+def test_an_orphan_that_may_not_be_killed_is_named_and_the_others_are_still_reaped(env):
+    denied = env.proc(101, 1, _orphan_cmd(), kill_raises=psutil.AccessDenied(101))
+    b = env.proc(102, 1, _orphan_cmd())
+    env.procs = [denied, b]
+
+    env.worker_mod._kill_orphaned_workers()
+
+    [warning] = [e[1] for e in env.events if e[0] == "warning" and "denied" in e[1]]
+    assert "101" in warning
+    assert env.wait_calls[0][0] == [b]
+    assert ("info", "Reaped 1 orphaned worker(s) from previous run") in env.events
