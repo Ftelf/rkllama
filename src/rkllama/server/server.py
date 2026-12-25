@@ -13,7 +13,7 @@ from rkllama.api.classes import *
 from rkllama.api.rkllm import *
 import rkllama.api.variables as variables
 from rkllama.api.debug_utils import check_response_format
-from rkllama.api.format_utils import strtobool, openai_to_ollama_chat_request, openai_to_ollama_generate_request, ollama_to_openai_chat, openai_to_ollama_response, OpenAIToOllamaStreamConverter, openai_answer, handle_ollama_embedding_response, ollama_chat_to_generate, ollama_empty_answer, openai_embeddings_to_ollama
+from rkllama.api.format_utils import strtobool, _strict_json_loads, openai_to_ollama_chat_request, openai_to_ollama_generate_request, ollama_to_openai_chat, openai_to_ollama_response, OpenAIToOllamaStreamConverter, openai_answer, handle_ollama_embedding_response, ollama_chat_to_generate, ollama_empty_answer, openai_embeddings_to_ollama
 from rkllama.api.model_utils import (
     extract_model_details, 
     get_huggingface_model_info,
@@ -1743,6 +1743,25 @@ def _completions_to_rkllm(data, model_name):
                     answer=lambda answer: openai_answer(answer, stream, is_chat=False, include_usage=include_usage))
 
 
+def _parse_tool_call_arguments(messages):
+    """Changes the arguments of each tool call in ``messages`` in place from a string that holds JSON
+    to an object, as Ollama does (openai/openai.go, FromCompletionToolCall). Unlike in Ollama,
+    arguments that are already an object are valid."""
+    for message in messages:
+        tool_calls = message.get('tool_calls') if isinstance(message, dict) else None
+        for call in tool_calls if isinstance(tool_calls, list) else []:
+            function = call.get('function') if isinstance(call, dict) else None
+            arguments = function.get('arguments') if isinstance(function, dict) else None
+            if isinstance(arguments, str):
+                try:
+                    arguments = _strict_json_loads(arguments)
+                except (ValueError, RecursionError):
+                    arguments = None
+            if not isinstance(arguments, dict):
+                raise ApiError(400, "invalid tool call arguments", type="invalid_request_error", param="messages")
+            function['arguments'] = arguments
+
+
 def _chat_completions_to_rkllm(data, model_name):
     """Ignores `keep_alive`. Ollama uses it (openai/openai.go, ChatCompletionRequest and
     FromChatRequest)."""
@@ -1756,6 +1775,7 @@ def _chat_completions_to_rkllm(data, model_name):
     for message in messages:
         if isinstance(message, dict) and not isinstance(message.get('reasoning'), (str, type(None))):
             raise ApiError(400, "reasoning must be a string", type="invalid_request_error", param="messages")
+    _parse_tool_call_arguments(messages)
     think = _think_from_reasoning(data)
     include_usage = _include_usage(data)
     data = openai_to_ollama_chat_request(data)

@@ -178,6 +178,21 @@ PARIS_CALL = [{"function": {"name": "get_weather", "arguments": {"city": "Paris"
      [{"function": {"name": "a", "arguments": {}}}, {"function": {"name": "b", "arguments": {"x": 1}, "id": 3}}]),
     ('<tool_call>{"name": "a", "arguments": {}}\n{"name": "b", "arguments": {}}</tool_call>',
      [{"function": {"name": "a", "arguments": {}}}, {"function": {"name": "b", "arguments": {}}}]),
+    ('{"name": "a", "arguments": {"x": 1}, "parameters": {"x": 2}}',
+     [{"function": {"name": "a", "arguments": {"x": 1}, "parameters": {"x": 2}}}]),
+    ('{"name": "a", "arguments": null, "parameters": {"x": 2}}', [{"function": {"name": "a", "arguments": {"x": 2}}}]),
+    ('{"name": "a", "arguments": {"x": 1}, "parameters": null}',
+     [{"function": {"name": "a", "arguments": {"x": 1}, "parameters": None}}]),
+    (r'{"name": "a", "arguments": "{\"x\": 1}"}', [{"function": {"name": "a", "arguments": '{"x": 1}'}}]),
+    ('{"name": "a", "arguments": null}', []),
+    ('{"name": "a", "arguments": [1]}', []),
+    ('{"name": "a", "arguments": "Paris"}', []),
+    ('{"name": "a", "arguments": "[1]"}', []),
+    ('{"name": "a", "arguments": {"x": NaN}}', []),
+    ('{"name": "a", "parameters": 5}', []),
+    (json.dumps({"name": "a", "arguments": '{"x":' * 100_000}), []),
+    ('<tool_call>{"name": "a", "arguments": [1]}</tool_call><tool_call>{"name": "b", "arguments": {}}</tool_call>',
+     [{"function": {"name": "b", "arguments": {}}}]),
     ('<tool_call>not json</tool_call>', []),
     ('{"name": "get_weather"} {"arguments": {}}', []),
     ('The weather in Paris is sunny.', []),
@@ -200,6 +215,27 @@ def test_json_chat_complete_keeps_no_text_around_the_call(monkeypatch):
 
     assert body["message"]["tool_calls"] == PARIS_CALL
     assert body["message"]["content"] == ""
+
+
+@pytest.mark.parametrize("answer", ['{"name": "get_weather", "arguments": ["Paris"]}',
+                                    '<tool_call>{"name": "get_weather", "arguments": null}</tool_call>'],
+                         ids=["no-tag", "tag"])
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
+def test_a_call_whose_arguments_are_no_object_stays_text(monkeypatch, stream, answer):
+    result = _chat(monkeypatch, [answer], WEATHER_TOOLS, stream=stream)
+
+    chunks = result if stream else [result]
+    assert "".join(c["message"]["content"] for c in chunks) == answer
+    assert all("tool_calls" not in c["message"] for c in chunks)
+    assert chunks[-1]["done_reason"] == "stop"
+
+
+def test_a_call_whose_arguments_are_no_object_stays_beside_an_xml_call(monkeypatch):
+    bad = '<tool_call>{"name": "get_weather", "arguments": [1]}</tool_call>'
+    body = _chat(monkeypatch, [XML_CALL, bad], WEATHER_TOOLS)
+
+    assert body["message"]["tool_calls"] == PARIS_CALL
+    assert body["message"]["content"] == bad
 
 
 def test_chat_complete_without_tools_returns_the_text(monkeypatch):

@@ -166,7 +166,8 @@ def _load_server(monkeypatch, tmp_path, manager):
     _stub_module(monkeypatch, "rkllama.api.rkllm")
     variables = _stub_module(monkeypatch, "rkllama.api.variables")
     _stub_module(monkeypatch, "rkllama.api.debug_utils", check_response_format=None)
-    _stub_module(monkeypatch, "rkllama.api.format_utils", strtobool=None, openai_to_ollama_chat_request=None,
+    _stub_module(monkeypatch, "rkllama.api.format_utils", strtobool=None, _strict_json_loads=None,
+                 openai_to_ollama_chat_request=None,
                  openai_to_ollama_generate_request=None, ollama_to_openai_chat=lambda data: data,
                  openai_to_ollama_response=lambda content: content, OpenAIToOllamaStreamConverter=object,
                  openai_answer=None, handle_ollama_embedding_response=None, ollama_empty_answer=None,

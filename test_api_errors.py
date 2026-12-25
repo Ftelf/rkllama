@@ -3,6 +3,7 @@
 The two modules load with stubbed imports (test_tool_calls.py, test_gguf_proxy_busy.py). The fake
 Flask does not call a registered error handler, so a test of a route gets the ApiError itself.
 """
+import copy
 import importlib.util
 import inspect
 import json
@@ -18,6 +19,7 @@ from test_gguf_proxy_busy import (ERRORS, INTERNAL_ERROR, MODEL, PORT, FakeLlama
                                   _load_server)
 from test_model_path_containment_reads import RKNN_ROUTES, _rknn_request, rknn_handlers  # noqa: F401 (fixture)
 from test_request_log import EmbeddingManager, ScriptedManager, one_start_and_one_end
+from test_thinking_output import prepared_messages
 from test_tool_calls import _server_utils
 
 TIMEOUT_HEADERS = {"x-should-retry": "false"}
@@ -361,6 +363,7 @@ def _model_route_spied(server, monkeypatch, route, handler_name, path, data):
     monkeypatch.setattr(server, "get_model_full_options", lambda name, path, options: options)
     monkeypatch.setattr(server, "openai_to_ollama_chat_request", format_utils.openai_to_ollama_chat_request)
     monkeypatch.setattr(server, "openai_to_ollama_generate_request", format_utils.openai_to_ollama_generate_request)
+    monkeypatch.setattr(server, "_strict_json_loads", format_utils._strict_json_loads)
     monkeypatch.setattr(server, "get_property_modelfile", lambda *args: "")
     monkeypatch.setattr(sys.modules["rkllama.api.server_utils"], handler_name,
                         types.SimpleNamespace(handle_request=lambda **kwargs: calls["handler"].append(kwargs)),
@@ -540,6 +543,108 @@ def test_v1_chat_for_a_gguf_model_leaves_the_message_reasoning_to_llama_server(s
     monkeypatch.setattr(server, "is_gguf_model", lambda name: True)
     server.chat_ollama()
     assert (calls["gguf_proxy"], calls["handler"]) == ([(server.request,)], [])
+
+
+def _tool_loop(*turns):
+    """The messages of a client that sends its earlier tool calls back. Each turn is a list with the
+    arguments of its calls."""
+    messages = [{"role": "user", "content": "q"}]
+    for turn in turns:
+        messages.append({"role": "assistant", "content": None, "tool_calls": [
+            {"id": f"c{n}", "type": "function", "function": {"name": "f", "arguments": arguments}}
+            for n, arguments in enumerate(turn)]})
+        messages += [{"role": "tool", "tool_call_id": f"c{n}", "content": "42"} for n in range(len(turn))]
+    return messages
+
+
+@pytest.mark.parametrize("sent, objects", [
+    (_tool_loop(['{"a": 1}']), _tool_loop([{"a": 1}])),
+    (_tool_loop(['{"a": "é"}', "{}"]), _tool_loop([{"a": "é"}, {}])),
+    (_tool_loop(['{"a": 1}'], ['{"b": [2]}']), _tool_loop([{"a": 1}], [{"b": [2]}])),
+    (_tool_loop([{"a": 1}]), _tool_loop([{"a": 1}])),
+], ids=["one-call", "two-calls", "two-turns", "already-an-object"])
+def test_v1_chat_gives_the_arguments_of_earlier_tool_calls_to_the_template_as_objects(server, manager, monkeypatch,
+                                                                                      sent, objects):
+    calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions",
+                        {"model": "m", "messages": copy.deepcopy(sent)})
+    server.chat_ollama()
+    (call,) = calls["handler"]
+    assert prepared_messages(monkeypatch, call["messages"]) == objects
+
+
+@pytest.mark.parametrize("arguments", ['abc', '"abc"', "[1]", "null", "", '{"a":' * 100_000, '{"a": NaN}', None, 5],
+                         ids=["text", "json-string", "json-list", "json-null", "empty", "nested-too-deep", "nan",
+                              "null", "number"])
+def test_v1_chat_with_tool_call_arguments_that_are_no_object_is_400_and_loads_nothing(server, manager, monkeypatch,
+                                                                                      arguments):
+    """Ollama openai/openai.go, FromCompletionToolCall. The bad call comes last, because the route must
+    check each call."""
+    calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions",
+                        {"model": "m", "messages": _tool_loop(['{"a": 1}'], ['{"a": 1}', arguments])})
+    with pytest.raises(server.ApiError) as info:
+        server.chat_ollama()
+    assert_api_error(info.value, 400, "invalid tool call arguments", "invalid_request_error", "messages")
+    assert (calls["converter"], calls["handler"]) == ([], [])      # the handler loads the model
+
+
+def test_v1_chat_checks_the_tool_calls_of_a_message_that_is_not_from_the_assistant(server, manager, monkeypatch):
+    """As in Ollama (openai/openai.go, FromChatRequest)."""
+    message = {"role": "tool", "content": "a", "tool_calls": [{"function": {"name": "f", "arguments": "abc"}}]}
+    _chat_spied(server, manager, monkeypatch, "/v1/chat/completions", {"model": "m", "messages": [message]})
+    with pytest.raises(server.ApiError) as info:
+        server.chat_ollama()
+    assert_api_error(info.value, 400, "invalid tool call arguments", "invalid_request_error", "messages")
+
+
+def test_the_tool_calls_that_v1_sent_are_accepted_when_they_come_back(server, manager, monkeypatch):
+    from test_tool_calls import _load_format_utils
+    format_utils = _load_format_utils(monkeypatch)
+    written = [{"a": "é"}, '{"a": 1}', None, "Paris", [1], {"a": float("nan")}]
+    text = "".join(json.dumps({"name": "f", "arguments": arguments}) for arguments in written)
+    answer = format_utils.ollama_chat_to_openai_v1_chat_completion(
+        {"message": {"role": "assistant", "content": "", "tool_calls": format_utils.get_tool_calls(text)}})
+    message = answer["choices"][0]["message"]
+    calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions", {"model": "m", "messages": [message]})
+    server.chat_ollama()
+    (call,) = calls["handler"]
+    assert [c["function"]["arguments"] for c in call["messages"][0]["tool_calls"]] == [{"a": "é"}, {"a": 1}]
+
+
+@pytest.mark.parametrize("call", ["f", {}, {"function": None}, {"function": {"name": "f"}}],
+                         ids=["string", "empty", "null-function", "no-arguments"])
+def test_v1_chat_with_a_tool_call_without_arguments_is_400(server, manager, monkeypatch, call):
+    """In Ollama, missing arguments are an empty string, which is not JSON. A call that is no object
+    fails when Ollama decodes the body, also with a 400."""
+    _chat_spied(server, manager, monkeypatch, "/v1/chat/completions",
+                {"model": "m", "messages": [{"role": "assistant", "content": "", "tool_calls": [call]}]})
+    with pytest.raises(server.ApiError) as info:
+        server.chat_ollama()
+    assert_api_error(info.value, 400, "invalid tool call arguments", "invalid_request_error", "messages")
+
+
+@pytest.mark.parametrize("tool_calls", [None, [], "x", {"a": 1}, 5], ids=["null", "empty", "string", "object", "number"])
+def test_v1_chat_with_tool_calls_that_are_no_list_of_calls_reaches_the_handler(server, manager, monkeypatch, tool_calls):
+    message = {"role": "assistant", "content": "a", "tool_calls": tool_calls}
+    calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions", {"model": "m", "messages": [message]})
+    server.chat_ollama()
+    assert [c["messages"][0]["tool_calls"] for c in calls["handler"]] == [tool_calls]
+
+
+@pytest.mark.parametrize("arguments", [{"a": 1}, '{"a": 1}'], ids=["object", "string"])
+def test_api_chat_does_not_change_the_arguments_of_earlier_tool_calls(server, manager, monkeypatch, arguments):
+    calls = _chat_spied(server, manager, monkeypatch, "/api/chat", {"model": "m", "messages": _tool_loop([arguments])})
+    server.chat_ollama()
+    assert [c["messages"] for c in calls["handler"]] == [_tool_loop([arguments])]
+
+
+@pytest.mark.parametrize("arguments", ['{"a": 1}', "abc"], ids=["object", "no-json"])
+def test_v1_chat_for_a_gguf_model_leaves_the_tool_calls_to_llama_server(server, manager, monkeypatch, arguments):
+    data = {"model": "m", "messages": _tool_loop([arguments])}
+    calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions", data)
+    monkeypatch.setattr(server, "is_gguf_model", lambda name: True)
+    server.chat_ollama()
+    assert (calls["gguf_proxy"], calls["handler"]) == ([(server.request,)], [])
+    assert data["messages"] == _tool_loop([arguments])
 
 
 def test_v1_chat_without_model_and_messages_reports_the_model(server, manager, monkeypatch):

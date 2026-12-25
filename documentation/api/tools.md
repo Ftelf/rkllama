@@ -180,6 +180,10 @@ These models output JSON directly:
 {"name": "get_weather", "arguments": {"location": "Tokyo"}}
 ```
 
+### Arguments of JSON Calls
+
+A JSON call, with or without `<tool_call>` tags, counts only if its `arguments` (or `parameters`) are a JSON object or a string that holds one, as in Ollama. If both fit, `arguments` counts. `null`, a list, a number or any other text is not a call, and neither is an object with `NaN` or `Infinity`. If the answer has no other call, it stays text.
+
 ## Advanced Features
 
 ### Multiple Tool Calls
@@ -226,6 +230,14 @@ With and without a stream, each tool call has an `id` (`call_...`), `type: "func
 }
 ```
 
+In the next request, send the message with the calls back unchanged. Then send one message for each call, with the role `tool`, the `id` of the call as `tool_call_id`, and the result as `content`:
+
+```json
+{"role": "tool", "tool_call_id": "call_0a1b2c", "content": "18 degrees, sunny"}
+```
+
+rkllama gives the arguments to the chat template as an object, as Ollama does. Arguments that are neither a JSON object nor a string that holds one answer **HTTP 400** `invalid tool call arguments`, before the model loads. Ollama refuses an object that is not in a string.
+
 ### Streaming Tool Calls
 
 With streaming, the server looks for a call only in the first 100 tokens of the answer (thinking text not counted) and holds those tokens back while it looks (thinking text is not held, it is sent as it arrives):
@@ -251,8 +263,8 @@ curl -X POST http://localhost:8080/api/chat \
 RKLLama uses a multi-stage detection system:
 
 1. **Standard Format Detection**: Looks for `<tool_call>...</tool_call>` tags; a block starting with `<function=` is parsed as the XML form, any other block as JSON
-2. **Generic JSON Extraction**: When no block gives a call, parses any JSON with `name` + `arguments`/`parameters` in the whole answer (skipped when the answer holds an XML block, so a parameter value that looks like JSON is never taken for a call)
-3. **Format Normalization**: Converts `parameters` to `arguments` for consistency
+2. **Generic JSON Extraction**: When no block gives a call, parses each JSON object with `name` and usable `arguments` or `parameters` (see "Arguments of JSON Calls") in the whole answer (skipped when the answer holds an XML block, so a parameter value that looks like JSON is never taken for a call)
+3. **Format Normalization**: Sends `parameters` as `arguments` if the call has no usable `arguments`
 
 ### Tool Calls with Thinking
 
