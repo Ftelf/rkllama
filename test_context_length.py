@@ -91,6 +91,9 @@ def test_worker_records_the_context_it_loads_the_model_with(monkeypatch):
             result_queue = self.args[2]
             result_queue.put(worker_mod.WORKER_TASK_FINISHED)
 
+        def is_alive(self):
+            return True
+
     monkeypatch.setattr(worker_mod, "Process", FakeProcess)
 
     worker = worker_mod.Worker("fake-model", 1)

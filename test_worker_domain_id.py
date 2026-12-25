@@ -40,6 +40,9 @@ def test_worker_domain_reaches_rkllm_as_base_domain_id(monkeypatch):
             started.append(self)
             self.args[2].put(worker_mod.WORKER_TASK_FINISHED)
 
+        def is_alive(self):
+            return True
+
     monkeypatch.setattr(worker_mod, "Process", FakeProcess)
 
     worker = worker_mod.Worker("fake-model", 1)
