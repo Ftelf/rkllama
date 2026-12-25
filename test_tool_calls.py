@@ -240,7 +240,7 @@ def test_json_openai_complete_shape(monkeypatch):
     assert choice["finish_reason"] == "tool_calls"
     (call,) = choice["message"]["tool_calls"]
     assert call["id"].startswith("call_") and call["type"] == "function"
-    assert call["function"] == {"name": "get_weather", "arguments": {"city": "Paris"}}
+    assert call["function"] == {"name": "get_weather", "arguments": '{"city": "Paris"}'}
 
 
 def test_json_openai_stream_arguments_are_a_json_string(monkeypatch):
@@ -254,6 +254,34 @@ def test_json_openai_stream_arguments_are_a_json_string(monkeypatch):
     assert call["function"]["arguments"] == '{"city": "Paris"}'
     finish = [c["choices"][0]["finish_reason"] for c in chunks if c["choices"]]
     assert finish[-1] == "tool_calls"
+
+
+TWO_CALLS = ('<tool_call>{"name": "a", "arguments": {"city": "Zürich", "days": 3, "due": null}}</tool_call>\n'
+             '<tool_call>{"name": "b", "arguments": {}}</tool_call>')
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
+def test_each_openai_call_has_an_id_a_type_an_index_and_string_arguments(monkeypatch, stream):
+    answer = _chat(monkeypatch, [TWO_CALLS], WEATHER_TOOLS, stream=stream, openai=True)
+
+    messages = [c["choices"][0]["delta"] for c in answer] if stream else [answer["choices"][0]["message"]]
+    calls = [call for message in messages for call in message.get("tool_calls", [])]
+    ids = [call.pop("id") for call in calls]
+    assert len(set(ids)) == 2 and all(i.startswith("call_") for i in ids)
+    assert calls == [
+        {"type": "function", "index": 0,
+         "function": {"name": "a", "arguments": '{"city": "Zürich", "days": 3, "due": null}'}},
+        {"type": "function", "index": 1, "function": {"name": "b", "arguments": "{}"}}]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
+def test_the_calls_of_api_chat_have_object_arguments_and_no_openai_fields(monkeypatch, stream):
+    answer = _chat(monkeypatch, [TWO_CALLS], WEATHER_TOOLS, stream=stream)
+
+    message = answer[0]["message"] if stream else answer["message"]
+    assert message["tool_calls"] == [
+        {"function": {"name": "a", "arguments": {"city": "Zürich", "days": 3, "due": None}}},
+        {"function": {"name": "b", "arguments": {}}}]
 
 
 def _xml_call(name, *params, before="\n", after="\n"):
@@ -579,7 +607,7 @@ def test_xml_openai_complete_shape(monkeypatch):
     assert choice["finish_reason"] == "tool_calls"
     (call,) = choice["message"]["tool_calls"]
     assert call["id"].startswith("call_") and call["type"] == "function"
-    assert call["function"] == {"name": "get_weather", "arguments": {"city": "Paris"}}
+    assert call["function"] == {"name": "get_weather", "arguments": '{"city": "Paris"}'}
 
 
 def test_xml_openai_stream_arguments_are_valid_json(monkeypatch):
