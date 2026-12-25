@@ -17,8 +17,8 @@ logger = logging.getLogger("rkllama.audio.whisper")
 
 class WhisperSTTModelRKNN:
     """Whisper with three models on the NPU: the encoder, a decoder for the first step and a decoder
-    with past for the next steps. whisper.ini gives the token ids and the VAD settings. model_runtime
-    maps the path of each model file to its loaded model."""
+    with past for the next steps. whisper.ini gives the start and end token ids and the VAD settings.
+    model_runtime maps the path of each model file to its loaded model."""
 
     def __init__(
         self,
@@ -346,18 +346,15 @@ class WhisperSTTModelRKNN:
         """Returns the text. file is the content of an audio file. language is a Whisper code, for
         example "en". An unknown code gives a wrong token without an error. Without language, LANGUAGE
         of whisper.ini counts. If INSTRUCTIONS of whisper.ini is set, language and is_translation have
-        no effect."""
+        no effect. TRANSLATE_TOKEN_ID and TRANSCRIBE_TOKEN_ID of whisper.ini are not used, because the
+        ids differ between Whisper models."""
         
         
         
         start_token_id = int(self.configuration["DEFAULT"]["START_TOKEN_ID"])
         
         logger.debug(f"Is it a translation?: {is_translation}")
-        if is_translation:
-            task_token_id = self.configuration["DEFAULT"]["TRANSLATE_TOKEN_ID"]
-        
-        else:    
-            task_token_id = self.configuration["DEFAULT"]["TRANSCRIBE_TOKEN_ID"]
+        task_token_id = self.tokenizer.convert_tokens_to_ids("<|translate|>" if is_translation else "<|transcribe|>")
         
         if not language:
             language = self.configuration["DEFAULT"]["LANGUAGE"]

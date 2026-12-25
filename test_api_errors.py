@@ -809,6 +809,7 @@ def test_an_unexpected_exception_on_an_rknn_route_is_a_fixed_500_and_a_traceback
     for handler in rknn_handlers.values():
         monkeypatch.setattr(handler, "handle_request", classmethod(handle_request))
     (tmp_path / "m").mkdir()
+    (tmp_path / "m" / "whisper.ini").write_bytes(b"")
     monkeypatch.setattr(server, "request", _rknn_request(path, "m"))
     record = assert_fixed_500_and_traceback(server, caplog, path, getattr(server, route), error)
     assert record.getMessage() == f"Error in {route}"
