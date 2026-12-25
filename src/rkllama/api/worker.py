@@ -900,7 +900,7 @@ class TrackedConnection:
 
     A dead worker, or a pipe that closed without a result, sets pipe_closed_without_result on the
     Worker object. The next request then loads the model again, unless the process still runs after
-    DEAD_WORKER_EXIT_WAIT_SECONDS, see _drop_dead_worker_locked.
+    a limited wait, see _drop_dead_worker_locked.
     """
 
     def __init__(self, conn, release, worker, request_id=None):
@@ -1112,8 +1112,8 @@ class WorkerManager:
                     self._drop_dead_worker_locked(model_name, worker)
 
     def _is_worker_dead(self, worker) -> bool:
-        """True if the process of the worker exited, or if a request reader saw its pipe close
-        without a result (TrackedConnection), also when the process still looks alive. An int
+        """True if the process of the worker exited or is about to, or if a request reader saw its pipe
+        close without a result (TrackedConnection), also when the process still looks alive. An int
         process is the -1 of a .gguf load that did not fit the NPU domains. _create_worker does not
         register such a worker, so the check is only a guard."""
         proc = worker.process
@@ -1121,7 +1121,7 @@ class WorkerManager:
             return False
         if isinstance(proc, int):
             return True
-        if worker.pipe_closed_without_result:
+        if worker.pipe_closed_without_result or _is_process_ending(proc):
             return True
         return not self.is_process_alive(proc) and self.get_process_exitcode(proc) is not None
 
@@ -1130,16 +1130,18 @@ class WorkerManager:
         model_name. Caller must hold self._load_lock and not self._workers_cond, because this can
         wait for the process.
 
-        A worker that a request reader flagged gets DEAD_WORKER_EXIT_WAIT_SECONDS to exit. If its
-        process still runs after that, the worker stays registered, because only a registered worker
-        can be unloaded later. The flag is cleared, so the next request does not wait again."""
+        A process that still runs gets ORPHAN_EXIT_WAIT_SECONDS to exit if its sentinel is ready, and
+        DEAD_WORKER_EXIT_WAIT_SECONDS if only a request reader flagged the worker. If it still runs
+        after that, the worker stays registered, because only a registered worker can be unloaded
+        later. The flag is cleared, so the next request does not wait for a worker that was only
+        flagged. If the sentinel is ready, the next request waits again."""
         proc = worker.process
-        if not isinstance(proc, int) and worker.pipe_closed_without_result and self.is_process_alive(proc):
-            self.join_process(proc, timeout=DEAD_WORKER_EXIT_WAIT_SECONDS)
-            if self.is_process_alive(proc):
+        if not isinstance(proc, int):
+            timeout = ORPHAN_EXIT_WAIT_SECONDS if _is_process_ending(proc) else DEAD_WORKER_EXIT_WAIT_SECONDS
+            if not _wait_for_exit(lambda: self.is_process_alive(proc), timeout):
                 logger.error(
-                    f"Worker of model {model_name} (pid {proc.pid}) closed a request pipe without a result "
-                    f"but is still running after {DEAD_WORKER_EXIT_WAIT_SECONDS} s: keeping it loaded."
+                    f"Worker of model {model_name} (pid {proc.pid}) closed a pipe to the server "
+                    f"but is still running after {timeout} s: keeping it loaded."
                 )
                 worker.pipe_closed_without_result = False
                 return

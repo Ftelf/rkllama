@@ -1,6 +1,7 @@
 """The real processes of these tests use the spawn context, because a fork of this multi-threaded
 test process can deadlock the child."""
 import multiprocessing
+import multiprocessing.connection
 import signal
 import threading
 import time
@@ -57,7 +58,6 @@ class _FakeProcess:
         self.exitcode = exitcode
         self.on_is_alive = on_is_alive
         self.joined = False
-        self.join_timeouts = []
         self.killed = False
 
     def is_alive(self):
@@ -68,7 +68,6 @@ class _FakeProcess:
 
     def join(self, timeout=None):
         self.joined = True
-        self.join_timeouts.append(timeout)
 
     def kill(self):
         self.killed = True
@@ -292,12 +291,13 @@ def test_gguf_worker_whose_load_started_no_process_is_dropped(env, entry):
 
 
 class _NotYetReaped:
-    """Reports a real process as alive until join() is called. On RK3588, a killed RKLLM worker closes
-    its request pipe about 1 s before its process exits, and a new request can come in that time."""
+    """Reports a real process as alive for the first calls of is_alive(). On RK3588, a killed RKLLM
+    worker closes its request pipe about 1 s before its process exits, and a new request can come in
+    that time."""
 
     def __init__(self, process):
         self._process = process
-        self.join_timeouts = []
+        self.alive_answers = 3
 
     @property
     def sentinel(self):
@@ -309,14 +309,16 @@ class _NotYetReaped:
 
     @property
     def exitcode(self):
-        return self._process.exitcode if self.join_timeouts else None
+        return None if self.alive_answers else self._process.exitcode
 
     def is_alive(self):
-        return not self.join_timeouts
+        if self.alive_answers:
+            self.alive_answers -= 1
+            return True
+        return self._process.is_alive()
 
     def join(self, timeout=None):
         self._process.join(timeout)
-        self.join_timeouts.append(timeout)
 
 
 def test_request_right_after_the_pipe_closed_reloads_the_not_yet_reaped_worker(env):
@@ -344,8 +346,7 @@ def test_request_right_after_the_pipe_closed_reloads_the_not_yet_reaped_worker(e
         assert calls == ["m"], f"the model whose worker closed its pipe was loaded {len(calls)} times"
         assert env.manager.workers["m"] is not worker, "the next request was queued to the dying worker"
         assert env.manager._busy == {"m": 1}
-        assert dying.join_timeouts[0] == env.worker_mod.DEAD_WORKER_EXIT_WAIT_SECONDS, \
-            f"the dying worker was not given a bounded join first: {dying.join_timeouts}"
+        assert dying.alive_answers == 0, "the dying worker got no time to exit"
         assert worker.pipe_closed_without_result is True
     finally:
         if worker_end is not None:
@@ -414,9 +415,99 @@ def test_a_finished_request_does_not_flag_a_live_worker(env):
         process.join(10)
 
 
-def test_flagged_worker_still_running_after_the_bounded_join_is_kept(env, caplog):
+RUN_ON = "import os, signal, time; os.closerange(3, 256); time.sleep({}); os.kill(os.getpid(), signal.SIGKILL)"
+
+
+def _started_process_without_files(seconds):
+    """A process whose sentinel is ready and that runs for some seconds more."""
+    process = SPAWN.Process(target=exec, args=(RUN_ON.format(seconds),), daemon=True)
+    process.start()
+    assert multiprocessing.connection.wait([process.sentinel], 10), "the process did not close its files"
+    return process
+
+
+@pytest.mark.parametrize("entry", ["request", "reaper"])
+def test_an_idle_worker_that_is_about_to_exit_is_replaced_after_its_exit(env, caplog, entry):
+    process = _started_process_without_files(1)
+    worker = _real_worker("m", process)
+    calls = []
+
+    def loader(model_name, options):
+        assert process.exitcode is not None, "the model was loaded before the old process was gone"
+        return _registering_loader(env, calls)(model_name, options)
+
+    env.manager.set_model_loader(loader)
+    env.manager.workers["m"] = worker
+    try:
+        assert process.is_alive()
+
+        if entry == "request":
+            assert env.manager.load_and_begin_request("m") is None
+            assert calls == ["m"]
+            assert env.manager.workers["m"] is not worker
+            assert env.manager._busy == {"m": 1}
+        else:
+            env.manager.reap_dead_workers()
+            assert env.manager.workers == {}
+
+        [removal] = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert "died unexpectedly (exitcode=-9)" in removal
+    finally:
+        worker.task_queue.close()
+        process.kill()
+        process.join(10)
+
+
+def test_a_worker_that_closed_its_files_and_runs_on_after_the_limit_is_kept(env, monkeypatch, caplog):
+    monkeypatch.setattr(env.worker_mod, "ORPHAN_EXIT_WAIT_SECONDS", 0.3)
+    process = _started_process_without_files(60)
+    worker = _real_worker("m", process)
+    calls = []
+    env.manager.set_model_loader(_registering_loader(env, calls))
+    env.manager.workers["m"] = worker
+    try:
+        started = time.monotonic()
+        assert env.manager.load_and_begin_request("m") is None
+
+        assert time.monotonic() - started < 2
+        assert calls == []
+        assert env.manager.workers["m"] is worker
+        [error] = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+        assert f"pid {process.pid}" in error and "after 0.3 s" in error
+    finally:
+        worker.task_queue.close()
+        process.kill()
+        process.join(10)
+
+
+def test_a_healthy_worker_gets_its_request_without_a_wait(env, monkeypatch):
+    process = _started_process()
+    worker = _real_worker("m", process)
+    waits = []
+    real_wait = env.worker_mod.wait
+
+    def wait(object_list, timeout=None):
+        waits.append(timeout)
+        return real_wait(object_list, timeout)
+
+    monkeypatch.setattr(env.worker_mod, "wait", wait)
+    monkeypatch.setattr(env.worker_mod, "_wait_for_exit", lambda is_alive, timeout: waits.append(timeout))
+    env.manager.workers["m"] = worker
+    try:
+        assert env.manager.load_and_begin_request("m") is None
+
+        assert waits == [0], "only the check of the sentinel, which does not wait"
+        assert env.manager.workers["m"] is worker
+    finally:
+        worker.task_queue.close()
+        process.kill()
+        process.join(10)
+
+
+def test_flagged_worker_still_running_after_the_limit_is_kept(env, monkeypatch, caplog):
     """A killed worker closes its pipes before its process ends, so the flag does not prove that the
     process has ended."""
+    monkeypatch.setattr(env.worker_mod, "DEAD_WORKER_EXIT_WAIT_SECONDS", 0.2)
     caplog.set_level("ERROR", logger="rkllama.worker")
     calls = []
     env.manager.set_model_loader(_registering_loader(env, calls))
@@ -429,11 +520,10 @@ def test_flagged_worker_still_running_after_the_bounded_join_is_kept(env, caplog
     assert calls == [], "a running worker was replaced"
     assert env.manager.workers["m"] is running
     assert env.manager._busy == {"m": 1}
-    assert running.process.join_timeouts == [env.worker_mod.DEAD_WORKER_EXIT_WAIT_SECONDS], running.process.join_timeouts
     assert not running.process.killed, "the running worker was killed"
     assert not running.task_queue.closed, "the running worker's task queue was closed"
     errors = [r.getMessage() for r in caplog.records if r.name == "rkllama.worker" and r.levelname == "ERROR"]
-    assert len(errors) == 1 and "m" in errors[0] and "pid 4242" in errors[0], errors
+    assert len(errors) == 1 and "m" in errors[0] and "pid 4242" in errors[0] and "after 0.2 s" in errors[0], errors
     assert running.pipe_closed_without_result is False, "the next request would wait for the running worker again"
 
 
@@ -460,7 +550,6 @@ def test_flag_on_the_old_worker_does_not_touch_its_replacement(env, caplog):
     assert replacement.pipe_closed_without_result is False, "the flag hit the replacement worker"
     assert env.manager.load_and_begin_request("m") is None
     assert calls == [] and env.manager.workers["m"] is replacement
-    assert replacement.process.join_timeouts == [], "the replacement was treated as a dying worker"
     assert [r for r in caplog.records if r.levelname == "ERROR"] == []
 
 
