@@ -17,7 +17,8 @@ from rkllama.api.format_utils import strtobool, _strict_json_loads, openai_to_ol
 from rkllama.api.model_utils import (
     extract_model_details, 
     get_huggingface_model_info,
-    read_modelfile, get_property_modelfile, get_model_full_options, modelfile_context_length, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, leaves_model_dir, rkllm_file
+    read_modelfile, get_property_modelfile, get_model_full_options, modelfile_context_length, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, leaves_model_dir, rkllm_file,
+    unparsed_modelfile_lines
 )
 from rkllama.api.worker import WorkerManager
 from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI, INTERNAL_ERROR_MESSAGE
@@ -211,6 +212,14 @@ def create_modelfile(huggingface_path, From, model_name):
     _write_modelfile(model_dir, _default_modelfile(huggingface_path, From))
 
 
+def _warn_unparsed_lines(model_name, modelfile):
+    lines = unparsed_modelfile_lines(modelfile)
+    if lines:
+        # Only the numbers, because the text of a line can be private
+        logger.warning(f"Modelfile of model {model_name!r}: skipped the lines that do not parse: "
+                       f"{', '.join(map(str, lines))}")
+
+
 def load_model(model_name, huggingface_path=None, From=None, request_options=None, loaded_by=None):
 
     if loaded_by is None:
@@ -234,7 +243,12 @@ def load_model(model_name, huggingface_path=None, From=None, request_options=Non
                 return None, f"No .rkllm file '{From}' in '{model_name}' directory."
             create_modelfile(huggingface_path=huggingface_path, From=From, model_name=model_name)
             time.sleep(0.1)
-        
+
+        modelfile_path = os.path.join(model_dir, "Modelfile")
+        if os.path.isfile(modelfile_path):
+            with open(modelfile_path, "r") as f:
+                _warn_unparsed_lines(model_name, f.read())
+
         from_value = get_property_modelfile(model_name, "FROM", rkllama.config.get_path("models"))
         huggingface_path = get_property_modelfile(model_name, "HUGGINGFACE_PATH", rkllama.config.get_path("models"))
         
@@ -958,6 +972,7 @@ def create_model():
     # All checks come before the first write, so a request that gets a 400 creates no directory and
     # leaves an existing Modelfile unchanged
     values = read_modelfile(modelfile)
+    _warn_unparsed_lines(model_name, modelfile)
     if not values.get("FROM") or not values.get("HUGGINGFACE_PATH"):
         raise ApiError(400, "Invalid Modelfile: missing FROM or HUGGINGFACE_PATH", type="invalid_request_error")
     if leaves_model_dir(values["FROM"]):

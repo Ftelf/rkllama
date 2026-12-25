@@ -287,6 +287,13 @@ def read_modelfile(text: str) -> dict:
     return values
 
 
+def unparsed_modelfile_lines(text: str) -> list:
+    """The numbers of the lines that read_modelfile skips, without empty lines and comments."""
+    rest = _MODELFILE_LINE.sub(lambda match: "\n" * match.group().count("\n"), text)
+    return [number for number, line in enumerate(rest.split("\n"), 1)
+            if line.strip() and not line.lstrip().startswith("#")]
+
+
 def get_property_modelfile(model_name: str, property: str, models_path: str = "models"):
     """The value of `property` in the Modelfile (read_modelfile). None if there is no such line or no
     Modelfile. Raises if the Modelfile exists but cannot be read."""
