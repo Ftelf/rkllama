@@ -603,7 +603,7 @@ class EndpointHandler:
 
 class ChatEndpointHandler(EndpointHandler):
     @staticmethod
-    def format_streaming_chunk(model_name, token, is_final=False, metrics=None, format_data=None, tool_calls=None, thinking=None):
+    def format_streaming_chunk(model_name, token, is_final=False, metrics=None, tool_calls=None, thinking=None):
         """One line of a streamed answer. With ``tool_calls``, ``token`` is the list of the calls and
         not a text, except in the final chunk, which ignores ``token``. ``thinking`` is left out if it
         is empty (Ollama api/types.go, Message.Thinking, omitempty)."""
@@ -719,7 +719,7 @@ class ChatEndpointHandler(EndpointHandler):
         
         if stream:
             ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
-                                      format_spec, tools, enable_thinking, images, prompt_cache_file, options, trace, prompt_text=prompt_text)
+                                      tools, enable_thinking, images, prompt_cache_file, options, trace, prompt_text=prompt_text)
             return ollama_chunk
         else:
             ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
@@ -729,7 +729,7 @@ class ChatEndpointHandler(EndpointHandler):
 
             
     @classmethod
-    def handle_streaming(cls, model_name, final_prompt, format_spec, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text):
+    def handle_streaming(cls, model_name, final_prompt, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text):
         """Returns the streamed Response, or a (response, status) tuple if the client left before the
         first message of the worker. Raises the worker timeout error if that message does not come in
         time, and ApiError 500 if it is a worker error.
@@ -758,7 +758,6 @@ class ChatEndpointHandler(EndpointHandler):
             start_time = request_start
             pending = [first_message]
             prompt_eval_time = None
-            complete_text = ""
             final_sent = False
             prompt_token_count = 0 
             token_count = 0
@@ -852,7 +851,6 @@ class ChatEndpointHandler(EndpointHandler):
                             # tag. Ollama sends no chunk either (server/routes.go, ChatHandler)
                             continue
 
-                        complete_text += text
                         response_tokens.append((thinking_text, text))
 
                         if is_answer_token:
@@ -906,20 +904,7 @@ class ChatEndpointHandler(EndpointHandler):
                     metrics["eval"] = eval
                     metrics["done_reason"] = done_reason_of(outcome)
                     
-                    format_data = None
-                    if format_spec and complete_text:
-                        success, parsed_data, error, cleaned_json = validate_format_response(complete_text, format_spec)
-                        if success and parsed_data:
-                            format_type = (
-                                format_spec.get("type", "") if isinstance(format_spec, dict) 
-                                else "json"
-                            )
-                            format_data = {
-                                "format_type": format_type,
-                                "parsed": parsed_data,
-                                "cleaned_json": cleaned_json
-                            }
-                    final_chunk = cls.format_streaming_chunk(model_name=model_name, token="", is_final=True, metrics=metrics, format_data=format_data,tool_calls=tool_calls)
+                    final_chunk = cls.format_streaming_chunk(model_name=model_name, token="", is_final=True, metrics=metrics, tool_calls=tool_calls)
                     yield f"{json.dumps(final_chunk)}\n"
                     
         trace.owned_by_stream = True
@@ -1031,7 +1016,7 @@ class ChatEndpointHandler(EndpointHandler):
 
 class GenerateEndpointHandler(EndpointHandler):
     @staticmethod
-    def format_streaming_chunk(model_name, token, is_final=False, metrics=None, format_data=None, thinking=None):
+    def format_streaming_chunk(model_name, token, is_final=False, metrics=None, thinking=None):
         """``thinking`` is left out if it is empty (Ollama api/types.go, GenerateResponse.Thinking,
         omitempty)."""
         chunk = {
@@ -1135,7 +1120,7 @@ class GenerateEndpointHandler(EndpointHandler):
         # No prompt cache file (None), because a generate request is not a turn of a chat
         if stream:
             ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
-                                       format_spec, enable_thinking, images, None, options, trace, prompt_text=prompt_text)
+                                       enable_thinking, images, None, options, trace, prompt_text=prompt_text)
             return ollama_chunk
         else:
             ollama_response, code =  cls.handle_complete(model_name, final_prompt, 
@@ -1145,7 +1130,7 @@ class GenerateEndpointHandler(EndpointHandler):
         
     
     @classmethod
-    def handle_streaming(cls, model_name, final_prompt, format_spec, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text):
+    def handle_streaming(cls, model_name, final_prompt, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text):
         """Returns the streamed Response, or a (response, status) tuple if the client left before the
         first message of the worker. Raises the worker timeout error if that message does not come in
         time, and ApiError 500 if it is a worker error.
@@ -1174,7 +1159,6 @@ class GenerateEndpointHandler(EndpointHandler):
             start_time = request_start
             pending = [first_message]
             prompt_eval_time = None
-            complete_text = ""
             final_sent = False
             prompt_token_count = 0
             token_count = 0
@@ -1235,8 +1219,6 @@ class GenerateEndpointHandler(EndpointHandler):
                         # chunk then
                         thinking_text, token = think_parser.add_content(token)
 
-                    complete_text += token
-                    
                     chunk = cls.format_streaming_chunk(model_name, token, thinking=thinking_text)
                     yield f"{json.dumps(chunk)}\n"
                 
@@ -1250,21 +1232,7 @@ class GenerateEndpointHandler(EndpointHandler):
                     metrics["eval"] = eval
                     metrics["done_reason"] = done_reason_of(outcome)
                     
-                    format_data = None
-                    if format_spec and complete_text:
-                        success, parsed_data, error, cleaned_json = validate_format_response(complete_text, format_spec)
-                        if success and parsed_data:
-                            format_type = (
-                                format_spec.get("type", "") if isinstance(format_spec, dict) 
-                                else "json"
-                            )
-                            format_data = {
-                                "format_type": format_type,
-                                "parsed": parsed_data,
-                                "cleaned_json": cleaned_json
-                            }
-                    
-                    final_chunk = cls.format_streaming_chunk(model_name, "", True, metrics, format_data)
+                    final_chunk = cls.format_streaming_chunk(model_name, "", True, metrics)
                     yield f"{json.dumps(final_chunk)}\n"
                 
                     

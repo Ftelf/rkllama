@@ -2,6 +2,7 @@
 worker sends the text of the model."""
 import json
 import logging
+import sys
 import time
 
 import pytest
@@ -126,6 +127,25 @@ def test_an_answer_with_a_tool_call_is_not_searched(sm, caplog):
 def test_text_around_the_json_is_removed(ask, caplog, before, part, after, format_spec):
     text = before + part + after
     assert (ask(text, format_spec), format_lines(caplog)) == (part, cut(part, text))
+
+
+@pytest.mark.parametrize("format_spec", ["json", NESTED_SCHEMA], ids=["json", "schema"])
+@pytest.mark.parametrize("endpoint", ["chat", "generate"])
+def test_a_stream_sends_the_text_of_the_model_without_a_check(monkeypatch, tmp_path, caplog, endpoint, format_spec):
+    caplog.set_level(logging.INFO)
+    name, path, _ = ROUTES[endpoint]
+    server, _ = _route(monkeypatch, tmp_path, ScriptedManager(["Sure: ", NESTED, " Done."], "finished"))
+    checked = []
+    handler = sys.modules["rkllama.api.server_utils"].ChatEndpointHandler
+    monkeypatch.setitem(handler.handle_streaming.__func__.__globals__, "validate_format_response",
+                        lambda *args: checked.append(args) or (False, None, "", None))
+
+    def stream(**fields):
+        monkeypatch.setattr(server, "request", FakeRequest(path, {**_request(endpoint, True), **fields}))
+        return _answer(getattr(server, name)())[:3]
+
+    assert stream(format=format_spec) == stream()
+    assert (checked, format_lines(caplog)) == ([], [])
 
 
 @pytest.mark.parametrize("text, found", [
