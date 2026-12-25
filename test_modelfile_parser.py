@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 
 import pytest
@@ -182,3 +183,79 @@ def test_show_reports_the_repository_that_a_load_uses(server, monkeypatch, tmp_p
     response, status = server.show_model_info()
     assert status == 200
     assert json.loads(response.response)["details"]["parent_model"] == "o/r"
+
+
+UNPARSED = {
+    "unclosed-quote": ('NUM_CTX="16384\nTEMPERATURE=1.0', {"TEMPERATURE": "1.0"}, "1"),
+    "no-equals-sign": ("NUM_CTX 16384\nTOP_K=1", {"TOP_K": "1"}, "1"),
+    "quote-in-a-long-text": ('SYSTEM="a\nsay "hi"\nTEMPERATURE=2\nend"\nTOP_K=1', {"TEMPERATURE": "2", "TOP_K": "1"},
+                             "1, 2, 4"),
+    "after-a-long-text": ('# note\r\n\r\nSYSTEM="a\r\nb"\r\nsecret\r\n', {"SYSTEM": "a\r\nb"}, "5"),
+}
+VALID = """# note = "x
+FROM="a.rkllm" # note
+
+  # note
+SYSTEM="a
+# b
+c d"
+export TOP_K = 1
+TOP_P=
+"""
+
+
+def _create(server, monkeypatch, modelfile):
+    monkeypatch.setattr(server, "request", FakeRequest("/api/create", {"model": "a", "modelfile": modelfile}))
+    assert server.create_model()[1] == 200
+
+
+def _warnings(caplog):
+    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+@pytest.mark.parametrize("text, values, lines", UNPARSED.values(), ids=UNPARSED.keys())
+def test_a_load_and_a_create_each_warn_once_with_the_line_numbers(server, monkeypatch, tmp_path, caplog, text, values,
+                                                                  lines):
+    assert _real_model_utils().read_modelfile(text) == values
+    modelfile = f"{text}\nFROM=a.rkllm\nHUGGINGFACE_PATH=o/r\n"
+    warning = [f"Modelfile of model 'a': skipped the lines that do not parse: {lines}"]
+    _model(tmp_path, "a")
+    _create(server, monkeypatch, modelfile)
+    assert _warnings(caplog) == warning
+
+    caplog.clear()
+    assert _load(server, "a") is None
+    assert _warnings(caplog) == warning
+
+
+def test_the_warning_comes_also_if_the_skipped_line_ends_the_load(server, tmp_path, caplog):
+    _model(tmp_path, "a", 'FROM="a.rkllm\nHUGGINGFACE_PATH=o/r\n')
+    assert _load(server, "a") == NOT_DEFINED
+    assert _warnings(caplog) == ["Modelfile of model 'a': skipped the lines that do not parse: 1"]
+
+
+def test_a_create_that_answers_400_warns_too_and_a_line_break_in_the_name_starts_no_log_line(server, monkeypatch,
+                                                                                             tmp_path, caplog):
+    body = {"model": "a\nb", "modelfile": 'FROM="a.rkllm\nHUGGINGFACE_PATH=o/r'}
+    monkeypatch.setattr(server, "request", FakeRequest("/api/create", body))
+    assert flask_answer(server, server.create_model)[1] == 400
+    assert not (tmp_path / "a\nb").exists()
+    assert _warnings(caplog) == ["Modelfile of model 'a\\nb': skipped the lines that do not parse: 1"]
+
+
+def test_a_correct_modelfile_with_comments_gives_no_warning(server, monkeypatch, tmp_path, caplog):
+    _model(tmp_path, "a")
+    _create(server, monkeypatch, f"{VALID}HUGGINGFACE_PATH=o/r")
+    assert _load(server, "a") is None
+    assert _warnings(caplog) == []
+
+
+def test_the_reads_of_a_request_to_a_loaded_model_do_not_warn(server, monkeypatch, tmp_path, caplog):
+    _model(tmp_path, "a", "FROM=a.rkllm\nHUGGINGFACE_PATH=o/r\nNUM_CTX 16384\n")
+    models = str(tmp_path)
+    assert server.get_property_modelfile("a", "HUGGINGFACE_PATH", models) == "o/r"
+    assert server.get_model_full_options("a", models)["from"] == "a.rkllm"
+    server.modelfile_context_length("a", models)
+    assert server.find_model_file("a") == str(tmp_path / "a" / "a.rkllm")
+    assert server._default_system("a") == ""
+    assert _warnings(caplog) == []
