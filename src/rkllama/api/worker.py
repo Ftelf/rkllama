@@ -1061,9 +1061,13 @@ class WorkerManager:
 
 
     def join_process(self, process, timeout = None):
-        
+        """Wait for the exit of the process, at most `timeout` seconds. The process can still be alive
+        afterwards."""
         if isinstance(process, subprocess.Popen):
-            process.wait(timeout=timeout)
+            try:
+                process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                pass
         else:
             process.join(timeout=timeout)
 
@@ -1154,23 +1158,6 @@ class WorkerManager:
                 self._stop_if_idle(model_name, reason="idle", expected=worker, only_if=self._is_expired)
             except Exception as e:
                 logger.error(f"Failed to stop expired worker {model_name}: {e}")
-                # Only the worker of the snapshot: a new worker of the same model stays
-                with self._workers_cond:
-                    removed = self.workers.get(model_name) is worker
-                    if removed:
-                        del self.workers[model_name]
-                        self._state_changed_locked()
-                if removed:
-                    process = worker.process
-                    if process is not None and self.is_process_alive(process):
-                        try:
-                            self.kill_process(process)
-                        except Exception as kill_error:
-                            logger.warning(f"Could not kill the expired worker {model_name}: {kill_error}")
-                    try:
-                        worker.task_queue.close()
-                    except Exception as close_error:
-                        logger.warning(f"Could not close the task queue of the expired worker {model_name}: {close_error}")
 
     @staticmethod
     def _is_expired(worker) -> bool:
@@ -1663,26 +1650,32 @@ class WorkerManager:
         process = worker.process
         task_queue = worker.task_queue
         
+        # The type comes from the worker and not from the model folder, which can be gone by now
+        is_llama_server = isinstance(process, subprocess.Popen)
+
         # llama-server does not read the task queue
-        if not is_gguf_model(model_name):
+        if not is_llama_server:
             try:
-                if is_rkllm_model(model_name):
+                if self._is_rknn_worker(worker.worker_model_info):
+                    task_queue.put((None, WORKER_TASK_UNLOAD_MODEL, None))
+                else:
                     # The worker reads its queue only between runs, so the abort task does not stop a
                     # running one
                     task_queue.put((None, WORKER_TASK_ABORT_INFERENCE, None, None, None, None))
                     task_queue.put((None, WORKER_TASK_UNLOAD_MODEL, None, None, None, None))
-                else:
-                    task_queue.put((None, WORKER_TASK_UNLOAD_MODEL, None))
             except Exception as e:
                 logger.warning(f"Could not send unload command to worker {model_name}: {e}")
 
-            if process is not None and self.is_process_alive(process):
-                self.join_process(process,timeout=timeout)
+            try:
+                if process is not None and self.is_process_alive(process):
+                    self.join_process(process,timeout=timeout)
+            except Exception as e:
+                logger.error(f"Could not wait for the exit of worker {model_name}: {e}")
 
         if process is not None and self.is_process_alive(process):
             if timeout == 0:
                 logger.info(f"Killing worker {model_name} without waiting (reason: {reason}).")
-            elif not is_gguf_model(model_name):
+            elif not is_llama_server:
                 logger.warning(
                     f"Worker {model_name} did not exit within {timeout}s, "
                     "sending SIGKILL to reclaim resources."
