@@ -1,6 +1,9 @@
-import ctypes, sys
+import ctypes
+import logging
 import numpy as np
 from .classes import *
+
+logger = logging.getLogger("rkllama.callback")
 
 global_status = -1
 global_text = []
@@ -26,13 +29,9 @@ def callback_impl(result, userdata, status):
         global_metrics.append(generate_tokens)
         global_metrics.append(prefill_time_ms)
         global_metrics.append(generate_time_ms)
-        
-        print("\n")
-        sys.stdout.flush()
     elif status == LLMCallState.RKLLM_RUN_ERROR:
         global_status = status
-        print("Execution Error")
-        sys.stdout.flush()
+        logger.error("The RKLLM runtime reported an error for the current run (RKLLM_RUN_ERROR)")
     elif status == LLMCallState.RKLLM_RUN_NORMAL:
         global_status = status
         try:
@@ -47,7 +46,6 @@ def callback_impl(result, userdata, status):
                 try:
                     decoded_text = (split_byte_data + text_bytes).decode('utf-8')
                     global_text.append(decoded_text)
-                    print(decoded_text, end='')
                     split_byte_data = bytes(b"")
                 except UnicodeDecodeError:
                     # A token can end inside a UTF-8 character: keep its bytes for the next token
@@ -57,7 +55,6 @@ def callback_impl(result, userdata, status):
                     try:
                         decoded_text = split_byte_data.decode('utf-8')
                         global_text.append(decoded_text)
-                        print(decoded_text, end='')
                         split_byte_data = bytes(b"")
                     except UnicodeDecodeError:
                         pass
@@ -78,12 +75,10 @@ def callback_impl(result, userdata, status):
                     }
 
                     last_embeddings.append(embeddings)
-                    print(f"\n✅ Embeddings Shape: {last_token_embedding.shape}")
         
         except Exception as e:
-            print(f"\nError processing callback: {str(e)}", end='')
-            
-        sys.stdout.flush() 
+            # The text of the exception can contain a part of the answer
+            logger.error(f"Failed to process a result of the RKLLM runtime: {type(e).__name__} at line {e.__traceback__.tb_lineno}")
 
     # 0: continue the inference (rkllm.h, LLMResultCallback)
     return 0      
