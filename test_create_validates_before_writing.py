@@ -3,7 +3,8 @@ import json
 import pytest
 
 from test_gguf_proxy_busy import FakeRequest, flask_answer
-from test_model_path_containment import MODELFILE, _snapshot, _snapshot_with_content, manager, server, tree  # noqa: F401 (fixtures)
+from test_model_path_containment import (MODELFILE, _fill_disk, _snapshot, _snapshot_with_content,  # noqa: F401 (fixtures)
+                                         manager, server, tree)
 
 BAD_MODELFILES = {
     "junk": {"modelfile": "x"},
@@ -87,6 +88,47 @@ def test_create_accepts_a_file_that_does_not_exist_yet(server, monkeypatch, tree
         "model": "alpaca", "modelfile": f'FROM="{value}"\nHUGGINGFACE_PATH="o/r"'})
     assert status == 200
     assert value in (tree / "models" / "alpaca" / "Modelfile").read_text()
+
+
+@pytest.mark.parametrize("name", ["alpaca", "good"], ids=["new", "existing"])
+def test_a_text_that_utf_8_cannot_encode_answers_400_and_writes_nothing(server, monkeypatch, tmp_path, tree, name):
+    (tree / "models" / "good" / "Modelfile").write_text(MODELFILE)
+    before = _snapshot_with_content(tmp_path)
+    resp, status = _create_answer(server, monkeypatch, {"model": name, "modelfile": f'{MODELFILE}\nSYSTEM="\ud800"'})
+    assert (status, json.loads(resp.response)) == (
+        400, {"error": "Invalid Modelfile: the text cannot be encoded as UTF-8"})
+    assert _snapshot_with_content(tmp_path) == before
+
+
+def test_a_create_on_a_full_disk_keeps_the_modelfile(server, monkeypatch, tmp_path, tree):
+    (tree / "models" / "good" / "Modelfile").write_text(MODELFILE)
+    before = _snapshot_with_content(tmp_path)
+    _fill_disk(server, monkeypatch)
+    with pytest.raises(OSError):
+        _create(server, monkeypatch, {"model": "good", "modelfile": f"{MODELFILE}\nTOP_K=1"})
+    assert _snapshot_with_content(tmp_path) == before
+
+
+def test_a_modelfile_that_cannot_be_replaced_leaves_no_temporary_file(server, monkeypatch, tmp_path, tree):
+    (tree / "models" / "good" / "Modelfile").mkdir()
+    before = _snapshot(tmp_path)
+    with pytest.raises(OSError):
+        _create(server, monkeypatch, {"model": "good", "modelfile": MODELFILE})
+    assert _snapshot(tmp_path) == before
+
+
+def test_a_failed_replace_is_the_error_if_the_temporary_file_is_gone(server, monkeypatch):
+    def replace(source, target):
+        server.os.remove(source)
+        raise PermissionError(target)
+
+    monkeypatch.setattr(server.os, "replace", replace)
+    with pytest.raises(PermissionError):
+        _create(server, monkeypatch, {"model": "good", "modelfile": MODELFILE})
+
+
+def test_two_writes_for_one_model_use_different_temporary_files(server, tmp_path):
+    assert server._write_modelfile_part(tmp_path, "a") != server._write_modelfile_part(tmp_path, "b")
 
 
 def test_a_filled_last_line_wins_over_an_earlier_empty_one(server, monkeypatch, tree):

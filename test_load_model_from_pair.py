@@ -5,7 +5,7 @@ import types
 import pytest
 
 from test_gguf_proxy_busy import FakeRequest, flask_answer, _real_model_utils
-from test_model_path_containment import _snapshot, manager, server, tree
+from test_model_path_containment import _fill_disk, _snapshot, _snapshot_with_content, manager, server, tree
 
 PAIR = {"from": "good.rkllm", "huggingface_path": "o/good"}
 
@@ -138,6 +138,15 @@ def test_a_valid_pair_replaces_the_modelfile_and_loads(server, monkeypatch, tree
     assert status == 200
     assert 'HUGGINGFACE_PATH="o/ném"' in modelfile.read_text()
     assert added == [str(tree / "models" / "good" / name)]
+
+
+def test_a_load_with_a_pair_on_a_full_disk_keeps_the_modelfile(server, monkeypatch, tmp_path, modelfile, added):
+    before = _snapshot_with_content(tmp_path)
+    _fill_disk(server, monkeypatch)
+    with pytest.raises(OSError):
+        _load(server, monkeypatch, {"model_name": "good", **PAIR})
+    assert _snapshot_with_content(tmp_path) == before
+    assert added == []
 
 
 @pytest.mark.parametrize("name", ["sub/v1..2.rkllm", "linked.rkllm"])
