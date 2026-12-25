@@ -140,13 +140,13 @@ def _join_system(contents):
 
 
 def _fits_modelfile(value):
-    """Whether create_modelfile can write the value: it puts it between double quotes on one line."""
+    """Whether _default_modelfile can hold the value: it puts it between double quotes on one line."""
     return (isinstance(value, str) and bool(value.strip()) and value.isprintable()
             and '"' not in value and "\\" not in value)
 
 
-def create_modelfile(huggingface_path, From, model_name, filename="Modelfile"):
-    struct_modelfile = f"""
+def _default_modelfile(huggingface_path, From):
+    return f"""
 FROM="{From}"
 
 HUGGINGFACE_PATH="{huggingface_path}"
@@ -180,13 +180,35 @@ MIROSTAT_ETA={rkllama.config.get("model", "default_mirostat_eta")}
 
 """
 
-    path = os.path.join(rkllama.config.get_path("models"), model_name)
 
-    if not os.path.exists(path):
-        os.makedirs(path)
+def _write_modelfile_part(model_dir, text):
+    """Write the text of a Modelfile to a temporary file in the model folder and return its path. If the
+    write fails, the temporary file is removed."""
+    # A unique name, because two requests can write the Modelfile of the same model at the same time
+    part = os.path.join(model_dir, f"{os.urandom(8).hex()}.Modelfile.part")
+    try:
+        with open(part, "w") as f:
+            f.write(text)
+    except Exception:
+        Path(part).unlink(missing_ok=True)
+        raise
+    return part
 
-    with open(os.path.join(path, filename), "w") as f:
-        f.write(struct_modelfile)
+
+def _write_modelfile(model_dir, text):
+    """Replace the Modelfile, or leave it unchanged if this fails."""
+    part = _write_modelfile_part(model_dir, text)
+    try:
+        os.replace(part, os.path.join(model_dir, "Modelfile"))
+    except Exception:
+        Path(part).unlink(missing_ok=True)
+        raise
+
+
+def create_modelfile(huggingface_path, From, model_name):
+    model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
+    os.makedirs(model_dir, exist_ok=True)
+    _write_modelfile(model_dir, _default_modelfile(huggingface_path, From))
 
 
 def load_model(model_name, huggingface_path=None, From=None, request_options=None, loaded_by=None):
@@ -341,10 +363,9 @@ def _pull_events(path, model_name):
         raise ApiError(400, f"Invalid path: '{repo}' is not a valid name of a Hugging Face repository") from None
     not_found = ApiError(404, f"File '{file}' of '{repo}' does not exist at Hugging Face or is not accessible")
 
-    # Unique names, because two requests can pull the same model at the same time
-    token = os.urandom(8).hex()
-    model_part = os.path.join(model_dir, f"{token}.part")
-    modelfile_part = os.path.join(model_dir, f"{token}.Modelfile.part")
+    # A unique name, because two requests can pull the same model at the same time
+    model_part = os.path.join(model_dir, f"{os.urandom(8).hex()}.part")
+    modelfile_part = None
     created = False
     try:
         try:
@@ -375,8 +396,7 @@ def _pull_events(path, model_name):
         if received != total:
             raise ApiError(500, f"Download of '{file}' from '{repo}' is incomplete: {received} of {total} bytes")
 
-        create_modelfile(huggingface_path=repo, From=file, model_name=model_name,
-                         filename=os.path.basename(modelfile_part))
+        modelfile_part = _write_modelfile_part(model_dir, _default_modelfile(repo, file))
         os.replace(model_part, os.path.join(model_dir, file))
         os.replace(modelfile_part, os.path.join(model_dir, "Modelfile"))
     except ApiError as e:
@@ -399,7 +419,7 @@ def _pull_events(path, model_name):
     finally:
         for part in (model_part, modelfile_part):
             try:
-                if os.path.exists(part):
+                if part and os.path.exists(part):
                     os.remove(part)
             except OSError:
                 # An exception here would hide the ApiError of the pull
@@ -943,11 +963,14 @@ def create_model():
     if leaves_model_dir(values["FROM"]):
         raise ApiError(400, "Invalid Modelfile: FROM must name a file in the model directory",
                        type="invalid_request_error")
+    try:
+        modelfile.encode("utf-8")
+    except UnicodeEncodeError as e:
+        raise ApiError(400, "Invalid Modelfile: the text cannot be encoded as UTF-8",
+                       type="invalid_request_error") from e
 
     os.makedirs(model_dir, exist_ok=True)
-
-    with open(os.path.join(model_dir, "Modelfile"), "w") as f:
-        f.write(modelfile)
+    _write_modelfile(model_dir, modelfile)
 
     return jsonify({"status": "success", "model": model_name}), 200
 

@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from test_gguf_proxy_busy import FakeRequest
-from test_model_path_containment import (_snapshot_with_content, manager, server, tree)  # noqa: F401 (fixtures)
+from test_model_path_containment import (_fill_disk, _snapshot_with_content, manager, server, tree)  # noqa: F401 (fixtures)
 
 SIGNED_URL = "https://cdn.example/f.rkllm?X-Amz-Signature=secret"
 CONTENT = b"0123456789" * 100
@@ -259,12 +259,7 @@ def _set_crash(hub, server, monkeypatch):
 
 
 def _set_full_disk_at_the_modelfile(hub, server, monkeypatch):
-    def create_modelfile(huggingface_path, From, model_name, filename="Modelfile"):
-        import rkllama.config
-        with open(f"{rkllama.config.get_path('models')}/{model_name}/{filename}", "w") as f:
-            f.write("FROM=")
-        raise OSError(28, "No space left on device")
-    monkeypatch.setattr(server, "create_modelfile", create_modelfile)
+    _fill_disk(server, monkeypatch)  # the download is not a text file, so it succeeds
 
 
 FAILS_AFTER = {
@@ -365,6 +360,13 @@ def test_a_part_file_that_cannot_be_removed_does_not_hide_the_error(server, monk
     hub.chunks = CHUNKS[:3]
     monkeypatch.setattr(server.os, "remove", remove)
     assert "incomplete" in json.loads(list(_api_pull(server, monkeypatch).response)[-1])["error"]
+
+
+def test_a_model_file_that_cannot_be_replaced_leaves_no_temporary_file(server, monkeypatch, hub, tmp_path, models):
+    (models / "m" / "f.rkllm").mkdir(parents=True)
+    before = _snapshot_with_content(tmp_path)
+    assert json.loads(list(_api_pull(server, monkeypatch).response)[-1]) == {"error": INTERNAL}
+    assert _snapshot_with_content(tmp_path) == before
 
 
 def test_two_pulls_of_one_model_do_not_share_a_file(server, monkeypatch, hub, models):

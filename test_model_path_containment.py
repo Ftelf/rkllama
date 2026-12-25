@@ -47,6 +47,23 @@ def _snapshot(path):
     return sorted(str(p.relative_to(path)) for p in path.rglob("*"))
 
 
+def _fill_disk(server, monkeypatch):
+    """Let the server write only the first bytes of each text file."""
+    def full_disk_open(path, mode="r", *args, **kwargs):
+        file = open(path, mode, *args, **kwargs)
+        if mode == "w":
+            write = file.write
+
+            def write_part(text):
+                write(text[:5])
+                raise OSError(28, "No space left on device")
+
+            file.write = write_part
+        return file
+
+    monkeypatch.setattr(server, "open", full_disk_open, raising=False)
+
+
 def _call(server, monkeypatch, route, path, body):
     monkeypatch.setattr(server, "request", FakeRequest(path, body))
     return getattr(server, route)()
