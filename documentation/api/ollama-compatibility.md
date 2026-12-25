@@ -73,6 +73,23 @@ The answer is one JSON object, also with `"stream": true`. `done_reason` is `loa
 - `/v1/completions` without `prompt` loads the model too. The answer has an empty `text` and the `finish_reason` `load`. With `"stream": true` it is one chunk and then `[DONE]`, with a usage chunk between them only on request. This route has no `keep_alive` field, so it never unloads a model. OpenAI generates a text for `""` and `null`, but rkllama follows Ollama.
 - `/v1/chat/completions` without `messages` answers **HTTP 400** for an `.rkllm` model, as in Ollama. For a `.gguf` model, llama-server decides. See "Errors on /v1". Unlike Ollama, this route ignores `keep_alive`, also an invalid value.
 
+### Ask for JSON (`format`)
+
+`/api/chat` and `/api/generate` accept `"format": "json"` or a JSON schema in `format`. Ollama forces the model to keep to `format`. The RKLLM runtime cannot do this, so for an `.rkllm` model rkllama does the following on both routes:
+
+- It adds an instruction to the last user message, for `"json"` and for a schema with `"type": "object"`. The model can ignore it.
+- With a stream, the client gets the text of the model without a check.
+- Without a stream, rkllama searches the finished answer for JSON. It takes the first of these that is valid JSON: the whole answer, an object or a list in a closed code block, an object in the text, a list in the text. A value inside another value does not count, also if the outer value is not valid. The exception is a closed code block inside a string of the JSON: rkllama takes the JSON of this block if the whole answer is not valid JSON. rkllama takes no list from the text if the answer also has a value with `{` that is not valid JSON, or a bracket that never closes.
+- The search cannot know which JSON is the answer. An empty `{}` in the text before the real object is the first object, so the client gets `{}`. In an answer without an object, the `[1]` of a footnote is a list too. A bracket that never closes, for example in `[0, 1)`, and a single `"` inside brackets hide the JSON after them, so the client gets the whole answer.
+- If the JSON fits `format`, the client gets only this JSON. The text around it is removed. The JSON itself does not change.
+- If there is no JSON, or if it does not fit, the client gets the text of the model without a change, also with HTTP 200. So check the answer in the client.
+- Of a schema with `"type": "object"`, rkllama checks that the JSON is an object, that each `required` field is there, and the `type` of each field at the first level if it is one name other than `null`. It does not check other keywords, for example `enum` or `additionalProperties`. For `"json"` and for any other schema, each JSON value fits, also a list or a number. In Ollama, an answer to `"json"` is always an object (`docs/api.md`, "Request (JSON mode)").
+- If the answer has tool calls, rkllama does not search it for JSON.
+
+The log has a line at INFO if rkllama removed text around the JSON, and if the answer does not fit `format`. The lines do not contain text of the answer.
+
+For a `.gguf` model, `"format": "json"` works on both routes, but rkllama ignores a JSON schema. See "Generate and embed with .gguf models".
+
 ### Send a prompt without the chat template (`raw`)
 
 With `"raw": true`, `/api/generate` gives the prompt to an `.rkllm` model as it is, as in Ollama (`docs/api.md`, "Request (Raw Mode)"). Use it for a prompt that already has the format of the model.
@@ -86,7 +103,7 @@ curl -X POST http://localhost:8080/api/generate -d '{
 ```
 
 - The prompt gets no chat template, no default system prompt of the Modelfile and no instruction for `format`.
-- `format` has an effect only without a stream: if rkllama finds JSON in the finished answer that fits `format`, `response` holds only that JSON, else the unchanged text. Ollama instead forces the model to keep to `format`.
+- `format` has an effect only without a stream: rkllama searches the finished answer for JSON. See "Ask for JSON".
 - If the tokenizer of the model has a BOS token (the token that starts a text) and adds it by default, rkllama puts it in front. A prompt that already starts with it gets no second one. rkllama does not add it to a prompt with `images`.
 - A request with `images` must have one `<image>` in the prompt for each image, because rkllama does not add it.
 - For an `.rkllm` model, `raw` with a non-empty `system`, `template` or `context` answers **HTTP 400** `raw mode does not support template, system, or context`, before the model loads.
@@ -319,7 +336,7 @@ rkllama sends these requests to the llama-server of the model and returns the an
 - A `.gguf` model answers one request at a time by default, on `/api` and `/v1`, as in Ollama (`envconfig/config.go`, `NumParallel`; `server/sched.go`, `load`). Other requests to the model wait. A request that gets nothing from llama-server for 120 s answers **HTTP 500**. For a non-stream request, this time includes the wait and the whole generation. With one slot, llama-server also refuses a `/v1` request with `n` above 1. To change the number of parallel requests, see "EXPERIMENTAL - GGUF models on NPU" in the README.
 - `/api/generate`: the prompt becomes one user message, so llama-server applies the chat template of the model to it. `system`, `images`, `stream` and `"format": "json"` work too.
 - The `options` that reach llama-server from `/api/generate` and `/api/chat` are `temperature`, `top_p`, `seed`, `frequency_penalty`, `presence_penalty`, `stop` and `num_predict`. rkllama ignores all other options, such as `top_k` and `num_ctx`. Set them in config.ini.
-- `/api/generate` ignores `think`, `suffix`, `template`, `context`, `raw` and a JSON schema in `format`.
+- `/api/generate` ignores `think`, `suffix`, `template`, `context` and `raw`. `/api/generate` and `/api/chat` ignore a JSON schema in `format`.
 - An `/api/generate` request without `prompt` and an `/api/chat` request without `messages` load or unload the model, as for an `.rkllm` model. A `prompt` that is not a text and an invalid `keep_alive` answer **HTTP 400** too. See "Load or unload a model".
 - `/api/embed` reads only `input`, a text or a list of texts. `/api/embeddings` reads only `prompt`, one text. Any other type answers **HTTP 400** before the model loads. Ollama also accepts objects with `text`, `image` or `audio` in `input`. rkllama does not.
 - As in Ollama, an embed request without its text (missing, `null` or empty) loads the model and answers **HTTP 200** with an empty `embeddings` or `embedding` list.

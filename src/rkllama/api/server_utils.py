@@ -7,7 +7,6 @@ import logging
 import hashlib
 import base64
 import os
-import re
 import socket
 import rkllama.api.variables as variables
 from .worker import worker_error_message, WORKER_TASK_ERROR
@@ -338,6 +337,18 @@ def load_tokenizer_as_data(model_name, source):
     return PreTrainedTokenizerFast.from_pretrained(source, trust_remote_code=False, tokenizer_file=tokenizer_file)
 
 
+def json_or_unchanged(model_name, text, format_spec):
+    """Returns the JSON in the answer ``text`` if it fits ``format_spec``, else ``text``."""
+    success, _, error, json_text = validate_format_response(text, format_spec)
+    if not success:
+        logger.debug(f"The answer of model {model_name} does not fit format: {error}")
+        logger.info(f"The answer of model {model_name} does not fit format; sending it unchanged")
+        return text
+    if json_text != text:
+        logger.info(f"Cut the answer of model {model_name} to its JSON ({len(json_text)} of {len(text)} characters)")
+    return json_text
+
+
 def load_and_begin_request_or_error(model_name, options=None, request_id=None):
     """WorkerManager.load_and_begin_request with two failures as ApiError: 503 if no NPU domain became
     free in time, 500 if the loader returned an error. An exception of the loader passes through. If it
@@ -633,10 +644,9 @@ class ChatEndpointHandler(EndpointHandler):
     
     @staticmethod
     def format_complete_response(model_name, complete_text, metrics, format_data=None, thinking=None):
-        """If ``format_data`` has cleaned_json, it replaces ``complete_text`` as the content: the JSON
-        of a request with ``format``, or the content beside the tool calls, which is empty if all calls
-        have the JSON form. ``thinking`` is left out if it is empty (Ollama api/types.go,
-        Message.Thinking, omitempty)."""
+        """If ``format_data`` has cleaned_json, it replaces ``complete_text`` as the content: the text
+        beside the tool calls, which is empty if all calls have the JSON form. ``thinking`` is left out
+        if it is empty (Ollama api/types.go, Message.Thinking, omitempty)."""
         response = {
             "model": model_name,
             "created_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
@@ -1004,18 +1014,8 @@ class ChatEndpointHandler(EndpointHandler):
             # If at least one call has the XML form (Qwen3.5), the text beside the calls stays as the
             # content. With only JSON calls, the content is empty
             tool_call_content = content_without_calls if used_xml else ""
-        if format_spec and complete_text and not tool_calls:
-            success, parsed_data, error, cleaned_json = validate_format_response(complete_text, format_spec)
-            if success and parsed_data:
-                format_type = (
-                    format_spec.get("type", "") if isinstance(format_spec, dict) 
-                    else "json"
-                )
-                format_data = {
-                    "format_type": format_type,
-                    "parsed": parsed_data,
-                    "cleaned_json": cleaned_json
-                }
+        if format_spec and not tool_calls:
+            complete_text = json_or_unchanged(model_name, complete_text, format_spec)
         
         if tool_calls:
            format_data = {
@@ -1059,14 +1059,13 @@ class GenerateEndpointHandler(EndpointHandler):
         return chunk
     
     @staticmethod
-    def format_complete_response(model_name, complete_text, metrics, format_data=None, thinking=None):
+    def format_complete_response(model_name, complete_text, metrics, thinking=None):
         """``thinking`` is left out if it is empty (Ollama api/types.go, GenerateResponse.Thinking,
         omitempty)."""
         response = {
             "model": model_name,
             "created_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-            "response": complete_text if not (format_data and "cleaned_json" in format_data) 
-                       else format_data["cleaned_json"],
+            "response": complete_text,
             **({"thinking": thinking} if thinking else {}),
             "done_reason": metrics.get("done_reason", "stop"),
             "done": True,
@@ -1351,85 +1350,13 @@ class GenerateEndpointHandler(EndpointHandler):
         metrics["eval"] = eval
         metrics["done_reason"] = done_reason_of(outcome)
         
-        format_data = None
-        if format_spec and complete_text:
-            if DEBUG_MODE:
-                logger.debug(f"Validating format for complete text: {complete_text[:300]}...")
-                if isinstance(format_spec, str):
-                    logger.debug(f"Format is string type: {format_spec}")
-            
-            success, parsed_data, error, cleaned_json = validate_format_response(complete_text, format_spec)
-            
-            if not success and isinstance(format_spec, str) and format_spec.lower() == 'json':
-                if DEBUG_MODE:
-                    logger.debug("Simple JSON format validation failed, attempting additional extraction")
-                
-                json_pattern = r'\{[\s\S]*?\}'
-                matches = re.findall(json_pattern, complete_text)
-                
-                for match in matches:
-                    try:
-                        fixed = match.replace("'", '"')
-                        fixed = re.sub(r'(\w+):', r'"\1":', fixed)
-                        test_parsed = json.loads(fixed)
-                        success, parsed_data, error, cleaned_json = True, test_parsed, None, fixed
-                        if DEBUG_MODE:
-                            logger.debug(f"Extracted valid JSON using additional methods: {cleaned_json}")
-                        break
-                    except:
-                        continue
-            
-            elif not success and isinstance(format_spec, dict) and format_spec.get('type') == 'object':
-                if DEBUG_MODE:
-                    logger.debug(f"Initial validation failed: {error}. Trying to fix JSON...")
-                
-                json_pattern = r'\{[\s\S]*?\}'
-                matches = re.findall(json_pattern, complete_text)
-                
-                for match in matches:
-                    fixed = match.replace("'", '"')
-                    fixed = re.sub(r'(\w+):', r'"\1":', fixed)
-                    
-                    try:
-                        test_parsed = json.loads(fixed)
-                        required_fields = format_spec.get('required', [])
-                        has_required = all(field in test_parsed for field in required_fields)
-                        
-                        if has_required:
-                            success, parsed_data, error, cleaned_json = validate_format_response(fixed, format_spec)
-                            if success:
-                                if DEBUG_MODE:
-                                    logger.debug(f"Fixed JSON validation succeeded: {cleaned_json}")
-                                break
-                    except:
-                        continue
-            
-            if DEBUG_MODE:
-                logger.debug(f"Format validation result: success={success}, error={error}")
-                if cleaned_json and success:
-                    logger.debug(f"Cleaned JSON: {cleaned_json}")
-                elif not success:
-                    logger.debug(f"JSON validation failed, response will not include parsed data")
-            
-            if success and parsed_data:
-                if isinstance(format_spec, str):
-                    format_type = format_spec
-                else:
-                    format_type = format_spec.get("type", "json") if isinstance(format_spec, dict) else "json"
-                
-                format_data = {
-                    "format_type": format_type,
-                    "parsed": parsed_data,
-                    "cleaned_json": cleaned_json
-                }
+        if format_spec:
+            complete_text = json_or_unchanged(model_name, complete_text, format_spec)
 
-        response = cls.format_complete_response(model_name, complete_text, metrics, format_data, thinking=thinking_text)
+        response = cls.format_complete_response(model_name, complete_text, metrics, thinking=thinking_text)
         if raw:
             del response["context"]  # Ollama docs/api.md, "Request (Raw Mode)"
         
-        if DEBUG_MODE and format_data:
-            logger.debug(f"Created formatted response with JSON content")
-            
         return jsonify(response), 200
 
 
