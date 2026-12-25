@@ -192,7 +192,7 @@ OFF_DIGESTS = {
     "json-call|chat-stream-tools":
         "5550bdf2b295d4385074cf6ee9a30e3b4e6ed8ee274321de3097943bea826e27",
     "json-call|v1-chat-complete-tools":
-        "c454558ec4d9905a61ad7ad4953fce6440dc124b8d052335d9e126fc3ebc87dd",
+        "633ee706d660d30ece195b47f87b621af4465d8e08981e9a53fd443dde1f691c",
     "json-call|v1-chat-stream-tools":
         "a7966ba5e8b85df650fce9558afdba3072dae2f5aa0290e1b1a05cd354bac208",
     "json-call|chat-complete-json":
@@ -216,7 +216,7 @@ OFF_DIGESTS = {
     "xml-call|chat-stream-tools":
         "5550bdf2b295d4385074cf6ee9a30e3b4e6ed8ee274321de3097943bea826e27",
     "xml-call|v1-chat-complete-tools":
-        "2a8461c94279221d6399ce639510e6ee441d85115752d0e6f0f56031390be5fe",
+        "40db6f08e60a22204043f73aea8a6788b0034346991bf59a307d8fdb8a1f8107",
     "xml-call|v1-chat-stream-tools":
         "a7966ba5e8b85df650fce9558afdba3072dae2f5aa0290e1b1a05cd354bac208",
     "xml-call|chat-complete-json":
@@ -288,7 +288,7 @@ OFF_DIGESTS = {
     "end-think-then-call|chat-stream-tools":
         "c8ac9949ba4cf670d4a989024a74a0c971e71f0b986557c07a20ee528757cb6d",
     "end-think-then-call|v1-chat-complete-tools":
-        "ee60315ce31f0ad4b5a4939e6cbc5c91d62492db4a00d1dcce11abb210f16e28",
+        "25088f281ff0657bc0dc9b75dc9ae306b08ce31372e546a7f1a9559036f002bb",
     "end-think-then-call|v1-chat-stream-tools":
         "a44af7884cf58127a21e47304319357fad2783232abf912fd1ea7637975bedc8",
     "end-think-then-call|chat-complete-json":

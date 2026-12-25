@@ -208,6 +208,24 @@ Models can call multiple tools in a single response:
 }
 ```
 
+### Tool Calls on `/v1/chat/completions`
+
+This section is about `.rkllm` models. For a `.gguf` model, llama-server makes the answer and reads the request.
+
+With and without a stream, each tool call has an `id` (`call_...`), `type: "function"`, an `index` that counts from 0, and `function.arguments` as a string that holds a JSON object. Ollama has the same fields. OpenAI has `index` only in a stream. On `/api/chat`, `arguments` is an object.
+
+```json
+{
+  "id": "call_0a1b2c",
+  "type": "function",
+  "index": 0,
+  "function": {
+    "name": "get_weather",
+    "arguments": "{\"location\": \"Paris\"}"
+  }
+}
+```
+
 ### Streaming Tool Calls
 
 With streaming, the server looks for a call only in the first 100 tokens of the answer (thinking text not counted) and holds those tokens back while it looks (thinking text is not held, it is sent as it arrives):
@@ -216,8 +234,6 @@ With streaming, the server looks for a call only in the first 100 tokens of the 
 - A `<tool_call>` tag but no call that can be parsed from it: the answer is sent as text and ends with `done_reason: "stop"`, or `length` if the token limit cut it.
 - A call that starts after the first 100 tokens is **not detected**: it is streamed as plain text, without `tool_calls`, and ends with `done_reason: "stop"`, or `length` if the token limit cut it. Use `stream: false` when a model writes text before its calls.
 - A timeout or a worker error while tokens are still held back: the held tokens are sent first, then the error line. A pending tool call is not sent: the token that holds the `<tool_call>` tag and everything after it are dropped (only when one token holds the whole tag: a tag split over several tokens is not detected, so its tokens are sent as text).
-
-On `/v1/chat/completions` with `stream: true`, each tool call has an `id` (`call_...`), `type: "function"`, an `index`, and `function.arguments` as a JSON string (booleans, `null` and apostrophes included).
 
 ```bash
 curl -X POST http://localhost:8080/api/chat \

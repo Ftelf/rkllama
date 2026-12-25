@@ -396,6 +396,21 @@ def _finish_reason_after_tool_call(done_reason):
     return "tool_calls" if done_reason == "stop" else done_reason
 
 
+def _openai_tool_calls(tool_calls):
+    """Changes the Ollama ``tool_calls`` in place to those of a /v1 answer. There, the arguments are a
+    string that holds JSON (openapi.yaml, ChatCompletionMessageToolCall; Ollama openai/openai.go,
+    ToToolCalls)."""
+    for index, tool in enumerate(tool_calls):
+        tool["id"] = f"call_{uuid.uuid4().hex}"
+        tool["type"] = "function"
+        tool["index"] = index
+        arguments = tool["function"]["arguments"]
+        if not isinstance(arguments, str):
+            arguments = json.dumps(arguments, ensure_ascii=False)
+        tool["function"]["arguments"] = arguments
+    return tool_calls
+
+
 def _openai_usage(ollama_answer):
     """The usage of a /v1 answer (Ollama openai/openai.go, ToUsage and ToUsageGenerate), without the
     optional prompt_tokens_details. A missing count is 0."""
@@ -469,10 +484,7 @@ def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
         choice_message["reasoning"] = thinking
 
     if tool_calls:
-        for tool in tool_calls:
-            tool["id"] = f"call_{uuid.uuid4().hex}"
-            tool["type"] = "function"
-        choice_message["tool_calls"] = tool_calls
+        choice_message["tool_calls"] = _openai_tool_calls(tool_calls)
         finish_reason = _finish_reason_after_tool_call(finish_reason)
 
 
@@ -603,17 +615,7 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
             # Ollama's /v1 name for the thinking (openai/openai.go, Delta.Reasoning)
             delta["reasoning"] = thinking
         if tool_calls:
-            for idx,tool in enumerate(tool_calls):
-                tool["id"] = f"call_{uuid.uuid4().hex}"
-                tool["type"] = "function"
-                tool["index"] = idx
-                # The arguments are a JSON string in OpenAI (openapi.yaml,
-                # ChatCompletionMessageToolCallChunk) and on Ollama's /v1 (openai/openai.go, ToToolCalls)
-                arguments = tool["function"]["arguments"]
-                if not isinstance(arguments, str):
-                    arguments = json.dumps(arguments, ensure_ascii=False)
-                tool["function"]["arguments"] = arguments
-            delta["tool_calls"] = tool_calls
+            delta["tool_calls"] = _openai_tool_calls(tool_calls)
             state["tool_call_sent"] = True
         if state.get("tool_call_sent"):
             finish_reason = _finish_reason_after_tool_call(finish_reason)
