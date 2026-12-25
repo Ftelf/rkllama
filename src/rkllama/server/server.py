@@ -1593,6 +1593,17 @@ def generate_translations_openai():
     
     model_name = _request_model_name(model_name)
 
+    model_dir = _model_dir(model_name)
+    if not os.path.isdir(model_dir):
+        raise _model_not_found(model_name)
+
+    from rkllama.api.stt import WHISPER, check_stt_model_type
+    if check_stt_model_type(model_dir) != WHISPER:
+        raise ApiError(400, f"Model '{model_name}' cannot translate audio, only a Whisper model can",
+                       type="invalid_request_error", param="model")
+
+    file = file.read()
+
     if DEBUG_MODE:
         logger.debug(f"API OpenAI Generate Transcription request data: {form}")
 

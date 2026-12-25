@@ -1,5 +1,5 @@
 """The real server.py is loaded by file path. The modules of rkllama.api are stubs, except errors.py,
-read_modelfile and find_model_file, because the package loads the RKLLM runtime, an AArch64 library. flask,
+stt.py, read_modelfile and find_model_file, because the package loads the RKLLM runtime, an AArch64 library. flask,
 flask_cors and huggingface_hub are stubs too, because they can be missing off-device. Other test files use this
 harness too."""
 import importlib.util
@@ -14,6 +14,7 @@ from test_worker_pipe_guard import SRC
 
 SERVER = SRC / "rkllama" / "server" / "server.py"
 ERRORS = SRC / "rkllama" / "api" / "errors.py"
+STT = SRC / "rkllama" / "api" / "stt.py"
 MODEL_UTILS = SRC / "rkllama" / "api" / "model_utils.py"
 MODEL = "tiny-gguf"
 PORT = 18123
@@ -157,6 +158,10 @@ def _load_server(monkeypatch, tmp_path, manager):
     errors = importlib.util.module_from_spec(errors_spec)
     monkeypatch.setitem(sys.modules, "rkllama.api.errors", errors)
     errors_spec.loader.exec_module(errors)
+    stt_spec = importlib.util.spec_from_file_location("rkllama.api.stt", str(STT))
+    stt = importlib.util.module_from_spec(stt_spec)
+    monkeypatch.setitem(sys.modules, "rkllama.api.stt", stt)
+    stt_spec.loader.exec_module(stt)
     _stub_module(monkeypatch, "rkllama.api.classes")
     _stub_module(monkeypatch, "rkllama.api.rkllm")
     variables = _stub_module(monkeypatch, "rkllama.api.variables")
@@ -184,7 +189,7 @@ def _load_server(monkeypatch, tmp_path, manager):
                  load_and_begin_request_or_error=load_and_begin_request_or_error,
                  _client_socket=lambda: None, _peer_closed=lambda sock: False, CLIENT_GONE_STATUS=499)
     for name in ("classes", "rkllm", "variables", "debug_utils", "format_utils",
-                 "model_utils", "worker", "server_utils", "errors"):
+                 "model_utils", "worker", "server_utils", "errors", "stt"):
         setattr(api_pkg, name, sys.modules[f"rkllama.api.{name}"])
 
     spec = importlib.util.spec_from_file_location("_test_gguf_proxy_busy_server", str(SERVER))

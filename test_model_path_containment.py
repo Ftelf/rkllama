@@ -28,6 +28,7 @@ def tree(tmp_path):
     root = tmp_path / "root"
     (root / "models" / "good").mkdir(parents=True)
     (root / "models" / "good" / "good.rkllm").write_bytes(b"")
+    (root / "models" / "good" / "whisper.ini").write_bytes(b"")
     (root / "victim").mkdir()
     (root / "victim" / "keep.txt").write_text("keep")
     return root

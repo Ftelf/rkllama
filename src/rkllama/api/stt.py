@@ -30,9 +30,11 @@ def generate_translation(model_runtime,model_path,file,language) -> str:
     model_type = check_stt_model_type(model_path)    
     logger.debug(f"Detected STT model = {model_type}")
 
-    if model_type == WHISPER:
-        from .models.audio.whisper import WhisperSTTModelRKNN
-        model = WhisperSTTModelRKNN(model_path)
+    if model_type != WHISPER:
+        raise ValueError(f"Not a Whisper model, it cannot translate: {model_path}")
+
+    from .models.audio.whisper import WhisperSTTModelRKNN
+    model = WhisperSTTModelRKNN(model_runtime,model_path)
 
     translation = model.get_translation(file,language)
     logger.debug(f"Returned translation = {translation}")
