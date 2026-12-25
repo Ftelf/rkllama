@@ -221,8 +221,24 @@ Enter selection (1-2):
 1. **Model Format**: RKLLAMA uses `.rkllm` files optimized for Rockchip NPUs, not Ollama's format
 2. **Modelfile Requirements**: RKLLAMA Modelfiles require a `HUGGINGFACE_PATH` parameter. They have `KEY=value` lines, not Ollama's instructions. Also accepted: `export KEY=value`, spaces around the `=`, a value in `"` or `'` (it can span lines, with `\"` and `\\` as escapes), and a comment on its own line or after a value (`KEY=value # comment`). There is no `${VAR}`, and the last line of a key wins. `TEMPLATE` and `LICENSE` are read only as `KEY="value"` without an escape: the first match counts, also in a comment
 3. **NPU Acceleration**: RKLLAMA runs on NPU hardware rather than CPU/GPU
-4. **External Tokenizers**: RKLLAMA uses HuggingFace tokenizers, fetched once from the repository in `HUGGINGFACE_PATH` and saved in the model's `tokenizer/` directory, or read from that directory when it already exists
+4. **External Tokenizers**: RKLLAMA uses HuggingFace tokenizers, fetched once from the repository in `HUGGINGFACE_PATH` and saved in the model's `tokenizer/` directory, or read from that directory when it already exists. rkllama never runs Python code of a tokenizer (see "Tokenizers with their own code")
 5. **`/api/create` fields**: only `model` (or the legacy `name`) and `modelfile` are read; the Modelfile needs `FROM=` (the `.rkllm` file name) and `HUGGINGFACE_PATH=`. Ollama's `from` (an existing model to create from), `files`, `template`, `system`, `parameters`, `messages`, `license`, `quantize`, `renderer`, `parser`, `draft_files`, `draft_quantize`, `requires` and `capabilities` are not implemented. When `modelfile` is missing, null, not a string, empty or only whitespace, a request with one of them (not `null`) answers **HTTP 400** `{"error": "Unsupported field: <name>"}`, naming the first present one in that order, and writes nothing. With a `modelfile` they are ignored, as are other fields such as `stream`
+
+## Tokenizers with their own code
+
+This section is about `.rkllm` models. Some Hugging Face repositories have their own Python code for the tokenizer (`AutoTokenizer` in `auto_map` of `tokenizer_config.json`, or of `config.json` if `tokenizer_config.json` names no class). rkllama never runs this code, neither from the repository nor from the `tokenizer/` directory of the model. No setting, Modelfile line or request option changes this.
+
+- With a `tokenizer.json`, rkllama loads this file as data. The chat template is the one of the model. rkllama ignores `add_bos_token` and `add_eos_token` of `tokenizer_config.json` then: only `tokenizer.json` decides if a raw prompt gets a BOS token. Special tokens such as `bos_token` must be in the tokenizer files, because rkllama does not know the defaults of the class of the tokenizer.
+- Without a `tokenizer.json`, chat and generate requests answer **HTTP 500**. The message is `The tokenizer of model '<name>' needs its own Python code, which rkllama does not run. Its tokenizer.json is missing or could not be downloaded. Put one into the tokenizer/ folder of the model, together with the other tokenizer files.` An embed request still works, but without the length check of "Embedding input longer than the context".
+- If only the model has its own code (`AutoConfig` in `auto_map` of `config.json`) and `tokenizer_config.json` names no class, chat and generate requests can answer HTTP 500 with the general message.
+
+In the first two cases, the server log has a warning with the repository or the directory.
+
+If the download failed, send the request again. If `tokenizer.json` is missing, use one of these solutions:
+
+- If the repository has a `tokenizer.json`, but the `tokenizer/` directory of the model has none, delete the directory. rkllama then loads the tokenizer from the repository again.
+- Create the `tokenizer/` directory in the model directory, if it does not exist. Copy the tokenizer files of the repository into it, with `tokenizer_config.json`, `config.json` and the chat template, and add a `tokenizer.json` that fits the model.
+- Set `HUGGINGFACE_PATH` in the Modelfile to another repository that has a `tokenizer.json` with the same tokens and a fitting chat template. If the model has a `tokenizer/` directory, delete it.
 
 ## Model file described by the model endpoints
 
@@ -381,6 +397,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | No model slot freed up in time (also `.gguf`) | 503 | `api_error` | `null` | `null` |
 | No such model: the models directory has no directory with this name (also the RKNN routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`; message `Model '<name>' not found`; nothing is loaded or unloaded) | 404 | `not_found_error` | `null` | `null` |
 | The model directory exists, but the model failed to load (also `.gguf` and the RKNN audio routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`) | 500 | `api_error` | `null` | `null` |
+| The tokenizer needs its own Python code and has no `tokenizer.json` (`/v1/chat/completions`, `/v1/completions`, rkllm models; message `The tokenizer of model '<name>' needs its own Python code, ...`; see "Tokenizers with their own code") | 500 | `api_error` | `null` | `null` |
 | Prompt longer than the context (`/v1/chat/completions`) | 400 | `invalid_request_error` | `"messages"` | `null` |
 | Prompt longer than the context (`/v1/completions`) | 400 | `invalid_request_error` | `"prompt"` | `null` |
 | The worker reported an error, or exited without a result (non-stream answer, or a stream before its first token; also the RKNN audio routes. After a worker exited, the next request loads the model again) | 500 | `api_error` | `null` | `null` |
