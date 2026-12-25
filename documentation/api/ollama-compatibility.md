@@ -396,6 +396,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 |---|---|---|---|---|
 | No model slot freed up in time (also `.gguf`) | 503 | `api_error` | `null` | `null` |
 | No such model: the models directory has no directory with this name (also the RKNN routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`; message `Model '<name>' not found`; nothing is loaded or unloaded) | 404 | `not_found_error` | `null` | `null` |
+| The model directory and its subdirectories have no `.rkllm`, `.gguf`, `.rknn` or `.onnx` file (also the RKNN audio routes `/v1/audio/speech`, `/v1/audio/transcriptions` and, for a Whisper model, `/v1/audio/translations`; message `Model file not found in '<name>' directory`; nothing is loaded) | 404 | `not_found_error` | `null` | `null` |
 | The model directory exists, but the model failed to load (also `.gguf` and the RKNN audio routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`) | 500 | `api_error` | `null` | `null` |
 | The tokenizer needs its own Python code and has no `tokenizer.json` (`/v1/chat/completions`, `/v1/completions`, rkllm models; message `The tokenizer of model '<name>' needs its own Python code, ...`; see "Tokenizers with their own code") | 500 | `api_error` | `null` | `null` |
 | Prompt longer than the context (`/v1/chat/completions`) | 400 | `invalid_request_error` | `"messages"` | `null` |

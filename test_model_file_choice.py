@@ -163,6 +163,39 @@ def test_a_folder_without_a_model_file_has_no_model(server, monkeypatch, utils, 
     assert _show(server, monkeypatch, expected_status=404) == {"error": "Model file not found in 'm' directory"}
 
 
+@pytest.fixture
+def added(server, manager, monkeypatch, utils):
+    """The model paths that load_model gives to the worker manager."""
+    calls = []
+    for name in ("is_rkllm_model", "is_gguf_model", "get_gguf_model_path", "get_property_modelfile",
+                 "get_model_full_options"):
+        monkeypatch.setattr(server, name, getattr(utils, name))
+    manager.add_worker = lambda model_name, model_path, *args, **kwargs: calls.append(model_path) or True
+    return calls
+
+
+@pytest.mark.parametrize("files", [[], ["notes.txt", "sub/config.json"]], ids=["only-a-modelfile", "other-files"])
+def test_a_load_of_a_folder_without_a_model_file_is_404_and_starts_no_worker(server, tmp_path, added, files):
+    _model(tmp_path, dict.fromkeys(files, 1))
+    (tmp_path / "m").mkdir(exist_ok=True)
+    (tmp_path / "m" / "Modelfile").write_text("FROM=x.rkllm\nHUGGINGFACE_PATH=a/b\n")
+    with pytest.raises(server.ApiError) as info:
+        server.load_model("m", loaded_by="test")
+    assert (info.value.status, info.value.message, info.value.type) == (
+        404, "Model file not found in 'm' directory", "not_found_error")
+    assert added == []
+
+
+@pytest.mark.parametrize("files, path", [
+    (["model.rknn"], None), (["model.onnx"], None), (["sub/encoder.rknn"], None), (["sub/encoder.onnx"], None),
+    (["a.rkllm", "vision.rknn"], "a.rkllm"), (["a.gguf"], "a.gguf")],
+    ids=["rknn", "onnx", "rknn-in-a-subfolder", "onnx-in-a-subfolder", "multimodal", "gguf"])
+def test_a_folder_with_a_model_file_loads(server, tmp_path, added, files, path):
+    _model(tmp_path, dict.fromkeys(files, 1), Modelfile="FROM=a.rkllm\nHUGGINGFACE_PATH=a/b\n")
+    assert server.load_model("m", loaded_by="test") == (None, None)
+    assert added == [path and str(tmp_path / "m" / path)]
+
+
 def test_a_broken_link_in_a_subfolder_is_not_the_model(server, utils, tmp_path):
     _model(tmp_path, {"sub/z.gguf": 3})
     (tmp_path / "m" / "sub" / "a.gguf").symlink_to(tmp_path / "gone.gguf")

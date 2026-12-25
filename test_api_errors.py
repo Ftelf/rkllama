@@ -851,14 +851,14 @@ def _error_of_the_path(path, message, type):
     return {"error": message}
 
 
-def _load_error_at_route(monkeypatch, tmp_path, caplog, endpoint, path, stream, model):
+def _load_error_at_route(monkeypatch, tmp_path, caplog, endpoint, path, stream, model, is_rkllm=True):
     """The (status, body) of a route whose model does not load. Checks its two log lines and that no
     busy mark is released."""
     from test_answer_at_route import ROUTES as ANSWER_ROUTES, _request, _route
     caplog.set_level(logging.INFO, logger="rkllama.request")
     worker = ScriptedManager([], "finished")
     server, _ = _route(monkeypatch, tmp_path, worker)
-    monkeypatch.setattr(server, "is_rkllm_model", lambda name: True)
+    monkeypatch.setattr(server, "is_rkllm_model", lambda name: is_rkllm)
     worker.load_and_begin_request = real_loader(server)
     monkeypatch.setattr(server, "request", FakeRequest(path, dict(_request(endpoint, stream), model=model)))
     with pytest.raises(server.ApiError) as info:
@@ -888,6 +888,34 @@ def test_a_model_directory_that_does_not_load_is_500(monkeypatch, tmp_path, capl
     message = "Failed to load model 'broken': Modelfile not found in 'broken' directory."
     assert _load_error_at_route(monkeypatch, tmp_path, caplog, endpoint, path, False, "broken") == (
         500, _error_of_the_path(path, message, "api_error"))
+
+
+NO_MODEL_FILE = "Model file not found in 'empty' directory"
+
+
+@pytest.mark.parametrize("endpoint, path", LOADING_ROUTES, ids=LOADING_IDS)
+def test_a_model_directory_without_a_model_file_is_404(monkeypatch, tmp_path, caplog, endpoint, path):
+    (tmp_path / "empty").mkdir()
+    assert _load_error_at_route(monkeypatch, tmp_path, caplog, endpoint, path, False, "empty", is_rkllm=False) == (
+        404, _error_of_the_path(path, NO_MODEL_FILE, "not_found_error"))
+
+
+AUDIO_ROUTES = [(route, path) for route, path in RKNN_ROUTES if "/audio/" in path]
+
+
+@pytest.mark.parametrize("route, path", AUDIO_ROUTES, ids=[path for _, path in AUDIO_ROUTES])
+def test_a_model_directory_without_a_model_file_on_an_audio_route_is_404(server, manager, monkeypatch, tmp_path,
+                                                                         rknn_handlers, route, path):
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "empty" / "whisper.ini").touch()
+    for name in ("is_rkllm_model", "is_gguf_model"):
+        monkeypatch.setattr(server, name, lambda model: False)
+    manager.load_and_begin_request = real_loader(server)
+    monkeypatch.setattr(server, "request", _rknn_request(path, "empty"))
+    with pytest.raises(server.ApiError) as info:
+        getattr(server, route)()
+    assert_api_error(info.value, 404, NO_MODEL_FILE, "not_found_error")
+    assert all(handler.calls == [] for handler in rknn_handlers.values())
 
 
 @pytest.mark.parametrize("route, path", RKNN_ROUTES, ids=[path for _, path in RKNN_ROUTES])
