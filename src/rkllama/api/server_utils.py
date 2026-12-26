@@ -242,7 +242,7 @@ def wait_for_first_message(parent_pipe, model_name, trace, prompt_tokens=None):
         trace.set_outcome(CLIENT_GONE)
         trace.tokens = 0
         logger.info(f"The client of model {model_name} disconnected {time.monotonic() - started:.1f} s into the wait "
-                    f"for the first token: request aborted (a running prefill still finishes on the NPU)")
+                    f"for the first token: request aborted")
         note_prefill_drop(parent_pipe, prompt_tokens)
         parent_pipe.close()
         return None, (jsonify({"error": "The client disconnected before the first token."}), CLIENT_GONE_STATUS)
@@ -382,6 +382,12 @@ def load_and_begin_request_or_error(model_name, options=None, request_id=None):
     return None
 
 
+def _warn_other_num_ctx(num_ctx, loaded):
+    if loaded is not None and num_ctx != loaded:
+        logger.warning(f"Request asks for num_ctx={num_ctx}, but the model is loaded with {loaded}; "
+                       f"using {loaded} (unload the model to load it with another context length)")
+
+
 def _with_loaded_model(endpoint):
     """Load the model if needed, and keep it marked busy until the handler and ``convert`` are done. A
     failed load raises like load_and_begin_request_or_error. The busy mark also covers the time before
@@ -390,11 +396,12 @@ def _with_loaded_model(endpoint):
     outlives the handler.
 
     Also logs the start line of the request (RequestTrace, with ``endpoint`` as the label), and the end
-    line when the load raises ApiError or when the handler returns or raises. For a streamed answer,
+    line when the load raises or when the handler returns or raises. For a streamed answer,
     traced_stream logs the end line.
 
-    The wrapper takes two more keyword arguments from the route. The handler does not get them, because
-    it answers only in Ollama's format:
+    The wrapper takes three more keyword arguments from the route. The handler does not get them:
+    - num_ctx: the num_ctx of the request itself, or None. The num_ctx of ``options`` can also come from
+      the Modelfile or the configuration
     - api: errors.OLLAMA (default) or errors.OPENAI, for the start line
     - convert: converts the answer of the handler for /v1 or the legacy /api/embeddings. It runs
       before the end line, so that line shows a failed conversion as an error and includes its time.
@@ -409,10 +416,11 @@ def _with_loaded_model(endpoint):
             manager = variables.worker_manager_rkllm
             trace = RequestTrace(endpoint, model_name, kwargs.pop("api", OLLAMA))
             convert = kwargs.pop("convert", None)
+            num_ctx = kwargs.pop("num_ctx", None)
             trace.start()
             try:
                 load_and_begin_request_or_error(model_name, kwargs.get("options"), request_id=trace.id)
-            except ApiError:
+            except BaseException:
                 trace.end(ERROR)
                 raise
             trace.loaded = time.monotonic()
@@ -420,6 +428,8 @@ def _with_loaded_model(endpoint):
             context = _prefill_drop.set(prefill_drop)
             try:
                 try:
+                    if num_ctx is not None:
+                        _warn_other_num_ctx(num_ctx, manager.loaded_context_length(model_name))
                     result = handle_request(cls, model_name, *args, _trace=trace, **kwargs)
                     if convert is not None:
                         try:
@@ -459,16 +469,12 @@ class EndpointHandler:
         rkllm_init fixes the context length when the model loads, so ``loaded_context_length`` wins
         over a larger or smaller num_ctx of ``options``. None means that the length is not known. Then
         the num_ctx of ``options`` counts, or its default."""
-        try:
-            requested = context_length_from_options(options)
-        except (TypeError, ValueError):
-            requested = None
-        max_context = loaded_context_length if loaded_context_length is not None else requested
+        max_context = loaded_context_length
         if max_context is None:
-            return None
-        if requested is not None and requested != max_context:
-            logger.warning(f"Request asks for num_ctx={requested}, but the model is loaded with {max_context}; "
-                           f"using {max_context} (unload the model to load it with another context length)")
+            try:
+                max_context = context_length_from_options(options)
+            except (TypeError, ValueError):
+                return None
         if len(prompt_tokens) <= max_context:
             return None
         return prompt_too_long_message(len(prompt_tokens), max_context)

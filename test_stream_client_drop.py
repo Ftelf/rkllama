@@ -47,7 +47,8 @@ def test_a_client_that_leaves_during_the_prefill_is_detected_and_its_request_abo
     pipe = manager.pipes[0]
     assert pipe.aborts == 1 and pipe.closed
     assert pipe.polls == [sm.FIRST_MESSAGE_POLL_SLICE]
-    assert any("disconnected" in r.getMessage() and "first token" in r.getMessage() for r in caplog.records)
+    line, = [r.getMessage() for r in caplog.records if "disconnected" in r.getMessage()]
+    assert line.endswith(" s into the wait for the first token: request aborted"), line
 
 
 @pytest.mark.parametrize("name, openai", ROUTES, ids=ROUTE_IDS)
