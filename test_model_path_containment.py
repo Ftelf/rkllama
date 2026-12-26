@@ -236,13 +236,33 @@ def test_rm_still_deletes_a_model(server, monkeypatch, tree):
 
 
 @pytest.mark.parametrize("route, path", [("rm_model", "/rm"), ("delete_model_ollama", "/api/delete")])
-def test_a_failed_delete_is_a_fixed_500_and_a_traceback_in_the_log(server, monkeypatch, caplog, route, path):
+def test_a_delete_of_a_linked_model_removes_only_the_link(server, monkeypatch, tree, manager, route, path):
+    link = tree / "models" / "linked"
+    for target in (tree / "victim", tree / "not-mounted"):
+        link.symlink_to(target)
+        response, status = _answer(server, monkeypatch, route, path, {"model": "linked"})
+        assert (status, json.loads(response.response)) == (
+            200, {"message": "The model has been successfully deleted!"})
+        assert not link.is_symlink()
+        assert manager.loaded_checks.pop() == "linked"
+        assert (tree / "victim" / "keep.txt").read_text() == "keep"
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["folder", "link"])
+@pytest.mark.parametrize("route, path", [("rm_model", "/rm"), ("delete_model_ollama", "/api/delete")])
+def test_a_failed_delete_is_a_fixed_500_and_a_traceback_in_the_log(server, monkeypatch, caplog, tree, route, path,
+                                                                   linked):
     error = PermissionError(13, "Permission denied", "/abs/models/good")
 
-    def rmtree(model_path):
+    def fail(model_path):
         raise error
 
-    monkeypatch.setattr(server.shutil, "rmtree", rmtree)
+    if linked:
+        (tree / "models" / "good").rename(tree / "moved")
+        (tree / "models" / "good").symlink_to(tree / "moved")
+        monkeypatch.setattr(server.os, "unlink", fail)
+    else:
+        monkeypatch.setattr(server.shutil, "rmtree", fail)
     response, status = _answer(server, monkeypatch, route, path, {"model": "good"})
     assert (status, json.loads(response.response)) == (
         500, {"error": "Failed to delete model; details are in the rkllama server log"})

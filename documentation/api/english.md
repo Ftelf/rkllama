@@ -294,6 +294,8 @@ curl -X POST http://localhost:8080/pull \
 #### **Description**
 Deletes a specific model. A loaded model is unloaded first, as by `POST /unload_model`: the call waits for its running requests. If the model still loads, the call also waits for the end of the load.
 
+If the model directory is a symbolic link, `DELETE /rm` and `DELETE /api/delete` remove only the link, also when its target is missing. The files behind the link stay, so the delete does not free their disk space.
+
 #### **Request**
 ```http
 DELETE /rm

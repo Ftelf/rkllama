@@ -294,6 +294,8 @@ curl -X POST http://localhost:8080/pull \
 #### **Description**
 Supprime un modèle spécifique. Un modèle chargé est d'abord déchargé, comme par `POST /unload_model` : l'appel attend la fin de ses requêtes en cours. Si le modèle est en cours de chargement, l'appel attend aussi la fin du chargement.
 
+Si le répertoire du modèle est un lien symbolique, `DELETE /rm` et `DELETE /api/delete` suppriment seulement le lien, même quand sa cible est absente. Les fichiers derrière le lien restent, donc la suppression ne libère pas leur espace disque.
+
 #### **Requête**
 ```http
 DELETE /rm
