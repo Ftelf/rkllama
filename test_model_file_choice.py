@@ -79,7 +79,7 @@ MODEL_AND_PROJECTOR = {"zoo-4b.gguf": 40, "mmproj-9b-F16.gguf": 7}
 @pytest.mark.parametrize("files, texts, size, expected", [
     (TWO_RKLLM, {"Modelfile": 'FROM="b-3b_w8a8.rkllm"\n'}, 22,
      {"format": "rkllm", "parameter_size": "3B", "quantization_level": "Q8_0"}),
-    (MODEL_AND_PROJECTOR, {}, 40, {"format": "gguf", "parameter_size": "4B", "quantization_level": "Unknown"}),
+    (MODEL_AND_PROJECTOR, {}, 40, {"format": "gguf", "parameter_size": "4B", "quantization_level": ""}),
 ], ids=["rkllm", "gguf"])
 def test_the_model_routes_describe_the_file_that_loads(server, manager, monkeypatch, tmp_path, listing_order, files,
                                                        texts, size, expected):
@@ -89,6 +89,31 @@ def test_the_model_routes_describe_the_file_that_loads(server, manager, monkeypa
     assert (show["size"], tags["size"]) == (size, size)
     for answer in (show, tags, ps):
         assert {key: answer["details"][key] for key in expected} == expected
+
+
+@pytest.mark.parametrize("file, size, quantization", [
+    ("qwen-8bit-3B.rkllm", "3B", ""), ("Qwen2.5-0.5B-Instruct_w8a8.rkllm", "0.5B", "Q8_0"),
+    ("Qwen3.5-2B_RK3588_w8a8.rkllm", "2B", "Q8_0"), ("v3.bin-7B.gguf", "7B", ""), ("v3.b-7B.gguf", "7B", ""),
+    ("m-8b2-3B.gguf", "3B", ""), ("gemma-3n-E2B.gguf", "2B", ""), ("x4bit.rkllm", "", ""), ("tiny-1.1b.rkllm", "1.1B", ""), ("m-w8a8_g128.rkllm", "", "Q8_0"),
+    ("m-w8a8_g256.rkllm", "", "Q8_0"), ("m-w8a8_g512.rkllm", "", "Q8_0"), ("m-w4a16_g128.rkllm", "", "Q4_K_M"),
+    (None, "", "")])
+def test_size_and_quantization_from_the_file_name(utils, file, size, quantization):
+    path = file and f"/models/llama-70b_w4a16/{file}"
+    assert utils.extract_model_details(path) == {"parameter_size": size, "quantization_level": quantization}
+
+
+def test_unknown_size_and_quantization_are_empty_on_the_model_routes(server, manager, monkeypatch, tmp_path):
+    _model(tmp_path, {"a.rkllm": 1})
+    show, tags, ps = _show(server, monkeypatch), _tags(server)["m"], _ps(server, manager)
+    for answer in (show, tags, ps):
+        assert (answer["details"]["parameter_size"], answer["details"]["quantization_level"]) == ("", "")
+    assert (show["parameters"], show["model_info"]["general.base_model.0.name"]) == ("", "m")
+
+
+def test_the_parameters_of_show_come_from_the_model_name_if_the_file_name_has_none(server, monkeypatch, tmp_path):
+    _model(tmp_path, {"a.rkllm": 1}, name="x-7b")
+    show = _show(server, monkeypatch, name="x-7b")
+    assert (show["parameters"], show["details"]["parameter_size"]) == ("7B", "")
 
 
 def test_modified_at_is_the_time_of_the_file_with_the_offset_of_the_server(server, monkeypatch, tmp_path, summer_offset):

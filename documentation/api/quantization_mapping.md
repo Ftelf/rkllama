@@ -11,9 +11,9 @@ This document explains how RKLLAMA maps its native quantization formats to Ollam
 | w4a16_g64    | Q4_K_M        | 4-bit weights with groupsize 64, 16-bit activations |
 | w4a16_g128   | Q4_K_M        | 4-bit weights with groupsize 128, 16-bit activations |
 | w8a8         | Q8_0          | 8-bit weights, 8-bit activations |
-| w8a8_g128    | Q8_K_M        | 8-bit weights with groupsize 128, 8-bit activations |
-| w8a8_g256    | Q8_K_M        | 8-bit weights with groupsize 256, 8-bit activations |
-| w8a8_g512    | Q8_K_M        | 8-bit weights with groupsize 512, 8-bit activations |
+| w8a8_g128    | Q8_0          | 8-bit weights with groupsize 128, 8-bit activations |
+| w8a8_g256    | Q8_0          | 8-bit weights with groupsize 256, 8-bit activations |
+| w8a8_g512    | Q8_0          | 8-bit weights with groupsize 512, 8-bit activations |
 
 ## Understanding the Format
 
@@ -38,4 +38,4 @@ In the Ollama API, these are represented with a "-hybrid" suffix (e.g., `Q4_0-hy
 
 ## Parameter Size
 
-The parameter size is extracted from the model name when available (like "3B", "7B", etc.) and represented consistently in the API responses.
+The parameter size is extracted from the model name when available (like "3B", "7B", etc.) and represented consistently in the API responses. If the name does not have a size or a quantization type, the value is `""`.

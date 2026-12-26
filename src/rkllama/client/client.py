@@ -112,8 +112,8 @@ def list_running_models():
                 print(row("Model",           f"{BOLD}{model.get('name', '?')}{RESET}"))
                 print(row("Format",          f"{details.get('format', '?')}"))
                 print(row("Family",          f"{details.get('family', '?')}"))
-                print(row("Parameter size",  f"{details.get('parameter_size', '?')}"))
-                print(row("Quantization",    f"{details.get('quantization_level', '?')}"))
+                print(row("Parameter size",  f"{details.get('parameter_size') or '?'}"))
+                print(row("Quantization",    f"{details.get('quantization_level') or '?'}"))
                 print(row("Size (GB)",       f"{GREEN}{size_mb:.2f} GB{RESET}"))
                 print(sep_mid)
                 print(row("Loaded at",       f"{CYAN}{model.get('loaded_at', '?')}{RESET}"))
@@ -491,8 +491,8 @@ def show_model_info(model_name):
 
             name = model_info.get("name", "?")
             details = model_info.get("details", {})
-            parameters = model_info.get("parameters", "?")
-            quant = details.get("quantization_level", "?")
+            parameters = model_info.get("parameters") or "?"
+            quant = details.get("quantization_level") or "?"
             family = details.get("family", "?")
             size_bytes = model_info.get("size", 0)
             size_gb = size_bytes / (1024 ** 3) if isinstance(size_bytes, (int, float)) else "?"
@@ -535,7 +535,7 @@ def show_model_info(model_name):
             print(row("Advanced info", ""))
             for i, (k, v) in enumerate(model_meta.items()):
                 label = f"  {k}"
-                val_str = str(v)
+                val_str = str(v) or "?"
                 if len(val_str) > W - 30:
                     val_str = val_str[:W - 33] + "..."
                 print(row(k, val_str))

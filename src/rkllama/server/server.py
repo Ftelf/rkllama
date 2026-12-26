@@ -567,8 +567,8 @@ def get_current_models():
                         "format": _model_format(file_path) if file_path else "rknn",
                         "family": family,
                         "families": [family],
-                        "parameter_size": model_details.get("parameter_size", "Unknown"),
-                        "quantization_level": model_details.get("quantization_level", "Unknown")
+                        "parameter_size": model_details.get("parameter_size", ""),
+                        "quantization_level": model_details.get("quantization_level", "")
                     },
                     "expires_at": _rfc3339(worker_model_info.expires_at),
                     "context_length": worker_model_info.num_ctx,
@@ -649,8 +649,8 @@ def list_ollama_models():
                 "details": {
                     "format": _model_format(file_path),
                     "family": "llama",
-                    "parameter_size": model_details.get("parameter_size", "Unknown"),
-                    "quantization_level": model_details.get("quantization_level", "Unknown")
+                    "parameter_size": model_details.get("parameter_size", ""),
+                    "quantization_level": model_details.get("quantization_level", "")
                 }
             })
 
@@ -710,8 +710,8 @@ def show_model_info():
                     pass
     
     model_details = extract_model_details(file_path)
-    parameter_size = model_details.get("parameter_size", "Unknown")
-    quantization_level = model_details.get("quantization_level", "Unknown")
+    parameter_size = model_details.get("parameter_size", "")
+    quantization_level = model_details.get("quantization_level", "")
     
     family = "llama"
     families = ["llama"]
@@ -825,7 +825,7 @@ def show_model_info():
             repo_url = f"https://huggingface.co/{huggingface_path}"
     
     numeric_param_size = None
-    if parameter_size != "Unknown":
+    if parameter_size:
         param_match = re.search(r'(\d+\.?\d*)B', parameter_size)
         if param_match:
             try:
@@ -856,7 +856,7 @@ def show_model_info():
     
     model_info = {
         "general.architecture": family,
-        "general.base_model.0.name": f"{base_name} {parameter_size}",
+        "general.base_model.0.name": f"{base_name} {parameter_size}".rstrip(),
         "general.base_model.0.organization": family.capitalize(),
         "general.basename": base_name,
         "general.parameter_count": parameter_count,
@@ -903,7 +903,7 @@ def show_model_info():
     modified_at = _rfc3339(datetime.datetime.fromtimestamp(os.path.getmtime(file_path)))
     
     parameters_str = parameter_size
-    if parameters_str == "Unknown" and parameter_count:
+    if not parameters_str and parameter_count:
         if parameter_count >= 1_000_000_000:
             parameters_str = f"{parameter_count/1_000_000_000:.1f}B".replace('.0B', 'B')
         else:

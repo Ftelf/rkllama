@@ -12,17 +12,6 @@ import configparser
 
 logger = logging.getLogger("rkllama.model_utils")
 
-QUANT_MAPPING = {
-    'w4a16': 'Q4_0',
-    'w4a16_g32': 'Q4_K_M',
-    'w4a16_g64': 'Q4_K_M',
-    'w4a16_g128': 'Q4_K_M',
-    'w8a8': 'Q8_0',
-    'w8a8_g128': 'Q8_K_M',
-    'w8a8_g256': 'Q8_K_M',
-    'w8a8_g512': 'Q8_K_M',
-}
-
 def get_huggingface_model_info(model_path):
     """Return the Hugging Face API metadata of a model repository. Returns None if model_path has no
     "/" or on any failure. A failure is logged only in debug mode.
@@ -193,13 +182,13 @@ def find_model_file(model_name):
 
 def extract_model_details(model_name):
     """Guess parameter_size and quantization_level from the name of a model file. A value that the name
-    does not give is "Unknown", and so are both values for None.
+    does not give is "", and so are both values for None.
 
     quantization_level is an RKLLM type (w8a8), translated to a GGUF-style name (Q8_0). The type in
     the name of a .gguf file (Q4_K_M) is not recognized."""
     details = {
-        "parameter_size": "Unknown",
-        "quantization_level": "Unknown"
+        "parameter_size": "",
+        "quantization_level": ""
     }
     
     if isinstance(model_name, str):
@@ -207,7 +196,7 @@ def extract_model_details(model_name):
     else:
         basename = str(model_name)
     
-    param_size_match = re.search(r'(\d+\.?\d*)(b|B)', basename)
+    param_size_match = re.search(r'(\d+(?:\.\d+)?)[bB](?![A-Za-z0-9])', basename)
     if param_size_match:
         size = param_size_match.group(1)
         if '.' in size:
@@ -232,9 +221,9 @@ def extract_model_details(model_name):
         'w4a16_g64': 'Q4_K_M',
         'w4a16_g128': 'Q4_K_M',
         'w8a8': 'Q8_0',
-        'w8a8_g128': 'Q8_K_M',
-        'w8a8_g256': 'Q8_K_M',
-        'w8a8_g512': 'Q8_K_M'
+        'w8a8_g128': 'Q8_0',
+        'w8a8_g256': 'Q8_0',
+        'w8a8_g512': 'Q8_0'
     }
     
     for quant_type, pattern in quant_patterns:
