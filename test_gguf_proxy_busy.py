@@ -1,7 +1,7 @@
 """The real server.py is loaded by file path. The modules of rkllama.api are stubs, except errors.py,
-stt.py, read_modelfile, find_model_file, check_number_options and modelfile_value_error, because the package
-loads the RKLLM runtime, an AArch64 library. flask,
-flask_cors and huggingface_hub are stubs too, because they can be missing off-device. Other test files use this
+stt.py, json_schema.py, read_modelfile, find_model_file, check_number_options and modelfile_value_error, because
+the package loads the RKLLM runtime, an AArch64 library. flask, flask_cors and huggingface_hub are stubs too,
+because they can be missing off-device. json_schema.py is a stub only without pydantic. Other test files use this
 harness too."""
 import importlib.util
 import json
@@ -16,6 +16,7 @@ from test_worker_pipe_guard import SRC
 SERVER = SRC / "rkllama" / "server" / "server.py"
 ERRORS = SRC / "rkllama" / "api" / "errors.py"
 STT = SRC / "rkllama" / "api" / "stt.py"
+JSON_SCHEMA = SRC / "rkllama" / "api" / "json_schema.py"
 MODEL_UTILS = SRC / "rkllama" / "api" / "model_utils.py"
 MODEL = "tiny-gguf"
 PORT = 18123
@@ -163,6 +164,13 @@ def _load_server(monkeypatch, tmp_path, manager):
     stt = importlib.util.module_from_spec(stt_spec)
     monkeypatch.setitem(sys.modules, "rkllama.api.stt", stt)
     stt_spec.loader.exec_module(stt)
+    if importlib.util.find_spec("pydantic"):
+        json_schema_spec = importlib.util.spec_from_file_location("rkllama.api.json_schema", str(JSON_SCHEMA))
+        json_schema = importlib.util.module_from_spec(json_schema_spec)
+        monkeypatch.setitem(sys.modules, "rkllama.api.json_schema", json_schema)
+        json_schema_spec.loader.exec_module(json_schema)
+    else:
+        _stub_module(monkeypatch, "rkllama.api.json_schema", check_schema=lambda schema: None)
     _stub_module(monkeypatch, "rkllama.api.classes")
     _stub_module(monkeypatch, "rkllama.api.rkllm")
     variables = _stub_module(monkeypatch, "rkllama.api.variables")
@@ -197,7 +205,7 @@ def _load_server(monkeypatch, tmp_path, manager):
                  load_and_begin_request_or_error=load_and_begin_request_or_error,
                  _client_socket=lambda: None, _peer_closed=lambda sock: False, CLIENT_GONE_STATUS=499)
     for name in ("classes", "rkllm", "variables", "debug_utils", "format_utils",
-                 "model_utils", "worker", "server_utils", "errors", "stt"):
+                 "model_utils", "worker", "server_utils", "errors", "stt", "json_schema"):
         setattr(api_pkg, name, sys.modules[f"rkllama.api.{name}"])
 
     spec = importlib.util.spec_from_file_location("_test_gguf_proxy_busy_server", str(SERVER))
