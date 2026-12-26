@@ -370,10 +370,9 @@ def json_or_unchanged(model_name, text, format_spec):
 
 
 def load_and_begin_request_or_error(model_name, options=None, request_id=None):
-    """WorkerManager.load_and_begin_request with two failures as ApiError: 503 if no NPU domain became
-    free in time, 500 if the loader returned an error. An exception of the loader passes through. If it
-    returns, the model is marked busy and the caller must call end_request. If it raises, the model is
-    not marked busy."""
+    """WorkerManager.load_and_begin_request with two failures as ApiError: 503 for ModelSlotsBusy, 500 if
+    the loader returned an error. An exception of the loader passes through. If it returns, the model
+    is marked busy and the caller must call end_request. If it raises, the model is not marked busy."""
     try:
         error = variables.worker_manager_rkllm.load_and_begin_request(model_name, options, request_id=request_id)
     except ModelSlotsBusy as e:
