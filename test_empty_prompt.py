@@ -236,7 +236,7 @@ def test_an_unknown_model_is_404_and_unloads_nothing(monkeypatch, tmp_path, path
     ask = _client(monkeypatch, tmp_path)
     ask.manager.load_and_begin_request = real_loader(ask.server)
     status, body = ask(path, {"model": "x", **keep_alive})
-    assert (status, json.loads(body)) == (404, {"error": "Model 'x' not found"})
+    assert (status, json.loads(body)) == (404, {"error": "model 'x' not found"})
     assert ask.manager.events == []
 
 

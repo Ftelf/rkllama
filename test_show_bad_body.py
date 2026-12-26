@@ -47,6 +47,7 @@ def test_show_rejects_a_body_that_is_not_an_object(server, monkeypatch, listed, 
 
 
 @pytest.mark.parametrize("body", [{}, {"model": None}, {"model": ""}, {"model": 5}, {"model": ["a"]},
+                                  {"model": 0, "name": "good"}, {"model": [], "name": "good"},
                                   {"name": ""}, {"name": None, "model": None}, {"verbose": True}])
 def test_show_rejects_a_body_without_a_usable_model(server, monkeypatch, listed, body):
     with pytest.raises(server.ApiError) as info:
@@ -57,6 +58,7 @@ def test_show_rejects_a_body_without_a_usable_model(server, monkeypatch, listed,
 
 
 @pytest.mark.parametrize("body, shown", [({"model": "good"}, "good"), ({"name": "good"}, "good"),
+                                         ({"model": "", "name": "good"}, "good"),
                                          ({"model": "good", "name": "other"}, "good"),
                                          ({"model": "ns/good", "name": "other"}, "good")])
 def test_show_looks_up_model_first_then_the_legacy_name(server, monkeypatch, tree, listed, body, shown):
@@ -74,7 +76,7 @@ def test_show_answers_404_for_a_missing_model_before_listing_anything(server, mo
     response, status = flask_answer(server, lambda: _show(server, monkeypatch, {"model": "nope"}))
 
     assert status == 404
-    assert json.loads(response.response) == {"error": "Model 'nope' not found"}
+    assert json.loads(response.response) == {"error": "model 'nope' not found"}
     assert listed == []
 
 
@@ -84,5 +86,5 @@ def test_show_answers_404_for_a_plain_file_named_like_a_model(server, monkeypatc
     response, status = flask_answer(server, lambda: _show(server, monkeypatch, {"model": "stray"}))
 
     assert status == 404
-    assert json.loads(response.response) == {"error": "Model 'stray' not found"}
+    assert json.loads(response.response) == {"error": "model 'stray' not found"}
     assert listed == []
