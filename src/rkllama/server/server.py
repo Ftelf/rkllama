@@ -1780,6 +1780,38 @@ def _prompt_text(data):
     return text
 
 
+def _text_field(fields, name, param):
+    """The text in ``fields[name]``, "" if it is missing or null. Raises ApiError 400 for any other value
+    (Ollama api/types.go, GenerateRequest and Message)."""
+    text = fields.get(name)
+    if text is None:
+        return ""
+    if not isinstance(text, str):
+        raise ApiError(400, f"{name} must be a string", type="invalid_request_error", param=param)
+    return text
+
+
+def _check_images(fields, param):
+    """Remove `images` from ``fields`` if they are null. Raises ApiError 400 if they are not a list of
+    texts (Ollama api/types.go, GenerateRequest and Message)."""
+    images = fields.get("images")
+    if images is None:
+        fields.pop("images", None)
+    elif not isinstance(images, list) or not all(isinstance(image, str) for image in images):
+        raise ApiError(400, "images must be a list of strings", type="invalid_request_error", param=param)
+
+
+def _check_messages(messages):
+    """Check the list of messages of a chat request, except their content, whose rule depends on the
+    route. Changes a missing or null `role` to "" and removes null `images`, both in place. Raises
+    ApiError 400 for a wrong type (Ollama api/types.go, Message)."""
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ApiError(400, "each message must be an object", type="invalid_request_error", param="messages")
+        message["role"] = _text_field(message, "role", "messages")
+        _check_images(message, "messages")
+
+
 def _embed_dimensions(data):
     """The `dimensions` of an embed request, 0 (the full vector) if it is missing or null. Raises
     ApiError 400 if it is not an integer of 64 bits (Ollama api/types.go, EmbedRequest)."""
@@ -1858,6 +1890,8 @@ class Exchange:
 
 def _generate_to_rkllm(data, model_name):
     _prompt_text(data)
+    _text_field(data, "system", "system")
+    _check_images(data, "images")
     stream = _request_stream(data, default=True)
     # A model that does not exist goes on to the handler, so the request gets an error
     if _keep_alive_is_zero(data) and _has_no_prompt(data) and os.path.isdir(_model_dir(model_name)):
@@ -1866,6 +1900,16 @@ def _generate_to_rkllm(data, model_name):
 
 
 def _chat_to_rkllm(data, model_name):
+    messages = data.get("messages")
+    if messages is not None:
+        if not isinstance(messages, list):
+            raise ApiError(400, "messages must be a list", type="invalid_request_error", param="messages")
+        _check_messages(messages)
+        for message in messages:
+            message["content"] = _text_field(message, "content", "messages")
+    # `system` and `images` beside the messages are extensions of rkllama
+    _text_field(data, "system", "system")
+    _check_images(data, "images")
     stream = _request_stream(data, default=True)
     # As in _generate_to_rkllm
     if _keep_alive_is_zero(data) and _has_no_messages(data) and os.path.isdir(_model_dir(model_name)):
@@ -1916,10 +1960,20 @@ def _chat_completions_to_rkllm(data, model_name):
     messages = data.get('messages')
     if not isinstance(messages, list) or not messages:
         raise ApiError(400, "Missing messages", type="invalid_request_error", param="messages")
-    # A string or null, for a message of any role (Ollama openai/openai.go, Message)
+    _check_messages(messages)
     for message in messages:
-        if isinstance(message, dict) and not isinstance(message.get('reasoning'), (str, type(None))):
+        # A string or null, for a message of any role (Ollama openai/openai.go, Message)
+        if not isinstance(message.get('reasoning'), (str, type(None))):
             raise ApiError(400, "reasoning must be a string", type="invalid_request_error", param="messages")
+        # The content is only optional if the message has tool calls, also an empty list of them
+        # (Ollama openai/openai.go, FromChatRequest). An object is not checked: the converter reads
+        # one image part from it
+        content = message.get('content')
+        if not isinstance(content, (str, list, dict)):
+            if message.get('tool_calls') is None:
+                kind = {type(None): "<nil>", bool: "bool"}.get(type(content), "float64")
+                raise ApiError(400, f"invalid message content type: {kind}", type="invalid_request_error", param="messages")
+            message['content'] = ""
     _parse_tool_call_arguments(messages)
     think = _think_from_reasoning(data)
     stream = _request_stream(data, default=False)

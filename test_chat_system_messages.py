@@ -14,6 +14,7 @@ U2 = {"role": "user", "content": "U2"}
 PARTS = [{"type": "text", "text": "P1"}, {"type": "text", "text": "P2"}]
 EMPTY_PARTS = [{"type": "text", "text": ""}]
 paths = pytest.mark.parametrize("path", CHAT_PATHS)
+V1 = "/v1/chat/completions"         # only this route accepts a list of parts
 
 
 def system(content):
@@ -31,30 +32,39 @@ def chat(server, monkeypatch, path, messages, **body):
     (["A", "A"], "A\n\nA"),
     (["A", ""], "A"),
     (["", "B"], "B"),
-    (["A", None], "A"),
+    (["", ""], ""),
+], ids=["two", "equal", "later-empty", "first-empty", "both-empty"])
+def test_system_messages_are_joined_in_front(server, monkeypatch, tmp_path, path, contents, expected):
+    _assert_joined(server, monkeypatch, tmp_path, path, contents, expected)
+
+
+@pytest.mark.parametrize("contents, expected", [
     (["A", EMPTY_PARTS], "A"),
     ([PARTS, "B"], "P1\n\nP2\n\nB"),
     (["A", PARTS], "A\n\nP1\n\nP2"),
     ([PARTS, ""], PARTS),
-    (["", ""], ""),
-], ids=["two", "equal", "later-empty", "first-empty", "later-null", "later-empty-parts", "parts-first", "parts-later",
-        "parts-and-empty", "both-empty"])
-def test_system_messages_are_joined_in_front(server, monkeypatch, tmp_path, path, contents, expected):
+], ids=["later-empty-parts", "parts-first", "parts-later", "parts-and-empty"])
+def test_v1_system_messages_with_parts_are_joined_in_front(server, monkeypatch, tmp_path, contents, expected):
+    _assert_joined(server, monkeypatch, tmp_path, V1, contents, expected)
+
+
+def _assert_joined(server, monkeypatch, tmp_path, path, contents, expected):
     _modelfile(server, tmp_path, "default")
     first, later = contents
     assert chat(server, monkeypatch, path, [system(first), U1, A1, system(later), U2]) == (expected, [U1, A1, U2])
 
 
-@paths
-@pytest.mark.parametrize("content", ["A", "", None, PARTS, EMPTY_PARTS], ids=["text", "empty", "null", "parts", "empty-parts"])
+@pytest.mark.parametrize("path, content", [(path, text) for path in CHAT_PATHS for text in ("A", "")]
+                         + [(V1, PARTS), (V1, EMPTY_PARTS)])
 def test_one_system_message_keeps_its_content(server, monkeypatch, tmp_path, path, content):
     _modelfile(server, tmp_path, "default")
     assert chat(server, monkeypatch, path, [system(content), U1]) == (content, [U1])
 
 
-@paths
-@pytest.mark.parametrize("content, expected", [("B", f"{DEFAULT}\n\nB"), ("", DEFAULT), (PARTS, f"{DEFAULT}\n\nP1\n\nP2")],
-                         ids=["text", "empty", "parts"])
+@pytest.mark.parametrize("path, content, expected", [
+    *((path, *case) for path in CHAT_PATHS for case in (("B", f"{DEFAULT}\n\nB"), ("", DEFAULT))),
+    (V1, PARTS, f"{DEFAULT}\n\nP1\n\nP2"),
+])
 def test_the_default_comes_before_a_system_message_that_is_not_the_first(server, monkeypatch, tmp_path, path, content, expected):
     _modelfile(server, tmp_path, "default")
     assert chat(server, monkeypatch, path, [U1, A1, system(content), U2]) == (expected, [U1, A1, U2])
@@ -85,5 +95,5 @@ def test_a_part_without_text_is_logged_when_system_messages_are_joined(server, m
     _modelfile(server, tmp_path, "empty")
     image = {"type": "image_url", "image_url": {"url": "x"}}
     messages = [system("A"), U1, A1, system([{"type": "text", "text": "B"}, image]), U2]
-    assert chat(server, monkeypatch, "/api/chat", messages)[0] == "A\n\nB"
+    assert chat(server, monkeypatch, V1, messages)[0] == "A\n\nB"
     assert "Dropped 1 parts without text from the system messages of a chat" in caplog.text
