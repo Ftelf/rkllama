@@ -153,9 +153,10 @@ def wait_for_worker_message(parent_pipe, timeout, check_ready=False):
     the worker sent.
 
     Without ``check_ready``, a ready message ends the wait with no check of the client socket. A
-    non-stream request reads one message per token, and these can come faster than
-    FIRST_MESSAGE_POLL_SLICE, so it needs ``check_ready`` to see a client that left. The client that
-    left then wins over a ready message: an error message of the worker is not read and not logged."""
+    non-stream request reads one message per token, or per text of an embed request. These can come
+    faster than FIRST_MESSAGE_POLL_SLICE, so it needs ``check_ready`` to see a client that left. The
+    client that left then wins over a ready message: an error message of the worker is not read and not
+    logged."""
     client = _client_socket()
     if client is None:
         return WAIT_MESSAGE if parent_pipe.poll(timeout) else WAIT_TIMEOUT
@@ -1403,7 +1404,8 @@ class EmbedEndpointHandler(EndpointHandler):
         of texts, which run one after the other. If one text fails, the whole request fails: the
         vectors so far are dropped, and the later texts do not run. A text that is too long with
         ``truncate`` off, a context without room for a text, a worker error, a worker timeout, a vector
-        with NaN or Inf and ``dimensions`` above the length of the vector raise ApiError.
+        with NaN or Inf, ``dimensions`` above the length of the vector and a client that left raise
+        ApiError.
 
         ``normalize`` scales each vector to an L2 norm of 1. ``dimensions`` above 0 and below the length
         of the vector cuts each vector to its first ``dimensions`` values and scales the result again
@@ -1457,23 +1459,29 @@ class EmbedEndpointHandler(EndpointHandler):
             
             parent_pipe = variables.worker_manager_rkllm.embedding(model_name, input, None, options, request_id=trace.id)
 
-            timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
-
-            if parent_pipe.poll(timeout):
+            try:
+                timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
+                waited = wait_for_worker_message(parent_pipe, timeout, check_ready=True)
+                if waited == WAIT_CLIENT_GONE:
+                    parent_pipe.request_abort()
+                    trace.set_outcome(CLIENT_GONE)
+                    logger.info(f"The client of model {model_name} disconnected {time.time() - start_time:.1f} s into an "
+                                f"embed request, after {len(all_embeddings)} of {len(all_inputs)} texts: request "
+                                f"aborted (a running embedding still finishes on the NPU)")
+                    raise ApiError(CLIENT_GONE_STATUS, "The client disconnected before the answer was complete.")
+                if waited == WAIT_TIMEOUT:
+                    parent_pipe.request_abort()
+                    trace.set_outcome(TIMED_OUT)
+                    logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
+                    raise worker_timeout_error(model_name, timeout)
                 try:
                     last_embeddings = parent_pipe.recv()
                 except (EOFError, OSError) as e:
                     trace.set_outcome(WORKER_DEAD)
                     logger.error(f"The worker of model {model_name} closed the connection without a result: {e!r}")
                     raise ApiError(500, WORKER_CLOSED_MESSAGE) from e
-            else:
-                parent_pipe.request_abort()
-                trace.set_outcome(TIMED_OUT)
-                logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
+            finally:
                 parent_pipe.close()
-                raise worker_timeout_error(model_name, timeout)
-
-            parent_pipe.close()
 
             worker_error = worker_error_message(last_embeddings)
             if worker_error is not None:
