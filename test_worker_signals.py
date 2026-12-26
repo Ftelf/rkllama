@@ -1,5 +1,6 @@
 """Only a forked child inherits the SIGTERM handler of the server, so the test asks for the fork start
 method, which macOS does not use by default."""
+import atexit
 import gc
 import multiprocessing
 import queue
@@ -23,15 +24,15 @@ def _fresh_worker_module():
 @pytest.fixture
 def env(monkeypatch):
     """A WorkerManager from the real __init__, which sets the SIGTERM handler, without the kill of
-    orphans and the monitor thread. It is emptied at the end, because its atexit handler stops the
-    workers that are left."""
+    orphans and the monitor thread. Its atexit handler is removed at the end, because it kills
+    all child processes of pytest."""
     FakeRKLLM, worker_mod = _fresh_worker_module()
     saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
     monkeypatch.setattr(worker_mod, "_kill_orphaned_workers", lambda: None)
     monkeypatch.setattr(worker_mod.WorkerManager, "start_models_monitor", lambda self, interval=60: None)
     manager = worker_mod.WorkerManager()
     yield types.SimpleNamespace(FakeRKLLM=FakeRKLLM, worker_mod=worker_mod, manager=manager)
-    manager.workers.clear()
+    atexit.unregister(manager.stop_all)
     for sig, handler in saved.items():
         signal.signal(sig, handler)
 

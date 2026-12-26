@@ -168,7 +168,7 @@ def test_a_kill_that_raises_does_not_stop_the_unload_of_the_other_models(env, mo
 
     monkeypatch.setattr(process, "kill", denied)
 
-    env.manager.stop_all()
+    env.manager.stop_all(reason="api")
 
     assert "Failed to kill worker a: kill denied" in _worker_logs(caplog, logging.ERROR)
     assert closed == [True]

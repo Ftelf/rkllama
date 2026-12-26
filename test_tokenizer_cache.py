@@ -1,3 +1,4 @@
+import atexit
 import importlib.util
 import signal
 import sys
@@ -13,8 +14,7 @@ from test_worker_pipe_guard import _install_fakes, _load_worker_module
 @pytest.fixture
 def env(monkeypatch):
     """A real WorkerManager without its effects on the host. Its constructor replaces two signal
-    handlers and registers stop_all for the exit, so the teardown restores the handlers and removes
-    the workers."""
+    handlers and registers stop_all for the exit, so the teardown undoes both."""
     _install_fakes()
     worker_mod = _load_worker_module()
     saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
@@ -23,7 +23,7 @@ def env(monkeypatch):
     monkeypatch.setattr(worker_mod, "get_model_size", lambda model_name: 0)
     manager = worker_mod.WorkerManager()
     yield types.SimpleNamespace(worker_mod=worker_mod, manager=manager)
-    manager.workers.clear()
+    atexit.unregister(manager.stop_all)
     for sig, handler in saved.items():
         signal.signal(sig, handler)
 

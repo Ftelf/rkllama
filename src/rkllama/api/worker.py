@@ -100,6 +100,25 @@ def _kill_orphaned_workers():
         )
     logger.info("Reaped %d orphaned worker(s) from previous run", len(gone))
 
+
+def _kill_child_processes():
+    """Kill all processes that this server started and wait until they are gone, at most
+    KILL_EXIT_WAIT_SECONDS. A load that runs in another thread can start a new process in this time, so
+    the search repeats until it finds none. Returns the processes that are still alive."""
+    deadline = time.monotonic() + KILL_EXIT_WAIT_SECONDS
+    alive = set()
+    # children() does not find a process whose parent is already gone, so `alive` stays in the set
+    while alive := alive.union(psutil.Process().children(recursive=True)):
+        for process in alive:
+            try:
+                process.kill()
+            except psutil.Error:
+                pass  # it is gone, or it stays in `alive`
+        alive = set(psutil.wait_procs(alive, timeout=0.1)[1])
+        if time.monotonic() >= deadline:
+            break
+    return alive
+
 from datetime import datetime, timedelta
 from.model_utils import context_length_from_options, get_model_size, get_encoder_model_path, get_property_modelfile, is_rkllm_model, is_gguf_model, get_rknn_onnx_files_from_model
 from .classes import *
@@ -126,7 +145,6 @@ WORKER_TASK_INFERENCE = "INFERENCE"
 WORKER_TASK_VISION_ENCODER = "VISION_ENCODER"
 WORKER_TASK_FINISHED = "<RKLLM_TASK_FINISHED>"
 WORKER_TASK_ERROR = "<RKLLM_TASK_ERROR>"
-WORKER_TASK_ABORT_INFERENCE = "ABORT"
 # Sent on the pipe of a request, not on the task queue: aborts the task of that request only
 WORKER_TASK_ABORT_REQUEST = "ABORT_REQUEST"
 WORKER_TASK_CLEAR_CACHE = "CLEAR_CACHE"
@@ -209,11 +227,10 @@ def _reopen_inherited_streams():
 def _reset_inherited_signal_handlers():
     """Replace the SIGTERM and SIGINT handlers that a worker inherits from WorkerManager.
 
-    The inherited handler runs stop_all() on the child's copy of the workers dict. That sends
-    ABORT and UNLOAD to the shared task queues of the other loaded models. The parent sends
-    SIGTERM to a child after a failed model load or an image generation, and the child must
-    only exit. SIGINT is ignored, because Ctrl+C also reaches the child, and the parent stops
-    its workers itself.
+    The inherited handler shuts down a server, and Python runs it only after a native call, for
+    example a model load, returns. The parent sends SIGTERM to a child after a failed model load or
+    an image generation, and the child must exit at once. SIGINT is ignored, because Ctrl+C also
+    reaches the child, and the parent kills its workers itself.
 
     In a process that is not a multiprocessing child (tests) it does nothing."""
     if parent_process() is None:
@@ -466,10 +483,6 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
 
                 break
             
-            elif task == WORKER_TASK_ABORT_INFERENCE:
-                logger.info(f"Aborting inference for model {name}...")
-                model_rkllm.abort()
-
             elif task == WORKER_TASK_CLEAR_CACHE:
                 logger.info(f"Clearing KV cache for model {name}...")
                 model_rkllm.clear_cache()
@@ -812,9 +825,6 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
                     
                 break
             
-            elif task == WORKER_TASK_ABORT_INFERENCE:
-                continue
-
             elif task in [WORKER_TASK_GENERATE_SPEECH, WORKER_TASK_GENERATE_TRANSCRIPTION, WORKER_TASK_GENERATE_TRANSLATION]:
                 
                 logger.info(f"Checking the task to execute for model {name}...")
@@ -966,6 +976,10 @@ class TrackedConnection:
             logger.debug(f"Could not send the abort of request {self.request_id}: {e}")
 
     def _release_once(self):
+        # The release calls datetime.now(). While Python 3.13.5 exits, this call ends the process with
+        # SIGSEGV
+        if sys.is_finalizing():
+            return
         release, self._release = self._release, None
         if release is not None:
             release()
@@ -1031,11 +1045,15 @@ class WorkerManager:
         self.start_models_monitor()
 
     def _handle_shutdown_signal(self, signum, frame):
-        logger.info("Received signal %s, stopping all workers...", signum)
+        logger.info("Received signal %s, killing all child processes...", signum)
         try:
             self.stop_all()
+        except Exception:
+            logger.exception("The kill of the child processes failed")
         finally:
-            sys.exit(0)
+            # Not sys.exit(): the exit hook of multiprocessing waits without a limit for a process that
+            # a load just started, and for a task that nobody reads from the queue of a dead worker
+            os._exit(0)
 
     def start_models_monitor(self, interval=60):
         def execute():
@@ -1691,9 +1709,6 @@ class WorkerManager:
                 if self._is_rknn_worker(worker.worker_model_info):
                     task_queue.put((None, WORKER_TASK_UNLOAD_MODEL, None))
                 else:
-                    # The worker reads its queue only between runs, so the abort task does not stop a
-                    # running one
-                    task_queue.put((None, WORKER_TASK_ABORT_INFERENCE, None, None, None, None))
                     task_queue.put((None, WORKER_TASK_UNLOAD_MODEL, None, None, None, None))
             except Exception as e:
                 logger.warning(f"Could not send unload command to worker {model_name}: {e}")
@@ -1734,14 +1749,26 @@ class WorkerManager:
         """Unload all models. For the reason "api", wait for the running requests of each model before
         its stop (unload_when_idle). All these waits share one deadline,
         max_seconds_waiting_worker_response after the call. The stops also use up this time, but a
-        stop can run past the deadline."""
+        stop can run past the deadline.
+
+        For a shutdown, kill all child processes at once, as Ollama does (server/sched.go,
+        unloadAllRunners, and llm/llama_server.go, stopProcess). This takes no lock, because a running
+        load holds self._load_lock until its end."""
         if reason == "api":
             deadline = time.monotonic() + self._domain_wait_timeout()
             for model_name in list(self.workers.keys()):
                 self.unload_when_idle(model_name, reason=reason, timeout=max(0.0, deadline - time.monotonic()))
             return
         for model_name in list(self.workers.keys()):
-            self.stop_worker(model_name, reason=reason)
+            logger.info("Unloading model %s (reason: %s)", clean(model_name), reason)
+        alive = _kill_child_processes()
+        if alive:
+            logger.warning(
+                "Child process(es) pid=%s still alive %d s after SIGKILL. They keep their memory and their NPU domain.",
+                ", ".join(str(process.pid) for process in alive), KILL_EXIT_WAIT_SECONDS,
+            )
+        else:
+            logger.info("All child processes are gone.")
 
 
     def clear_cache_worker(self, model_name):

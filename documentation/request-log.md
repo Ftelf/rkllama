@@ -65,6 +65,18 @@ Unloading model qwen2.5:3b (reason: idle)
 
 If the process survives SIGKILL, an ERROR line with its process id replaces the `stopped` line. After the reason `dead worker`, there is no `stopped` line.
 
+At SIGTERM or SIGINT (`docker stop`, Ctrl+C), rkllama kills all its child processes at once, also those with a running answer and those that still load a model. There is no unload task and no grace period. The log has one `Unloading model` line with the reason `shutdown` for each loaded model, and one line for all processes instead of the `stopped` lines:
+
+```
+Received signal 15, killing all child processes...
+Unloading model qwen2.5:3b (reason: shutdown)
+All child processes are gone.
+```
+
+Running requests and loads can add their own ERROR lines after `Received signal`. These lines come from the kill and are not a crash, and the exit code in them can be `None`.
+
+If a process is still alive after 5 s, a WARNING line with its process id replaces the last line, and the server ends.
+
 Reasons: `idle` (not used for `max_minutes_loaded_in_memory`, counted from the end of its last request; a model with a running request is never unloaded for being idle), `slot` (all NPU domains taken, least recently used idle model evicted), `memory` (not enough RAM or RKNN memory; a model with a running request is not evicted), `dead worker` (the worker process had died), `shutdown` (server stopping), `api` (unload, delete, or a `generate` or `chat` request without text and with `keep_alive` 0; it waits for the model's running requests, up to `max_seconds_waiting_worker_response`, then stops the model anyway and logs a warning), `prefill drop` (the client of a chat or completion request left before the first token, and its prompt has at least `prefill_drop_kill_min_tokens` tokens; the worker is killed without waiting: the kill logs `Killing worker <model> without waiting (reason: prefill drop).` at INFO, and after the lines of the unload one line names the request id, the prompt's token count and the key: `request <id>: the client of model <model> left before the first token of a prompt of <n> tokens (prefill_drop_kill_min_tokens=<key>): killed its worker (unload reason: prefill drop)`. If another request runs or waits on the model, or the model was unloaded or loaded again meanwhile, the worker is not killed, and that line ends instead with `: its worker was not killed, because another request runs or waits on the model, or the model was unloaded or loaded again meanwhile`). A load is logged by the existing `Worker for model <model> created and running...` line.
 
 ## Not covered

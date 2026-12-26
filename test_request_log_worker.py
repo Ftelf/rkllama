@@ -190,7 +190,6 @@ def test_pipe_closed_without_a_result_is_worker_gone():
 @pytest.mark.parametrize("call, reason", [
     (lambda m: m.stop_worker("m", reason="api"), "api"),
     (lambda m: m.stop_worker("m"), "unspecified"),
-    (lambda m: m.stop_all(), "shutdown"),
     (lambda m: m.stop_all(reason="api"), "api"),
 ])
 def test_unload_logs_its_reason_once(manager_env, caplog, monkeypatch, call, reason):
