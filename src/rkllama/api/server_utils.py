@@ -638,6 +638,15 @@ class EndpointHandler:
         return f"{short_hash}_{message_count}"
     
 
+def _set_id_and_index(tool_calls):
+    """Gives each call of an answer an ``id`` and its ``function.index`` in place (Ollama
+    server/routes.go, toolCallId, and tools/tools.go, Parser). ``function`` can hold an index that the
+    model wrote."""
+    for index, call in enumerate(tool_calls):
+        call["id"] = f"call_{os.urandom(4).hex()}"
+        call["function"]["index"] = index
+
+
 class ChatEndpointHandler(EndpointHandler):
     @staticmethod
     def format_streaming_chunk(model_name, token, is_final=False, metrics=None, tool_calls=None, thinking=None):
@@ -931,6 +940,7 @@ class ChatEndpointHandler(EndpointHandler):
                         tool_calls = False
                         yield from flush()
                     elif tools and tool_calls:
+                        _set_id_and_index(json_tool_calls)
                         # The held text beside the calls is dropped
                         chunk_tool_call = cls.format_streaming_chunk(model_name=model_name, token=json_tool_calls, tool_calls=tool_calls)
                         yield f"{json.dumps(chunk_tool_call)}\n"
@@ -1043,6 +1053,7 @@ class ChatEndpointHandler(EndpointHandler):
             complete_text = json_or_unchanged(model_name, complete_text, format_spec)
         
         if tool_calls:
+           _set_id_and_index(tool_calls)
            format_data = {
                    "format_type" : "json",
                    "parsed": "",

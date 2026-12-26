@@ -10,7 +10,7 @@ import pytest
 from test_answer_at_route import MODEL, ROUTES, _answer, _request, _route
 from test_gguf_proxy_busy import FakeRequest
 from test_request_log import ScriptedManager, chat, sm  # noqa: F401
-from test_tool_calls import JSON_CALL, PARIS_CALL, WEATHER_TOOLS, fu  # noqa: F401
+from test_tool_calls import JSON_CALL, PARIS_CALL, WEATHER_TOOLS, fu, without_id_and_index  # noqa: F401
 
 NESTED = '{"user": {"address": {"city": "Brno"}}, "id": 1}'
 LIST = '[{"a": 1}, {"a": 2}]'
@@ -109,7 +109,8 @@ def test_the_json_search_leaves_out_the_thinking(sm):
 def test_an_answer_with_a_tool_call_is_not_searched(sm, caplog):
     manager = ScriptedManager([JSON_CALL], "finished")
     message = json.loads(chat(sm, manager, False, tools=WEATHER_TOOLS, format_spec="json")[0].get_data())["message"]
-    assert (message["content"], message["tool_calls"], format_lines(caplog)) == ("", PARIS_CALL, [])
+    assert (message["content"], format_lines(caplog)) == ("", [])
+    assert without_id_and_index(message["tool_calls"]) == PARIS_CALL
 
 
 @pytest.mark.parametrize("before, part, after, format_spec", [

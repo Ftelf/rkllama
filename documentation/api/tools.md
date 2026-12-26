@@ -64,7 +64,9 @@ When a model decides to call a tool, the response includes `tool_calls`:
     "content": "",
     "tool_calls": [
       {
+        "id": "call_3f9a2c71",
         "function": {
+          "index": 0,
           "name": "get_current_weather",
           "arguments": {
             "location": "Paris, FR",
@@ -163,7 +165,7 @@ Paris
 ```
 
 RKLLama returns this as the same `tool_calls` entry as the JSON form:
-`{"function": {"name": "get_weather", "arguments": {"city": "Paris"}}}`.
+`{"id": "call_9b1c4e7a", "function": {"index": 0, "name": "get_weather", "arguments": {"city": "Paris"}}}`.
 
 - **Grammar**: a block counts only when it holds exactly one `<function=NAME>`, then zero or more `<parameter=NAME>VALUE</parameter>` separated only by whitespace, then `</function>`. A block whose text starts with `<function=` is read by the XML parser only; every other block by the JSON parser.
 - **Values** are text. A string value loses exactly one leading and one trailing line break, `\n` or `\r\n` (the model writes the value on its own line); other whitespace is kept.
@@ -196,13 +198,17 @@ Models can call multiple tools in a single response:
     "role": "assistant",
     "tool_calls": [
       {
+        "id": "call_0a1b2c3d",
         "function": {
+          "index": 0,
           "name": "get_weather",
           "arguments": {"location": "Paris"}
         }
       },
       {
+        "id": "call_7e2f4b9c",
         "function": {
+          "index": 1,
           "name": "get_time",
           "arguments": {"timezone": "Europe/Paris"}
         }
@@ -216,11 +222,11 @@ Models can call multiple tools in a single response:
 
 This section is about `.rkllm` models. For a `.gguf` model, llama-server makes the answer and reads the request.
 
-With and without a stream, each tool call has an `id` (`call_...`), `type: "function"`, an `index` that counts from 0, and `function.arguments` as a string that holds a JSON object. Ollama has the same fields. OpenAI has `index` only in a stream. On `/api/chat`, `arguments` is an object.
+With and without a stream, each tool call has an `id` (`call_...`), `type: "function"`, an `index` that counts from 0, and `function.arguments` as a string that holds a JSON object. Ollama has the same fields. OpenAI has `index` only in a stream. On `/api/chat`, `index` is inside `function`, `arguments` is an object, and there is no `type`.
 
 ```json
 {
-  "id": "call_0a1b2c",
+  "id": "call_0a1b2c3d",
   "type": "function",
   "index": 0,
   "function": {
@@ -233,7 +239,7 @@ With and without a stream, each tool call has an `id` (`call_...`), `type: "func
 In the next request, send the message with the calls back unchanged. Then send one message for each call, with the role `tool`, the `id` of the call as `tool_call_id`, and the result as `content`:
 
 ```json
-{"role": "tool", "tool_call_id": "call_0a1b2c", "content": "18 degrees, sunny"}
+{"role": "tool", "tool_call_id": "call_0a1b2c3d", "content": "18 degrees, sunny"}
 ```
 
 rkllama gives the arguments to the chat template as an object, as Ollama does. Arguments that are neither a JSON object nor a string that holds one answer **HTTP 400** `invalid tool call arguments`, before the model loads. Ollama refuses an object that is not in a string.

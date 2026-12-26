@@ -396,7 +396,9 @@ Quand un modèle appelle un outil, la réponse inclut `tool_calls` :
     "content": "",
     "tool_calls": [
       {
+        "id": "call_3f9a2c71",
         "function": {
+          "index": 0,
           "name": "obtenir_meteo_actuelle",
           "arguments": {
             "lieu": "Paris, FR",

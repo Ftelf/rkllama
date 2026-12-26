@@ -196,7 +196,9 @@ Tool calls return the standard Ollama format:
     "content": "",
     "tool_calls": [
       {
+        "id": "call_3f9a2c71",
         "function": {
+          "index": 0,
           "name": "get_weather",
           "arguments": {
             "location": "Tokyo"

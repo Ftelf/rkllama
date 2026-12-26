@@ -601,8 +601,10 @@ def test_the_tool_calls_that_v1_sent_are_accepted_when_they_come_back(server, ma
     format_utils = _load_format_utils(monkeypatch)
     written = [{"a": "é"}, '{"a": 1}', None, "Paris", [1], {"a": float("nan")}]
     text = "".join(json.dumps({"name": "f", "arguments": arguments}) for arguments in written)
+    tool_calls = format_utils.get_tool_calls(text)
+    _server_utils(monkeypatch, [])._set_id_and_index(tool_calls)
     answer = format_utils.ollama_chat_to_openai_v1_chat_completion(
-        {"message": {"role": "assistant", "content": "", "tool_calls": format_utils.get_tool_calls(text)}})
+        {"message": {"role": "assistant", "content": "", "tool_calls": tool_calls}})
     message = answer["choices"][0]["message"]
     calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions", {"model": "m", "messages": [message]})
     server.chat_ollama()
