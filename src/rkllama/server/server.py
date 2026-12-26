@@ -1820,8 +1820,8 @@ def _embed_encoding_format(data):
     return encoding_format.lower() or "float"
 
 
-def _openai_to_ollama_stream(lines, reshape=lambda chunk: chunk):
-    converter = OpenAIToOllamaStreamConverter()
+def _openai_to_ollama_stream(lines, model_name, reshape=lambda chunk: chunk):
+    converter = OpenAIToOllamaStreamConverter(model_name)
     for line in lines:
         for chunk in converter.process_line(line):
             yield json.dumps(reshape(chunk))
@@ -1996,8 +1996,9 @@ def _chat_to_llama_server(data, model_name):
     if _has_no_messages(data):
         return Exchange(data, empty_answer=lambda done_reason: ollama_empty_answer(model_name, done_reason, is_chat=True),
                         unload=unload)
+    convert = _openai_to_ollama_stream if stream else openai_to_ollama_response
     return Exchange(ollama_to_openai_chat(dict(data, stream=stream)), stream=stream,
-                    answer=_openai_to_ollama_stream if stream else openai_to_ollama_response)
+                    answer=lambda upstream: convert(upstream, model_name))
 
 
 def _generate_to_llama_server(data, model_name):
@@ -2014,8 +2015,8 @@ def _generate_to_llama_server(data, model_name):
 
     def answer(upstream):
         if stream:
-            return _openai_to_ollama_stream(upstream, ollama_chat_to_generate)
-        return ollama_chat_to_generate(openai_to_ollama_response(upstream))
+            return _openai_to_ollama_stream(upstream, model_name, ollama_chat_to_generate)
+        return ollama_chat_to_generate(openai_to_ollama_response(upstream, model_name))
 
     return Exchange(ollama_to_openai_chat(dict(data, messages=[message], tools=None, stream=stream)), stream=stream,
                     answer=answer)
@@ -2042,7 +2043,7 @@ class RouteTranslators:
     """The translators of one route, one for each backend: (client body, model name) -> Exchange. They
     run before the model loads, so they can raise an ApiError 400."""
     rkllm: Callable
-    # The proxy sets the `model` of the body to the name of the .gguf file
+    # The proxy sets the `model` of the body to the model name
     llama_server: Callable
     # Endpoint of llama-server that gets the body
     upstream_path: str
@@ -2132,11 +2133,9 @@ def forward_request_to_llama_cpp_worker(request):
     if exchange.unload:
         return _unload_answer(model_name, exchange.empty_answer)
 
-    gguf_path = get_gguf_model_path(model_name)
-    if gguf_path is None:
+    if get_gguf_model_path(model_name) is None:
         raise ApiError(500, f"No model file found in '{model_name}' directory")
-    gguf_full_path = Path(gguf_path)
-    data = dict(exchange.body, model=gguf_full_path.name)
+    data = dict(exchange.body, model=model_name)
 
     from rkllama.api.server_utils import load_and_begin_request_or_error
     from rkllama.api.format_utils import ollama_stream_error_to_openai, OPENAI_STREAM_DONE

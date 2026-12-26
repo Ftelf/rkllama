@@ -353,7 +353,7 @@ rkllama sends these requests to the llama-server of the model and returns the an
 - As in Ollama, an embed request without its text (missing, `null` or empty) loads the model and answers **HTTP 200** with an empty `embeddings` or `embedding` list.
 - `/api/embed` and `/api/embeddings`: the model must run with embeddings on. See "Embeddings with a .gguf model" in the README. Without it, the answer is **HTTP 501**, and `error` is the message of llama-server (`This server does not support embeddings. ...`).
 - An error of llama-server has the shape of the API that the client used. See "Errors of llama-server (.gguf models)".
-- `truncate`, `dimensions`, `encoding_format`, `options` and `keep_alive` have no effect on a `/api/embed` or `/api/embeddings` request for a `.gguf` model. On `/v1/embeddings`, rkllama replaces `model` with the name of the model file and sends all other fields to llama-server unchanged. The section "Embedding input longer than the context" applies to `.rkllm` models only.
+- `truncate`, `dimensions`, `encoding_format`, `options` and `keep_alive` have no effect on a `/api/embed` or `/api/embeddings` request for a `.gguf` model. On `/v1/embeddings`, rkllama removes the namespace from `model` and sends all other fields to llama-server unchanged. The section "Embedding input longer than the context" applies to `.rkllm` models only.
 
 ## System prompt
 

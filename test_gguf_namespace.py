@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from test_gguf_generate_embed import BASE_URL, LlamaServerAnswer, _completion, _embeddings, proxy
+from test_gguf_generate_embed import BASE_URL, LlamaServerAnswer, _chunk, _completion, _embeddings, proxy
 from test_gguf_proxy_busy import PORT, FakeRequest
 from test_model_path_containment_reads import MODEL_ROUTES
 from test_worker_pipe_guard import SRC
@@ -31,11 +31,15 @@ def ask(proxy, monkeypatch, tmp_path):
     def call(path, body):
         def fake_post(url, json=None, **kwargs):
             proxy.sent.append((url, json))
-            return LlamaServerAnswer(_embeddings([1.0]) if url.endswith("/embeddings") else _completion(content="hi"))
+            return LlamaServerAnswer(_embeddings([1.0]) if url.endswith("/embeddings") else _completion(content="hi"),
+                                     chunks=[_chunk(content="hi"), _chunk("stop")])
 
         monkeypatch.setattr(proxy.server.requests, "post", fake_post)
         monkeypatch.setattr(proxy.server, "request", FakeRequest(path, {"model": "library/m", "stream": False, **body}))
-        content, status = getattr(proxy.server, ROUTE_OF[path])()
+        answer = getattr(proxy.server, ROUTE_OF[path])()
+        if body.get("stream"):
+            return [json.loads(line) for line in answer.response]
+        content, status = answer
         assert status == 200
         return content
 
@@ -47,10 +51,18 @@ def test_a_namespaced_gguf_model_is_proxied_as_the_model(ask, proxy, path, body)
     content = ask(path, body)
 
     sent = [(url, sent_body["model"]) for url, sent_body in proxy.sent]
-    assert sent == [(BASE_URL + UPSTREAM.get(path, "/v1/chat/completions"), "weights.gguf")]
+    assert sent == [(BASE_URL + UPSTREAM.get(path, "/v1/chat/completions"), "m")]
     assert (proxy.manager.begin_calls, proxy.manager.busy) == (1, {"m": 0})
-    if path == "/api/embed":
+    if path in ("/api/generate", "/api/chat", "/api/embed"):
         assert content["model"] == "m"
+
+
+@pytest.mark.parametrize("path, body", [("/api/generate", {"prompt": "Hi"}), ("/api/chat", {"messages": [{"role": "user", "content": "Hi"}]})])
+def test_each_line_of_a_stream_has_the_name_without_the_namespace(ask, path, body):
+    lines = ask(path, {**body, "stream": True})
+
+    assert lines[-1]["done"] is True
+    assert {line["model"] for line in lines} == {"m"}
 
 
 @pytest.mark.parametrize("path", ["/api/generate", "/api/chat", "/api/embed", "/api/embeddings"])

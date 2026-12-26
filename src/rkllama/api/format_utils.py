@@ -1457,8 +1457,8 @@ class OpenAIToOllamaStreamConverter:
     ToolCallFunctionArguments), so the pieces of a call stay here until the finish_reason tool_calls.
     If it does not come, they are lost silently."""
 
-    def __init__(self):
-        self.model = None
+    def __init__(self, model):
+        self.model = model
         self.created = None
 
         self.tool_calls = {}
@@ -1517,7 +1517,6 @@ class OpenAIToOllamaStreamConverter:
         except Exception:
             return []
 
-        self.model = chunk.get("model", self.model)
         self.created = chunk.get("created", self.created)
 
         choices = chunk.get("choices")

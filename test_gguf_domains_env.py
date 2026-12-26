@@ -141,6 +141,18 @@ def test_the_model_config_cannot_replace_the_port_the_model_and_the_cpus(launche
     assert [cmd.count(arg) for arg in ("--port", "--model", "--cpu-list", "--parallel")] == [1, 1, 1, 1]
 
 
+def test_the_model_config_cannot_replace_the_model_name_of_the_answers(launched):
+    (launched.model_dir / "config.ini").write_text(
+        "[ENV]\nLLAMA_ARG_ALIAS = other\n\n[ARGS]\nalias = other\n--alias = other\nparallel = 4\n")
+
+    _run(launched, [9])
+
+    cmd = launched.cmds[0]
+    assert cmd[cmd.index("--alias") + 1] == MODEL
+    assert [cmd.count(arg) for arg in ("--alias", "other", "--parallel")] == [1, 0, 1]
+    assert "LLAMA_ARG_ALIAS" not in launched.envs[0]
+
+
 def test_only_a_relative_file_argument_gets_the_model_folder(launched):
     (launched.model_dir / "config.ini").write_text(
         "[ARGS]\nmmproj = mmproj.gguf\nlog-file = llama.log\nmodel-draft = /drafts/a.gguf\nspec-draft-model = b.gguf\n")
