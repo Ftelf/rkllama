@@ -1,3 +1,4 @@
+import io
 import types
 
 import pytest
@@ -19,6 +20,7 @@ def launched(monkeypatch, tmp_path):
         pid = 4242
 
         def __init__(self, cmd, env=None, **kwargs):
+            self.stdout = io.StringIO()
             envs.append(env)
             cmds.append(cmd)
 
