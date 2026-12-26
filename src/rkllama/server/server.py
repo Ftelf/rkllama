@@ -1118,6 +1118,29 @@ def _think_from_reasoning(data):
     raise _invalid_reasoning(effort)
 
 
+def _format_from_response_format(data):
+    """The `format` of a /v1/chat/completions request: "json", a JSON schema, or None. As in Ollama, only
+    `response_format` sets it, and `format` has no effect on this route (Ollama openai/openai.go,
+    FromChatRequest).
+
+    Raises ApiError 400 for a wrong type. `json_schema` is checked also if `type` does not use it,
+    because Ollama decodes both fields (openai/openai.go, ResponseFormat)."""
+    response_format = data.get('response_format')
+    if response_format is None:
+        return None
+    if not isinstance(response_format, dict):
+        raise ApiError(400, "response_format must be an object", type="invalid_request_error", param="response_format")
+    format_type = _text_field(response_format, "type", "response_format").strip().lower()
+    json_schema = response_format.get('json_schema')
+    if json_schema is not None and not isinstance(json_schema, dict):
+        raise ApiError(400, "json_schema must be an object", type="invalid_request_error", param="response_format")
+    if format_type == "json_object":
+        return "json"
+    if format_type == "json_schema" and json_schema:
+        return json_schema.get('schema')
+    return None
+
+
 THINKING_TEMPLATE_MARKER = "enable_thinking"
 
 
@@ -1782,7 +1805,7 @@ def _prompt_text(data):
 
 def _text_field(fields, name, param):
     """The text in ``fields[name]``, "" if it is missing or null. Raises ApiError 400 for any other value
-    (Ollama api/types.go, GenerateRequest and Message)."""
+    (Ollama api/types.go, GenerateRequest and Message; openai/openai.go, ResponseFormat)."""
     text = fields.get(name)
     if text is None:
         return ""
@@ -1976,12 +1999,14 @@ def _chat_completions_to_rkllm(data, model_name):
             message['content'] = ""
     _parse_tool_call_arguments(messages)
     think = _think_from_reasoning(data)
+    format_spec = _format_from_response_format(data)
     stream = _request_stream(data, default=False)
     include_usage = _include_usage(data)
     _check_token_limits(data, "max_tokens", "max_completion_tokens")
     data = openai_to_ollama_chat_request(data)
     if think is not None:
         data['think'] = think
+    data['format'] = format_spec
     return Exchange(data, stream=stream,
                     answer=lambda answer: openai_answer(answer, stream, is_chat=True, include_usage=include_usage))
 

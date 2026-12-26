@@ -736,7 +736,10 @@ class ChatEndpointHandler(EndpointHandler):
             if format_instruction:
                 for i in range(len(messages) - 1, -1, -1):
                     if messages[i]["role"] == "user":
-                        messages[i]["content"] += format_instruction
+                        if isinstance(messages[i]["content"], list):
+                            messages[i]["content"].append({"type": "text", "text": format_instruction})
+                        else:
+                            messages[i]["content"] += format_instruction
                         break
         
         
