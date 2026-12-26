@@ -498,6 +498,7 @@ def ollama_chat_to_openai_v1_chat_completion(ollama_response: dict) -> dict:
         "object": "chat.completion",
         "created": created,
         "model": model,
+        "system_fingerprint": "fp_ollama",
         "choices": [choice],
         "usage": _openai_usage(ollama_response),
     }
@@ -527,6 +528,7 @@ def ollama_generate_to_openai_v1_completion(ollama_response: dict) -> dict:
         "object": "text_completion",
         "created": created,
         "model": model,
+        "system_fingerprint": "fp_ollama",
         "choices": [choice],
         "usage": _openai_usage(ollama_response)
     }
@@ -578,8 +580,8 @@ OPENAI_STREAM_DONE = "data: [DONE]\n\n"
 def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, completion_id=None, created=None, include_usage=False,
                                                          state=None):
     """``ollama_stream_lines`` can be a part of a stream. The calls for one stream then share
-    completion_id, created and state. state remembers a sent tool call, because the finish reason
-    comes in a later line."""
+    completion_id, created and state. state remembers a sent chunk and a sent tool call, because the
+    role and the finish reason depend on them (Ollama middleware/openai.go, ChatWriter)."""
     state = {} if state is None else state
     completion_id = completion_id or f"chatcmpl-{uuid.uuid4().hex}"
     created = created if created is not None else int(time.time())
@@ -601,49 +603,56 @@ def ollama_chat_stream_to_openai_chat_completions_chunks(ollama_stream_lines, co
 
         content_piece = ollama_chunk.get("message", {}).get("content", "")
         thinking = ollama_chunk.get("message", {}).get("thinking")
-        role = ollama_chunk.get("message", {}).get("role")
         tool_calls = ollama_chunk.get("message", {}).get("tool_calls")
         model = ollama_chunk.get("model", "unknown-model")
-        finish_reason = ollama_chunk.get("done_reason", None)
+        done = ollama_chunk.get("done") is True
+        first = not state.get("chunk_sent")
 
         delta = {}
         delta["content"] = content_piece
-        if role:
-            delta["role"] = role
+        if first:
+            delta["role"] = "assistant"
         if thinking:
             # Ollama's /v1 name for the thinking (openai/openai.go, Delta.Reasoning)
             delta["reasoning"] = thinking
         if tool_calls:
             delta["tool_calls"] = _openai_tool_calls(tool_calls)
             state["tool_call_sent"] = True
-        if state.get("tool_call_sent"):
-            finish_reason = _finish_reason_after_tool_call(finish_reason)
 
-        deltas = [delta]
+        pieces = [(delta, None)]
         if thinking and (content_piece or tool_calls):
             # As Ollama (openai/openai.go, ToStreamChunks): a line with thinking and an answer becomes two
-            # chunks, the reasoning first. Unlike Ollama, which sends the finish reason in a chunk with an
-            # empty delta (FinishChunk), rkllama puts it beside the last delta of its line
+            # chunks, the reasoning first
             reasoning_delta = {key: value for key, value in delta.items() if key not in ("content", "tool_calls")}
             answer_delta = {key: value for key, value in delta.items() if key not in ("role", "reasoning")}
-            deltas = [reasoning_delta, answer_delta]
+            pieces = [(reasoning_delta, None), (answer_delta, None)]
+        elif done and not (first or thinking or content_piece or tool_calls):
+            pieces = []
+        state["chunk_sent"] = True
 
-        for index, piece in enumerate(deltas):
+        if done:
+            finish_reason = ollama_chunk.get("done_reason") or "stop"
+            if state.get("tool_call_sent"):
+                finish_reason = _finish_reason_after_tool_call(finish_reason)
+            pieces.append(({}, finish_reason))
+
+        for piece, finish_reason in pieces:
             chunk = {
                 "id": completion_id,
                 "object": "chat.completion.chunk",
                 "created": created,
                 "model": model,
+                "system_fingerprint": "fp_ollama",
                 "choices": [{
                     "index": 0,
                     "delta": piece,
-                    "finish_reason": finish_reason if index == len(deltas) - 1 else None
+                    "finish_reason": finish_reason
                 }]
             }
 
             yield f"data: {json.dumps(chunk)}\n\n"
 
-        if ollama_chunk.get("done") is True:
+        if done:
             if include_usage:
                 yield f"data: {json.dumps(_openai_usage_chunk(chunk, ollama_chunk))}\n\n"
             yield OPENAI_STREAM_DONE
@@ -678,6 +687,7 @@ def ollama_generate_stream_to_openai_completions_chunks(ollama_stream_lines, com
             "object": "text_completion",
             "created": created,
             "model": model,
+            "system_fingerprint": "fp_ollama",
             "choices": [{
                 "text": content_piece,
                 "index": 0,

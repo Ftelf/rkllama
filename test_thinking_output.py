@@ -97,9 +97,9 @@ OFF_DIGESTS = {
     "plain|chat-stream-tools":
         "d6ad795b4f190cb4c1a53bc0deb858559d8b8380e15701ad20f5ec9e413dcbd6",
     "plain|v1-chat-complete-tools":
-        "3d49e998e6198b6a98b819473a3b9b02b05d75aa4678139f1741fa4c45b942df",
+        "b10f35bd9a19b40609ae001ffebb03c88b7dd7e0630367a885e8c9e7a7aa9dc2",
     "plain|v1-chat-stream-tools":
-        "0468d260fe2edf596d25db36fc275f5d7f83e641334d15bdce1b5e3c4b45235b",
+        "648ba8cc233463a06b0a6752fed7e09eae85715b95fb1ddf47d0852d62b283d6",
     "plain|chat-complete-json":
         "95b9d0df2c7bfc7facf2d2cbe3c10c37814a0670c3dac01828065e76890c2deb",
     "plain|generate-complete":
@@ -107,9 +107,9 @@ OFF_DIGESTS = {
     "plain|generate-stream":
         "a28bfc5e7e1336ff089e17890ade5b797ccac88fd23be994c12536e708db4e5b",
     "plain|v1-completion":
-        "11498bcb91aba2d720e5bcaa62e9fad1d63e5bf5ed1904e4e580abf906f005dc",
+        "4d7df5c53af009e788ba04596116fa3c14235788323d4adf819a78727d4cc91d",
     "plain|v1-completion-stream":
-        "247f3d33d008115e8fd0169bb8a0a52d439f873abdc6ea783de15749ba17d823",
+        "cb1c8e0f9c38f38682f3fdf12515e365f06af00104051730d1092cf7fca108a0",
     "plain|generate-complete-json":
         "c2b9f303cb67e4024cb06a3d1222087b0d506aeda5b1976da9520b149065539f",
     "tags-as-text|chat-complete":
@@ -121,9 +121,9 @@ OFF_DIGESTS = {
     "tags-as-text|chat-stream-tools":
         "e3f7a4907a4f5e0779f0aba43ef6827ff9d38ca243c91efe3816458901eac63f",
     "tags-as-text|v1-chat-complete-tools":
-        "a5ee4b74e1db02e8b061e7856f4a14531f6e430a8d04bfe799080d61d61384a5",
+        "74f70c74886466b9394d9af287404f1a5e3ec420572d378ee20499d4277295a0",
     "tags-as-text|v1-chat-stream-tools":
-        "76682e97717dc51108cec3280aae67f76e097feb91a0b8b985416a096fdfaeb6",
+        "afa1b5e51295b497f0888626298d09bf7f16ab47312af527b47798ad7037d2a3",
     "tags-as-text|chat-complete-json":
         "7cc7dd01936d6ab73e3e742e656cc153d3813a54298f5004da1f269a0c7c2523",
     "tags-as-text|generate-complete":
@@ -131,9 +131,9 @@ OFF_DIGESTS = {
     "tags-as-text|generate-stream":
         "fb9773cb57d1ce05a731ad14230c7ef79eea215069c92c084cee9ddb2e4ac6d4",
     "tags-as-text|v1-completion":
-        "cc911381fda3db63c2b91860a9e7b8792bf0eade2c1740dfdf5a64c809008b64",
+        "28b3494973a2bca3e796291fbb4cd067d8927dc4d06ef1bb7fe685ed667facb5",
     "tags-as-text|v1-completion-stream":
-        "391ce034b4352aa41e2231c173736bbe1a5c5cf5dccfe194c0b2530ea4a7ca01",
+        "763efef416e7b561e4a2284837032800b8de71c342479fccd1c806a6c7208693",
     "tags-as-text|generate-complete-json":
         "cb4e10a45df8e824fa19b1ae385597a0cb20029c9d27eeab6ab588897b83fa5a",
     "lone-end-think|chat-complete":
@@ -145,9 +145,9 @@ OFF_DIGESTS = {
     "lone-end-think|chat-stream-tools":
         "fded4cd940f2e2a57a5a969ca529db581d584d7d0660c608bac109dd7b2de938",
     "lone-end-think|v1-chat-complete-tools":
-        "6381e9a07409559a5aafb11e5daff3b9b98f49ab18a459fe73bd796fe83c3bd1",
+        "6c3ef301ddd00cf365378100f135cec07637cffe0dd3576d4403be32d7a08db4",
     "lone-end-think|v1-chat-stream-tools":
-        "f94d79cb82f06696f743b23905112ebeef794c497712300021b8f600a4ba201b",
+        "917d4af1ef07b464491aaf06cf3f5ea6ea2172f19f8f53f9a7db686c583c8e2f",
     "lone-end-think|chat-complete-json":
         "e717ee00165587df474eb24b39d4bf8588e07f1b64329683830523a6df807011",
     "lone-end-think|generate-complete":
@@ -155,9 +155,9 @@ OFF_DIGESTS = {
     "lone-end-think|generate-stream":
         "8dcdf17de548b9e3d20694e640953b5623ebf2061bf6794faf8291ec83340a9f",
     "lone-end-think|v1-completion":
-        "d3b128fcde103963968c0d0671272b3fac4c072946136d0f8f2a74715233e010",
+        "431720566f6e3f4e39ed6e634af8da5af0196811a9f8a2bc1e57f88c1584493e",
     "lone-end-think|v1-completion-stream":
-        "1e1da00b425afcb8e2a044eb4663ce94d6bb8be9d927a68e5e05edde5f490c95",
+        "0a51cb30465df0bc6814e3b06550325f07c9e308a2ac4ac04daf495d5fe3f9f4",
     "lone-end-think|generate-complete-json":
         "98f2dc7af2e9268efd9b64efd20f390e6098c42b448f20879a8a183665d352d7",
     "end-think-first|chat-complete":
@@ -169,9 +169,9 @@ OFF_DIGESTS = {
     "end-think-first|chat-stream-tools":
         "a79a23ab9700c274d09095d08cb1a77320b392fd551f0ca20924f30edec32392",
     "end-think-first|v1-chat-complete-tools":
-        "49f2ad2f421539350e5b7fce9b0df3b87451574d9debeb46f1a1a1150926db85",
+        "00368e365c61f0c5b6b1e103e3aa88c71a74f5bc2fc7bc61faa6b33d5c4eb746",
     "end-think-first|v1-chat-stream-tools":
-        "6a70c2cb5681a86ce5bed47feb020c8df6c76c22ea8484ced3390291ab3bfb0e",
+        "6fdbe06d52a9393f196167581a87ddfd20fdaf69232643003270bbfe4224e5a9",
     "end-think-first|chat-complete-json":
         "ff64e4cf56771372b3cd3c50bd2f9cdebe1e6c960b3ba6241bdcdf3b2444cdd5",
     "end-think-first|generate-complete":
@@ -179,9 +179,9 @@ OFF_DIGESTS = {
     "end-think-first|generate-stream":
         "ccf54ed560774e0eb36373c3b12a9fe6214c4c21c74ca0ac0ea39d461bfac3a5",
     "end-think-first|v1-completion":
-        "2ae63f4f2ff865d46414acb508b10c8f48b49026589643ad42f265050c4ed20f",
+        "7de75ca9446c24132c280687e5bfad444c0d73e0dcfe9843665037844312cb28",
     "end-think-first|v1-completion-stream":
-        "54c5181a0ee16b5d27611b703dbca2fc5ba361f1ab35672235705118dadd4538",
+        "ab53e0a352a8475646245dad8938d632684bd13d8b85913ed836dcaf30851909",
     "end-think-first|generate-complete-json":
         "7b304369fe058564b4619431339e35319ecf5435113aac0ed3e818e6f54e79d4",
     "json-call|chat-complete":
@@ -193,9 +193,9 @@ OFF_DIGESTS = {
     "json-call|chat-stream-tools":
         "11cda485de1b7e96a589830672c5d417b26781a2c6859f22c055bd3fd7ebc270",
     "json-call|v1-chat-complete-tools":
-        "633ee706d660d30ece195b47f87b621af4465d8e08981e9a53fd443dde1f691c",
+        "ddf3864082471de6bcb56856fe475dded4ddeb49501e7d0fa486c57913c82543",
     "json-call|v1-chat-stream-tools":
-        "a7966ba5e8b85df650fce9558afdba3072dae2f5aa0290e1b1a05cd354bac208",
+        "3bbe911ae7c78898b3006f873d0161b83edad170093140a8b5558980019e21d4",
     "json-call|chat-complete-json":
         "f5338368216449fac7535f5a47725b7926fef3b3265f18e3e2f1e3c84f7f4097",
     "json-call|generate-complete":
@@ -203,9 +203,9 @@ OFF_DIGESTS = {
     "json-call|generate-stream":
         "f85e4fe9280250f9ed45ea1aa7f1c82254dfdbdefdbd814878336fed0f8976e7",
     "json-call|v1-completion":
-        "eda0da89b841c77bfd3c95f8ee4dd403a294ad129248dceb7b74a76662ce7bd7",
+        "243bac4c9d56673a0d5b859e5a8ed4269d14055e26fff2f49181626f0071b6df",
     "json-call|v1-completion-stream":
-        "8829b9e50d05426be1f20af1e5e55839bdfa4e140b36b2e777fd27302f7c8068",
+        "358012a31fd51e477fda51326e9ce519131c0a82007c27682ca5a44e47ae2517",
     "json-call|generate-complete-json":
         "04912734fd93113f044bb2b41aabfd082e0439ce8ec125733927875cede2516b",
     "xml-call|chat-complete":
@@ -217,9 +217,9 @@ OFF_DIGESTS = {
     "xml-call|chat-stream-tools":
         "11cda485de1b7e96a589830672c5d417b26781a2c6859f22c055bd3fd7ebc270",
     "xml-call|v1-chat-complete-tools":
-        "40db6f08e60a22204043f73aea8a6788b0034346991bf59a307d8fdb8a1f8107",
+        "04c53daa483fdb0beacc007a4beb702759756ad74a1b8d074d23061086cb84ab",
     "xml-call|v1-chat-stream-tools":
-        "a7966ba5e8b85df650fce9558afdba3072dae2f5aa0290e1b1a05cd354bac208",
+        "3bbe911ae7c78898b3006f873d0161b83edad170093140a8b5558980019e21d4",
     "xml-call|chat-complete-json":
         "2ef2dd6689661101292a65fc34c6c828982df34f8c5bb27b8a10fd194db6fa95",
     "xml-call|generate-complete":
@@ -227,9 +227,9 @@ OFF_DIGESTS = {
     "xml-call|generate-stream":
         "f480beba34afb3455651d322280d146434caef5d6ed3fdc91e6b7b9750e3ed99",
     "xml-call|v1-completion":
-        "a22a26debb264fbe06b92bea2f4491ea8ea64dd003fb4d1adf87014cba9e6bb6",
+        "f94261e1f8d5bebcfa83add2e548ea87a4bc85fbbaa84569741a237a1876257b",
     "xml-call|v1-completion-stream":
-        "26e7e701b4747b677ec9dd60b19f29e901ff7355356423fffcff81d52d5d8b10",
+        "df03661047e1ee02e820fad68f86fee5aaf1c49f074b8466eafb400a8506c40e",
     "xml-call|generate-complete-json":
         "fe32cbe0bbf3c38c182ac19207821d0b4c6de3999ea659f20a354b4850b22288",
     "long|chat-complete":
@@ -241,9 +241,9 @@ OFF_DIGESTS = {
     "long|chat-stream-tools":
         "c59171b9a4ccbd4c177f49cda617a48d9eaa529f6aee65fd542f0167d86aca22",
     "long|v1-chat-complete-tools":
-        "183806da7349d03c57d43cef5e7ea0ff02d1cb9d745e2d075462f88784d92877",
+        "59c4d983ae1aac992e73f16b5f516bbe65d0ac8d788b314e4190e964753fe5c0",
     "long|v1-chat-stream-tools":
-        "5c5e78ca3ac551b748a071990bbe1a2b00cffcc7001715e3ad43fbac16c300f3",
+        "5f7fa696cf86acb1587a0aa4fb1f44ea9cf103103a7f0ec43299370db9c52745",
     "long|chat-complete-json":
         "0daf5cfdd642e0786a6c90dee92aa45b1ce96dce73f081447188540887775ca9",
     "long|generate-complete":
@@ -251,9 +251,9 @@ OFF_DIGESTS = {
     "long|generate-stream":
         "0d190a0e3262d4d091b3e81da08ca02e6b249a5195a493dfaca82cf5cc774bbd",
     "long|v1-completion":
-        "8276ec3fa5ee1f310e2453a632d1524318505b55202468e7b22f7a462a5b70ee",
+        "42954795cb6bd5f90870d9b0f284c0e8ea279d335faee562f7acce675cfca31d",
     "long|v1-completion-stream":
-        "58697eaf464cd2f482ddb6eafaecbce386f12880dd49717c21d2962deb5bbff6",
+        "dee8582920cee04afbeabc6b8436cf7022998b6d29660c189b557ec69022194f",
     "long|generate-complete-json":
         "5593515e2cd0105d0281c20768d9e0ff71bfdc655f3dc3eab89f3445364422d4",
     "json-answer|chat-complete":
@@ -265,9 +265,9 @@ OFF_DIGESTS = {
     "json-answer|chat-stream-tools":
         "4d015bef82d3fd15e7bf67d7c11d9052799f185f3ec8b8d77d2c70cdf3d6157c",
     "json-answer|v1-chat-complete-tools":
-        "f096f6d907b1bfed205fee592a6f92b7ee41bdb03972d43e476b889a0212b897",
+        "3f94e39f8624824c9da7c741b36a482bc2e1df315a07c0527b63d9f99b3e61dc",
     "json-answer|v1-chat-stream-tools":
-        "877f069089483e3f28db2c292cd1bf591317c8a16a25f9fe3c4dbce1fee737ad",
+        "fc2b71a6b1aaf1907d761bb502d2a5a04922e524dce685d8ce513b379df19bd5",
     "json-answer|chat-complete-json":
         "94295af9c13106227ef876fa10ebd94390e8f83ae91c40a4a778656f1e95cfc3",
     "json-answer|generate-complete":
@@ -275,9 +275,9 @@ OFF_DIGESTS = {
     "json-answer|generate-stream":
         "df413b2385d3bbb85373b979c8e6419d24d3409d6a731d4673463cbc2f339556",
     "json-answer|v1-completion":
-        "d7d583328beabded7a4f7997236d3c617703a85c044f0741cd26e14524678496",
+        "7dd6b30eeb9b11cbf181fd04d2fa3831c5acf6e0be32aef8a52666f027f0e824",
     "json-answer|v1-completion-stream":
-        "bfbfee359129d5ab32f01d8a1c958f3aa49f0231137c1590e8f0df188e1aec36",
+        "dc72b8a4ed7ea8aa1e2e8324501689c22d4d68d65b83b47bcbb44ad702fc0851",
     "json-answer|generate-complete-json":
         "11f991c13852d847110277dd7acc0d150eecbde48abfea90da16ec0c210056c9",
     "end-think-then-call|chat-complete":
@@ -289,9 +289,9 @@ OFF_DIGESTS = {
     "end-think-then-call|chat-stream-tools":
         "1dddd941b9684ea8ae4938eda964144dd63375261036ac9c7e959f41bd4b446e",
     "end-think-then-call|v1-chat-complete-tools":
-        "25088f281ff0657bc0dc9b75dc9ae306b08ce31372e546a7f1a9559036f002bb",
+        "62a5b2a462b1bd09f5d34a5764a29cf4d2670f2397010e37670cd216067339ac",
     "end-think-then-call|v1-chat-stream-tools":
-        "a44af7884cf58127a21e47304319357fad2783232abf912fd1ea7637975bedc8",
+        "befd7ddefc44d2eb594e7eafc354ad9182e1ac0908f8b5d0da843155dd5024f3",
     "end-think-then-call|chat-complete-json":
         "b71a48d2448afbf7d9b096080eedb5218315199d9ba5eb96e7cc4f37e4ffc483",
     "end-think-then-call|generate-complete":
@@ -299,9 +299,9 @@ OFF_DIGESTS = {
     "end-think-then-call|generate-stream":
         "1130ad38f7ba25159e9377981b06cf0254c0beeba3cb98d20b0e931b3ddbc995",
     "end-think-then-call|v1-completion":
-        "7ca3a77218c37a05d98520cf5a21a64f4a4c44931aa2837d3c6e8c0b8a76688c",
+        "a9719312bdcaa272f275e1f22e17603b8fe549152d73a58b10f17ee1934489a0",
     "end-think-then-call|v1-completion-stream":
-        "ef16bc96424aae4e32e4056c3832ce9f89fa5c30860922f2a8ca6036d7217322",
+        "8222203ade1abb08fe01ed9ce6d319a73f4780f0b13db792c5525bc3c0f0cd62",
     "end-think-then-call|generate-complete-json":
         "c1679d76120ded966f3c52738689d6d34bda510449c520741406d66e0428ec41",
 }
@@ -541,9 +541,9 @@ def test_v1_chat_stream_sends_the_thinking_as_reasoning(monkeypatch):
 
     got = deltas(chunks)
     assert got[0] == {"content": "", "role": "assistant", "reasoning": "Let me"}
-    assert got[1] == {"content": "", "role": "assistant", "reasoning": " think."}
-    assert got[2] == {"content": "Answer", "role": "assistant"}
-    assert got[3]["content"] == "" and "reasoning" not in got[3]
+    assert got[1] == {"content": "", "reasoning": " think."}
+    assert got[2] == {"content": "Answer"}
+    assert got[3] == {}
     assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
 
 
@@ -575,7 +575,7 @@ def test_v1_chat_stream_splits_the_tool_call_chunk_from_its_reasoning(monkeypatc
                                      "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}]
 
 
-def test_v1_chat_stream_puts_the_finish_reason_on_the_last_of_the_split_chunks(monkeypatch):
+def test_v1_chat_stream_puts_the_finish_reason_after_the_split_chunks(monkeypatch):
     ollama_line = json.dumps({
         "model": "m", "message": {"role": "assistant", "content": "x", "thinking": "hmm"}, "done": True,
         "done_reason": "stop"})
@@ -584,7 +584,7 @@ def test_v1_chat_stream_puts_the_finish_reason_on_the_last_of_the_split_chunks(m
     chunks = [c for c in fu.ollama_chat_stream_to_openai_chat_completions_chunks([ollama_line], "id", 1)]
     payloads = [json.loads(c[len("data: "):]) for c in chunks if "[DONE]" not in c]
 
-    assert [p["choices"][0]["finish_reason"] for p in payloads if p["choices"]] == [None, "stop"]
+    assert [p["choices"][0]["finish_reason"] for p in payloads if p["choices"]] == [None, None, "stop"]
 
 
 def test_v1_chat_complete_has_message_reasoning(monkeypatch):

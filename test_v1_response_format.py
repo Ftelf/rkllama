@@ -27,7 +27,7 @@ def _content(path, text, stream):
         return "".join(json.loads(line)["message"]["content"] for line in text.splitlines())
     events = [line.removeprefix("data: ") for line in text.splitlines() if line]
     assert events.pop() == "[DONE]"
-    return "".join(json.loads(event)["choices"][0]["delta"]["content"] for event in events)
+    return "".join(json.loads(event)["choices"][0]["delta"].get("content", "") for event in events)
 
 
 def _result(ask, path, **fields):

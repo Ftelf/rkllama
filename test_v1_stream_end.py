@@ -1,4 +1,4 @@
-"""The end of a /v1 stream: [DONE], also after an error (Ollama middleware/openai.go,
+"""The chunks of a /v1 stream and its end: [DONE], also after an error (Ollama middleware/openai.go,
 writeMidStreamError). Nothing follows it, also if the source has more lines."""
 import json
 
@@ -91,3 +91,48 @@ def test_a_finished_stream_ends_with_its_finish_chunk_and_done(fu, route, includ
     assert not any("error" in chunk for chunk in chunks)
     assert "stray" not in "".join(frames)
     assert answer.closed, "the answer's generator was not read to its end"
+
+
+CALL = {"id": "call_1", "function": {"index": 0, "name": "f", "arguments": {}}}
+V1_CALL = {"id": "call_1", "type": "function", "index": 0, "function": {"name": "f", "arguments": "{}"}}
+STREAMS = {
+    "text": ([{"content": "Hel"}, {"content": "lo"}, {}], "stop",
+             [{"content": "Hel", "role": "assistant"}, {"content": "lo"}], "stop"),
+    "text-in-the-last-line": ([{"content": "Hel"}, {"content": "lo"}], None,
+                              [{"content": "Hel", "role": "assistant"}, {"content": "lo"}], "stop"),
+    "thinking": ([{"thinking": "a"}, {"thinking": "b", "content": "c"}, {}], "stop",
+                 [{"content": "", "role": "assistant", "reasoning": "a"}, {"reasoning": "b"}, {"content": "c"}], "stop"),
+    "thinking-and-text-in-one-line": ([{"thinking": "a", "content": "b"}], "stop",
+                                      [{"role": "assistant", "reasoning": "a"}, {"content": "b"}], "stop"),
+    "tool-call": ([{"tool_calls": [CALL]}, {}], "stop",
+                  [{"content": "", "role": "assistant", "tool_calls": [V1_CALL]}], "tool_calls"),
+    "tool-call-at-the-limit": ([{"tool_calls": [CALL]}, {}], "length",
+                               [{"content": "", "role": "assistant", "tool_calls": [V1_CALL]}], "length"),
+    "limit": ([{"content": "Hel"}, {}], "length", [{"content": "Hel", "role": "assistant"}], "length"),
+    "empty-first-line": ([{}, {"content": "a"}, {}], "stop", [{"content": "", "role": "assistant"}, {"content": "a"}], "stop"),
+    "empty-line-in-the-middle": ([{"content": "a"}, {}, {"content": "b"}, {}], "stop",
+                                 [{"content": "a", "role": "assistant"}, {"content": ""}, {"content": "b"}], "stop"),
+    "thinking-in-the-last-line": ([{"content": "a"}, {"thinking": "b"}], "stop",
+                                  [{"content": "a", "role": "assistant"}, {"content": "", "reasoning": "b"}], "stop"),
+    "tool-call-in-the-last-line": ([{"content": "a"}, {"tool_calls": [CALL]}], "stop",
+                                   [{"content": "a", "role": "assistant"}, {"content": "", "tool_calls": [V1_CALL]}], "tool_calls"),
+    "thinking-and-tool-call-in-the-first-line": (
+        [{"thinking": "a", "tool_calls": [CALL]}, {"content": "b"}], "stop",
+        [{"role": "assistant", "reasoning": "a"}, {"content": "", "tool_calls": [V1_CALL]}, {"content": "b"}], "tool_calls"),
+    "empty": ([{}], "stop", [{"content": "", "role": "assistant"}], "stop"),
+}
+
+
+@pytest.mark.parametrize("messages, done_reason, deltas, finish_reason", STREAMS.values(), ids=STREAMS)
+def test_a_chat_stream_has_one_role_and_its_own_finish_chunk(fu, messages, done_reason, deltas, finish_reason):
+    """As Ollama middleware/openai.go, ChatWriter.writeResponse."""
+    lines = [{"model": "m", "message": {"role": "assistant", "content": "", **message}, "done": False}
+             for message in messages]
+    lines[-1].update(done=True, **({"done_reason": done_reason} if done_reason else {}))
+    *chunks, usage = [json.loads(p) for p in payloads(frames_of(fu, StreamedAnswer(lines), True, True))[:-1]]
+
+    assert [chunk["choices"] for chunk in chunks] == [
+        [{"index": 0, "delta": delta, "finish_reason": None}] for delta in deltas] + [
+        [{"index": 0, "delta": {}, "finish_reason": finish_reason}]]
+    assert usage["choices"] == [] and "usage" in usage
+    assert {chunk["system_fingerprint"] for chunk in [*chunks, usage]} == {"fp_ollama"}
