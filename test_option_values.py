@@ -4,6 +4,7 @@ As Ollama: api/types.go, Options.FromMap, for the options of /api, and openai/op
 ChatCompletionRequest and CompletionRequest, for the fields of /v1.
 """
 import json
+import sys
 
 import pytest
 
@@ -207,3 +208,83 @@ def test_an_answer_without_a_limit_ends_at_the_free_context_with_length(sm, capl
                                options={"max_new_tokens": "-1"}, images=images)
     assert (status, sent, json.loads(response.get_data())["done_reason"]) == (200, [6], "length")
     assert one_start_and_one_end(caplog)[1]["outcome"] == "token limit"
+
+
+@pytest.mark.parametrize("key", ["NUM_CTX", "NUM_PREDICT", "MAX_NEW_TOKENS", "TOP_K", "MIROSTAT", "TEMPERATURE", "TOP_P",
+                                 "REPEAT_PENALTY", "FREQUENCY_PENALTY", "PRESENCE_PENALTY", "MIROSTAT_TAU", "MIROSTAT_ETA"])
+def test_a_wrong_number_in_the_modelfile_is_500_unless_the_request_has_a_value(tmp_path, caplog, key):
+    model_utils = _model_utils()
+    _model_with_modelfile(tmp_path, f"{key}=hot")
+    with pytest.raises(model_utils.ApiError) as info:
+        model_utils.get_model_full_options("m", str(tmp_path))
+    message = f"Modelfile of model 'm': {key} must be a number, not \"hot\""
+    assert_api_error(info.value, 500, message)
+    assert message in caplog.messages
+    option = "max_new_tokens" if key == "NUM_PREDICT" else key.lower()
+    assert model_utils.get_model_full_options("m", str(tmp_path), {key.lower(): 1})[option] == "1"
+
+
+def _prepare_with_modelfile(server, monkeypatch, body):
+    route, calls = _prepare(server, monkeypatch, "/api/chat", body)
+    monkeypatch.setattr(server, "get_property_modelfile", _real_model_utils().get_property_modelfile)
+    monkeypatch.setattr(server, "strtobool", sys.modules["_test_tool_calls_format_utils"].strtobool)
+    return route, calls
+
+
+@pytest.mark.parametrize("value, thinking", [("True", True), ("yes", True), ('"1"', True), ("off", False)])
+def test_each_form_of_a_correct_enable_thinking_works(server, monkeypatch, tmp_path, value, thinking):
+    _model_with_modelfile(tmp_path, f"ENABLE_THINKING={value}")
+    route, calls = _prepare_with_modelfile(server, monkeypatch, {})
+    route()
+    assert calls["handler"][0]["enable_thinking"] is thinking
+
+
+@pytest.mark.parametrize("key, value, given", [("ENABLE_THINKING", "high", {"think": False}),
+                                               ("TEMPERATURE", "inf", {"options": {"temperature": 0.5}}),
+                                               ("NUM_CTX", "big", {"options": {"num_ctx": 512}})])
+def test_a_wrong_modelfile_answers_before_the_load(server, monkeypatch, tmp_path, caplog, key, value, given):
+    _model_with_modelfile(tmp_path, f"{key}={value}")
+
+    route, calls = _prepare_with_modelfile(server, monkeypatch, {})
+    with pytest.raises(server.ApiError) as info:
+        route()
+    expected = "true or false" if key == "ENABLE_THINKING" else "a number"
+    message = f"Modelfile of model 'm': {key} must be {expected}, not \"{value}\""
+    assert_api_error(info.value, 500, message)
+    assert message in caplog.messages and calls["handler"] == []
+
+    route, calls = _prepare_with_modelfile(server, monkeypatch, given)
+    route()
+    assert len(calls["handler"]) == 1
+
+
+def test_a_correct_number_of_the_modelfile_reaches_the_runtime(monkeypatch, tmp_path):
+    _model_with_modelfile(tmp_path, "TOP_K='40.0'\nMAX_NEW_TOKENS=\"12\"\nTEMPERATURE=.5\nMIROSTAT=1\n")
+    sampling, max_new_tokens = _runtime_values(monkeypatch, _model_utils().get_model_full_options("m", str(tmp_path)))
+    assert (sampling.top_k, max_new_tokens, sampling.temperature, sampling.mirostat) == (40, 12, 0.5, 1)
+
+
+def test_show_reads_only_the_num_ctx_line(tmp_path):
+    model_utils = _model_utils()
+    _model_with_modelfile(tmp_path, "NUM_CTX=512\nTEMPERATURE=hot")
+    assert model_utils.modelfile_context_length("m", str(tmp_path)) == 512
+    (tmp_path / "m" / "Modelfile").write_text("NUM_CTX=big")
+    with pytest.raises(model_utils.ApiError):
+        model_utils.modelfile_context_length("m", str(tmp_path))
+
+
+@pytest.mark.parametrize("file, error", [("m.gguf", False), ("m.rkllm", True)])
+def test_a_load_reads_the_numbers_only_for_an_rkllm_model(server, manager, monkeypatch, tmp_path, file, error):
+    _model_with_modelfile(tmp_path, f"FROM={file}\nHUGGINGFACE_PATH=o/r\nTOP_K=hot")
+    (tmp_path / "m" / file).touch()
+    model_utils = _real_model_utils()
+    for name in ("is_rkllm_model", "is_gguf_model", "get_property_modelfile", "get_model_full_options"):
+        monkeypatch.setattr(server, name, getattr(model_utils, name))
+    loads = []
+    manager.add_worker = lambda *args, **kwargs: loads.append(args) or True
+    if error:
+        with pytest.raises(server.ApiError):
+            server.load_model("m", loaded_by="test")
+    else:
+        assert server.load_model("m", loaded_by="test")[1] is None
+    assert len(loads) == (0 if error else 1)

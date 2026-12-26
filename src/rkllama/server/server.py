@@ -17,7 +17,7 @@ from rkllama.api.format_utils import strtobool, _strict_json_loads, openai_to_ol
 from rkllama.api.model_utils import (
     extract_model_details, 
     get_huggingface_model_info,
-    read_modelfile, get_property_modelfile, check_number_options, get_model_full_options, modelfile_context_length, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, leaves_model_dir, rkllm_file,
+    read_modelfile, get_property_modelfile, check_number_options, get_model_full_options, modelfile_context_length, modelfile_value_error, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, leaves_model_dir, rkllm_file,
     unparsed_modelfile_lines, get_rknn_onnx_files_from_model
 )
 from rkllama.api.worker import WorkerManager
@@ -271,7 +271,8 @@ def load_model(model_name, huggingface_path=None, From=None, request_options=Non
     elif not get_rknn_onnx_files_from_model(model_dir):
         raise _model_file_not_found(model_name)
 
-    if not request_options:
+    # Only the .rkllm worker reads the options
+    if not request_options and is_rkllm_model(model_name):
         request_options = get_model_full_options(model_name, rkllama.config.get_path("models"), request_options)
 
     model_loaded = variables.worker_manager_rkllm.add_worker(model_name, model_path, model_dir, options=request_options, loaded_by=loaded_by)
@@ -1158,7 +1159,8 @@ def _thinking_setting(data, model_name, enable_thinking):
     """The `enable_thinking` value for the handler: the value of the request, else ENABLE_THINKING of
     the Modelfile (a setting of rkllama), else True only for a model that can think. Raises ApiError
     400 if the request turns thinking on and the model cannot think. If that is not known
-    (_thinking_capability returns None), there is no 400.
+    (_thinking_capability returns None), there is no 400. Raises ApiError 500 for a wrong
+    ENABLE_THINKING line, if the request has no value.
 
     The 400 and the last default follow Ollama for a model without thinking metadata
     (server/routes.go, GenerateHandler and ChatHandler)."""
@@ -1169,7 +1171,10 @@ def _thinking_setting(data, model_name, enable_thinking):
         return enable_thinking
     model_thinking_enabled = get_property_modelfile(model_name, 'ENABLE_THINKING', rkllama.config.get_path("models"))
     if model_thinking_enabled:
-        return strtobool(model_thinking_enabled)
+        try:
+            return strtobool(model_thinking_enabled)
+        except ValueError as e:
+            raise modelfile_value_error(model_name, "ENABLE_THINKING", model_thinking_enabled, "true or false") from e
     return capable is True
 
 
