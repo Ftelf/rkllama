@@ -550,7 +550,7 @@ def _tool_loop(*turns):
     arguments of its calls."""
     messages = [{"role": "user", "content": "q"}]
     for turn in turns:
-        messages.append({"role": "assistant", "content": None, "tool_calls": [
+        messages.append({"role": "assistant", "content": "", "tool_calls": [
             {"id": f"c{n}", "type": "function", "function": {"name": "f", "arguments": arguments}}
             for n, arguments in enumerate(turn)]})
         messages += [{"role": "tool", "tool_call_id": f"c{n}", "content": "42"} for n in range(len(turn))]
