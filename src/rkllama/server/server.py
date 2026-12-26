@@ -1309,6 +1309,14 @@ def _model_options(model_name, options):
     return get_model_full_options(model_name, rkllama.config.get_path("models"), options)
 
 
+def _request_num_ctx(data):
+    """The num_ctx of the request itself, None if it has none. Call it after _model_options, which
+    refuses a wrong type."""
+    values = [value for option, value in _request_options(data).items()
+              if option.lower().strip() == "num_ctx" and value is not None]
+    return int(values[-1]) if values else None
+
+
 def _check_token_limits(data, *fields):
     """Raise ApiError 400 for a token limit of a /v1 request that is not a 64-bit integer or null, also
     for 12.0 (Ollama openai/openai.go, ChatCompletionRequest: MaxTokens is an *int). The converters
@@ -1416,6 +1424,7 @@ def generate_ollama():
         enable_thinking=enable_thinking,
         images=images,
         raw=raw,
+        num_ctx=_request_num_ctx(data),
         api=protocol_of(request.path),
         convert=exchange.answer
     )
@@ -1457,6 +1466,7 @@ def chat_ollama():
     # Only a load (Ollama server/routes.go, ChatHandler)
     if _has_no_messages(data):
         return ChatEndpointHandler.handle_request(model_name=model_name, messages=None, options=options,
+                                                  num_ctx=_request_num_ctx(data),
                                                   api=protocol_of(request.path), convert=exchange.answer)
     format_spec = _request_format(data)
 
@@ -1501,6 +1511,7 @@ def chat_ollama():
           tools=tools,
           enable_thinking=enable_thinking,
           images=images,
+          num_ctx=_request_num_ctx(data),
           api=protocol_of(request.path),
           convert=exchange.answer)
 
@@ -1554,6 +1565,7 @@ def embeddings_ollama():
         normalize=data['normalize'],
         keep_alive=data.get('keep_alive', False),
         options=options,
+        num_ctx=_request_num_ctx(data),
         api=protocol_of(request.path),
         convert=exchange.answer
     )

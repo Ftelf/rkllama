@@ -325,6 +325,18 @@ def test_a_request_that_cannot_load_its_model_still_gets_both_lines(sm, caplog, 
     assert manager.ended == 0, "the model was never marked busy"
 
 
+def test_an_exception_of_the_load_gets_both_lines_and_reaches_the_route(sm, caplog):
+    error = ValueError("the loader failed")
+    manager = ScriptedManager([], "finished", load_error=error)
+    with pytest.raises(ValueError) as raised:
+        chat(sm, manager, False)
+
+    assert raised.value is error
+    _, end = one_start_and_one_end(caplog)
+    assert (end["outcome"], end["tokens"]) == ("error", "-")
+    assert manager.ended == 0, "the model was never marked busy"
+
+
 def test_a_prompt_rejected_for_its_length_gets_both_lines(sm, caplog):
     manager = ScriptedManager([], "finished", context_length=2)   # the stubbed prompt has 3 tokens
     response, code = chat(sm, manager, False)
