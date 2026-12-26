@@ -470,10 +470,13 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
         request_id = None
         # True between the log lines ``run started`` and ``run ended``
         run_open = False
+        child_conn = task = None
 
         try:
         
-            child_conn, task, inference_mode, model_input_type, model_input, options, *rest =  task_queue.get()
+            # The error handler below needs the pipe and the name also for a task with a wrong length
+            child_conn, task, *fields = task_queue.get()
+            inference_mode, model_input_type, model_input, options, *rest = fields
             request_id = rest[0] if rest else None
 
             if task == WORKER_TASK_UNLOAD_MODEL:
@@ -659,13 +662,13 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 logger.info(f"Running vision encoder for model {name}...")
                 img_encoded = run_encoder(model_input)
 
-                child_conn.send(img_encoded)  
+                _safe_send(child_conn, img_encoded, f"vision encoder result for model {name}")
 
                 child_conn.close()
 
             else:
-                child_conn.send(f"Unknown task: {task}")
-                child_conn.send(WORKER_TASK_FINISHED)
+                logger.error(f"Unknown task for the worker of model '{name}': {task}")
+                _safe_send(child_conn, WORKER_TASK_ERROR, f"error report for model {name}")
 
                 child_conn.close()
 
@@ -676,9 +679,12 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
             # The next task uses the same runtime handle
             if thread_model is not None and thread_model.is_alive():
                 _stop_rkllm_run(model_rkllm, thread_model, name)
-            _safe_send(child_conn, WORKER_TASK_ERROR, f"error report for model {name}")
-
-            child_conn.close()
+            # The unload waits for the exit of this process
+            if task == WORKER_TASK_UNLOAD_MODEL:
+                break
+            if child_conn is not None:
+                _safe_send(child_conn, WORKER_TASK_ERROR, f"error report for model {name}")
+                child_conn.close()
 
 
 def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port, base_domain_id):
@@ -816,9 +822,13 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
 
     while True:
 
+        child_conn = task = None
+
         try:
 
-            child_conn, task, model_input = task_queue.get()
+            # The error handler below needs the pipe and the name also for a task with a wrong length
+            child_conn, task, *fields = task_queue.get()
+            (model_input,) = fields
 
             if task == WORKER_TASK_UNLOAD_MODEL:
                 logger.info(f"Unloading model {name}...")
@@ -843,21 +853,24 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
                     logger.info(f"Running translation generator for model {name}...")
                     response = run_translation_generator(models_runtimes,model_input)
                     
-                child_conn.send(response)
+                _safe_send(child_conn, response, f"audio result for model {name}")
 
                 child_conn.close()
                 
             else:
-                child_conn.send(f"Unknown task: {task}")
-                child_conn.send(WORKER_TASK_FINISHED)
+                logger.error(f"Unknown task for the worker of model '{name}': {task}")
+                _safe_send(child_conn, WORKER_TASK_ERROR, f"error report for model {name}")
 
                 child_conn.close()
 
         except Exception as e:
             logger.error(f"Failed executing task the worker for model '{name}': {str(e)}")
-            _safe_send(child_conn, WORKER_TASK_ERROR, f"error report for model {name}")
-
-            child_conn.close()
+            # The unload waits for the exit of this process
+            if task == WORKER_TASK_UNLOAD_MODEL:
+                break
+            if child_conn is not None:
+                _safe_send(child_conn, WORKER_TASK_ERROR, f"error report for model {name}")
+                child_conn.close()
 
 
 def run_rknn_process(name, task, model_input):

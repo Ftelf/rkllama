@@ -1182,6 +1182,29 @@ def _invalid_reasoning(value):
                          f'"high", "xhigh", "ultra", "max", or "none")', type="invalid_request_error")
 
 
+def _refuse_rkllm_and_gguf_model(requested_name, model_name, task):
+    """Raise ApiError 400 if an audio request names an .rkllm or a .gguf model, because their workers
+    cannot run the task. A missing folder and a folder without a model file pass: the load answers 404
+    for them."""
+    if is_rkllm_model(model_name) or is_gguf_model(model_name):
+        raise _unsupported_task(requested_name, task)
+
+
+def _refuse_rknn_model(requested_name, model_name, task):
+    """The reverse of _refuse_rkllm_and_gguf_model, for a chat, generate or embed request. The caller has
+    checked that the model is not a .gguf model. An .rkllm model can also have an .rknn file, its vision
+    encoder."""
+    model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
+    if not is_rkllm_model(model_name) and get_rknn_onnx_files_from_model(model_dir):
+        raise _unsupported_task(requested_name, task)
+
+
+def _unsupported_task(requested_name, task):
+    """``requested_name`` is the model name as the client sent it, as in the chat and generate errors of
+    Ollama (server/routes.go, GenerateHandler and ChatHandler)."""
+    return ApiError(400, f"{_quote(requested_name)} does not support {task}", type="invalid_request_error", param="model")
+
+
 # One number and unit of a duration string of Go's time.ParseDuration, and the units in nanoseconds
 _DURATION_PART = r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h)"
 _DURATION_UNITS = {"ns": 1, "us": 1e3, "\u00b5s": 1e3, "\u03bcs": 1e3, "ms": 1e6, "s": 1e9, "m": 60e9, "h": 3600e9}
@@ -1325,6 +1348,7 @@ def generate_ollama():
     # After the unload and before the load, like ValidateLegacyThinking in Ollama
     # (server/routes.go, GenerateHandler)
     enable_thinking = _thinking_setting(data, model_name, _request_think(data))
+    _refuse_rknn_model(data.get("model"), model_name, "generate")
 
     options = _model_options(model_name, options)
 
@@ -1376,6 +1400,7 @@ def chat_ollama():
     # After the unload and before the load, like ValidateLegacyThinking in Ollama
     # (server/routes.go, ChatHandler)
     enable_thinking = _thinking_setting(data, model_name, _request_think(data))
+    _refuse_rknn_model(data.get("model"), model_name, "chat")
 
     options = _model_options(model_name, options)
 
@@ -1467,6 +1492,7 @@ def embeddings_ollama():
     exchange = ROUTES[request.path].rkllm(data, model_name)
     data = exchange.body
 
+    _refuse_rknn_model(data.get("model"), model_name, "embeddings")
     options = _model_options(model_name, _request_options(data))
 
     from rkllama.api.server_utils import EmbedEndpointHandler
@@ -1594,6 +1620,7 @@ def generate_speech_openai():
     if DEBUG_MODE:
         logger.debug(f"API OpenAI Generate Speech request data: {data}")
 
+    _refuse_rkllm_and_gguf_model(data.get("model"), model_name, "speech")
 
     from rkllama.api.server_utils import load_and_begin_request_or_error
     load_and_begin_request_or_error(model_name)
@@ -1644,6 +1671,8 @@ def generate_transcriptions_openai():
     if DEBUG_MODE:
         logger.debug(f"API OpenAI Generate Transcription request data: {form}")
 
+    _refuse_rkllm_and_gguf_model(form.get("model"), model_name, "audio input")
+
     from rkllama.api.server_utils import load_and_begin_request_or_error
     load_and_begin_request_or_error(model_name)
     try:
@@ -1680,6 +1709,8 @@ def generate_translations_openai():
     model_dir = _model_dir(model_name)
     if not os.path.isdir(model_dir):
         raise _model_not_found(model_name)
+
+    _refuse_rkllm_and_gguf_model(form.get("model"), model_name, "audio input")
 
     from rkllama.api.stt import WHISPER, check_stt_model_type
     if check_stt_model_type(model_dir) != WHISPER:

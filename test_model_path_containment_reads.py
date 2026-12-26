@@ -3,6 +3,7 @@ model. So a missing name check shows as a call of a spy or as a missing 400, and
 tmp_path tree."""
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -195,6 +196,11 @@ RKNN_ROUTES = [
 
 @pytest.fixture
 def rknn_handlers(server, monkeypatch):
+    """Spies for the handlers of the RKNN routes, and a Whisper model "audio"."""
+    audio = Path(server.rkllama.config.get_path("models"), "audio")
+    audio.mkdir()
+    for name in ("whisper.ini", "encoder.rknn"):
+        (audio / name).write_bytes(b"")
     server_utils = sys.modules["rkllama.api.server_utils"]
     handlers = {}
     for cls in ("GenerateImageEndpointHandler", "GenerateSpeechEndpointHandler",
@@ -219,8 +225,8 @@ def test_rknn_routes_reject_a_name_outside_the_models_dir_with_400(server, monke
 @pytest.mark.parametrize("route, path", RKNN_ROUTES[1:], ids=[p for _, p in RKNN_ROUTES[1:]])
 def test_rknn_audio_routes_still_load_a_valid_name_without_its_namespace(server, manager, monkeypatch, spies,
                                                                          rknn_handlers, route, path):
-    assert _call(server, monkeypatch, route, _rknn_request(path, "ns/good")) == "handled"
-    assert (manager.begin_calls, manager.end_calls, manager.busy) == (1, 1, {"good": 0})
+    assert _call(server, monkeypatch, route, _rknn_request(path, "ns/audio")) == "handled"
+    assert (manager.begin_calls, manager.end_calls, manager.busy) == (1, 1, {"audio": 0})
 
 
 def test_image_route_still_hands_a_valid_name_without_its_namespace_to_the_handler(server, monkeypatch, spies,

@@ -20,14 +20,13 @@ def test_the_route_gives_the_bytes_of_the_file_to_the_handler(server, monkeypatc
     files = []
     monkeypatch.setattr(rknn_handlers["GenerateTranslationsEndpointHandler"], "handle_request",
                         classmethod(lambda cls, **kwargs: files.append(kwargs["file"])))
-    _call(server, monkeypatch, ROUTE, _rknn_request(PATH, "good"))
+    _call(server, monkeypatch, ROUTE, _rknn_request(PATH, "audio"))
     assert files == [b"audio"]
 
 
-@pytest.mark.parametrize("marker", ["omniasr.txt", "chat.rkllm", "chat.gguf"])
-def test_a_model_that_is_not_whisper_is_400_before_the_load(server, manager, monkeypatch, tree, rknn_handlers, marker):
+def test_a_model_that_is_not_whisper_is_400_before_the_load(server, manager, monkeypatch, tree, rknn_handlers):
     (tree / "models" / "other").mkdir()
-    (tree / "models" / "other" / marker).write_bytes(b"")
+    (tree / "models" / "other" / "omniasr.txt").write_bytes(b"")
     with pytest.raises(server.ApiError) as info:
         _call(server, monkeypatch, ROUTE, _rknn_request(PATH, "ns/other"))
     assert_api_error(info.value, 400, "Model 'other' cannot translate audio, only a Whisper model can",
