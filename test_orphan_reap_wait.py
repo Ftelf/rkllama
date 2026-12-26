@@ -11,10 +11,11 @@ from test_worker_pipe_guard import _install_fakes, _load_worker_module
 
 
 class _FakeProc:
-    def __init__(self, events, pid, ppid, cmdline, kill_raises=None, name="rkllama-worker",
+    def __init__(self, events, pid, ppid, cmdline, kill_raises=None, name="rkllama-worker", environ=None,
                  status=psutil.STATUS_SLEEPING):
         self.pid = pid
-        self.info = {"pid": pid, "ppid": ppid, "name": name, "status": status, "cmdline": cmdline}
+        self.info = {"pid": pid, "ppid": ppid, "name": name, "status": status, "cmdline": cmdline,
+                     "environ": environ}
         self._events = events
         self._kill_raises = kill_raises
 
@@ -49,6 +50,9 @@ def env(monkeypatch):
     state = types.SimpleNamespace(procs=[], alive_pids=set(), wait_calls=[])
 
     def fake_process_iter(attrs=None):
+        # psutil sets only the requested attributes
+        for proc in state.procs:
+            proc.info = {key: proc.info[key] for key in attrs}
         return iter(state.procs)
 
     def fake_wait_procs(procs, timeout=None, callback=None):
@@ -193,6 +197,35 @@ def test_the_name_and_not_the_command_line_tells_a_worker_from_a_server(env, cmd
 @pytest.mark.parametrize("cmd", [_orphan_cmd(), _module_cmd()])
 def test_nothing_is_killed_if_process_1_is_a_server(env, cmd):
     env.procs = [env.proc(1, 0, cmd, name="rkllama_server"), env.proc(7, 1, cmd)]
+
+    assert _killed(env) == []
+
+
+def _llama_server(env, pid, ppid, environ):
+    return env.proc(pid, ppid, ["/opt/bin/llama-server", "--model", "m.gguf", "--port", "19999"],
+                    name="llama-server", environ=environ)
+
+
+def test_a_llama_server_is_killed_only_with_the_mark_and_without_a_parent(env):
+    # The environment of a process of another user is None
+    marked = _llama_server(env, 101, 1, {"PATH": "/bin", "LLAMA_SERVER_OF_RKLLAMA": "1"})
+    env.procs = [
+        marked,
+        _llama_server(env, 102, 1, {"PATH": "/bin"}),
+        _llama_server(env, 103, 1, None),
+        _llama_server(env, 104, 555, {"LLAMA_SERVER_OF_RKLLAMA": "1"}),
+        env.proc(105, 1, _orphan_cmd(), name="rkllama_server", environ={"LLAMA_SERVER_OF_RKLLAMA": "1"}),
+    ]
+
+    assert _killed(env) == [101]
+    assert env.wait_calls == [([marked], env.worker_mod.ORPHAN_EXIT_WAIT_SECONDS)]
+
+
+def test_no_llama_server_is_killed_if_process_1_is_a_server(env):
+    env.procs = [
+        env.proc(1, 0, _orphan_cmd(), name="rkllama_server"),
+        _llama_server(env, 7, 1, {"LLAMA_SERVER_OF_RKLLAMA": "1"}),
+    ]
 
     assert _killed(env) == []
 

@@ -78,6 +78,12 @@ def test_a_custom_domain_in_the_model_config_is_ignored_and_other_variables_pass
     assert env["LD_LIBRARY_PATH"] == "/fake/lib"
 
 
+def test_llama_server_gets_the_mark_that_the_orphan_cleanup_looks_for(launched):
+    _run(launched, [9])
+
+    assert "LLAMA_SERVER_OF_RKLLAMA" in launched.envs[0]
+
+
 def test_llama_server_starts_with_one_slot(launched):
     _run(launched, [9])
 
