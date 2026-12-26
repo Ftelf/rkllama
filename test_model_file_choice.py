@@ -6,6 +6,7 @@ import types
 import pytest
 
 from test_gguf_proxy_busy import FakeManager, FakeRequest, flask_answer, _load_server, _real_model_utils
+from test_ps_context_length import summer_offset  # noqa: F401  (fixture)
 
 # Not UTF-8, so a read as text raises
 NOT_TEXT = b"FROM=\xff\xfe\n"
@@ -88,6 +89,14 @@ def test_the_model_routes_describe_the_file_that_loads(server, manager, monkeypa
     assert (show["size"], tags["size"]) == (size, size)
     for answer in (show, tags, ps):
         assert {key: answer["details"][key] for key in expected} == expected
+
+
+def test_modified_at_is_the_time_of_the_file_with_the_offset_of_the_server(server, monkeypatch, tmp_path, summer_offset):
+    _model(tmp_path, {"a.rkllm": 1})
+    local_time = datetime.datetime(2026, 7, 1, 12, 30, 5, 250000)
+    os.utime(tmp_path / "m" / "a.rkllm", (local_time.timestamp(),) * 2)
+    expected = "2026-07-01T12:30:05.250" + summer_offset
+    assert (_tags(server)["m"]["modified_at"], _show(server, monkeypatch)["modified_at"]) == (expected, expected)
 
 
 @pytest.mark.parametrize("modelfile, expected", [

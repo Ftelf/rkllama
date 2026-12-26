@@ -643,9 +643,7 @@ def list_ollama_models():
             models.append({
                 "name": subdir,
                 "model": subdir,
-                "modified_at": datetime.datetime.fromtimestamp(
-                    os.path.getmtime(file_path)
-                ).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                "modified_at": _rfc3339(datetime.datetime.fromtimestamp(os.path.getmtime(file_path))),
                 "size": os.path.getsize(file_path),
                 "digest": "",  # Ollama always sends it (api/types.go, ListModelResponse)
                 "details": {
@@ -902,9 +900,7 @@ def show_model_info():
     if model_format == "rkllm":
         model_info[f"{family}.context_length"] = modelfile_context_length(model_name, rkllama.config.get_path("models"))
 
-    modified_at = datetime.datetime.fromtimestamp(
-        os.path.getmtime(file_path)
-    ).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    modified_at = _rfc3339(datetime.datetime.fromtimestamp(os.path.getmtime(file_path)))
     
     parameters_str = parameter_size
     if parameters_str == "Unknown" and parameter_count:
