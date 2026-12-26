@@ -202,10 +202,19 @@ def test_json_tool_call_forms(fu, answer, expected):
     assert fu.get_tool_calls(answer) == expected
 
 
+def without_id_and_index(calls):
+    """The calls of an /api/chat answer without the two fields, after a check of their values."""
+    ids = [call["id"] for call in calls]
+    assert len(set(ids)) == len(ids) and all(re.fullmatch("call_[a-z0-9]{8}", i) for i in ids), ids
+    assert [call["function"]["index"] for call in calls] == list(range(len(calls)))
+    return [{**{k: v for k, v in call.items() if k != "id"},
+             "function": {k: v for k, v in call["function"].items() if k != "index"}} for call in calls]
+
+
 def test_json_chat_complete_has_empty_content_and_tool_calls(monkeypatch):
     body = _chat(monkeypatch, [JSON_CALL[:11], JSON_CALL[11:]], WEATHER_TOOLS)
 
-    assert body["message"]["tool_calls"] == PARIS_CALL
+    assert without_id_and_index(body["message"]["tool_calls"]) == PARIS_CALL
     assert body["message"]["content"] == ""
     assert body["done_reason"] == "stop"
 
@@ -213,7 +222,7 @@ def test_json_chat_complete_has_empty_content_and_tool_calls(monkeypatch):
 def test_json_chat_complete_keeps_no_text_around_the_call(monkeypatch):
     body = _chat(monkeypatch, ["Let me check.\n", JSON_CALL, "\nDone."], WEATHER_TOOLS)
 
-    assert body["message"]["tool_calls"] == PARIS_CALL
+    assert without_id_and_index(body["message"]["tool_calls"]) == PARIS_CALL
     assert body["message"]["content"] == ""
 
 
@@ -234,7 +243,7 @@ def test_a_call_whose_arguments_are_no_object_stays_beside_an_xml_call(monkeypat
     bad = '<tool_call>{"name": "get_weather", "arguments": [1]}</tool_call>'
     body = _chat(monkeypatch, [XML_CALL, bad], WEATHER_TOOLS)
 
-    assert body["message"]["tool_calls"] == PARIS_CALL
+    assert without_id_and_index(body["message"]["tool_calls"]) == PARIS_CALL
     assert body["message"]["content"] == bad
 
 
@@ -254,7 +263,7 @@ def test_json_chat_stream_sends_one_tool_chunk(monkeypatch, tokens):
     chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True)
 
     assert len(chunks) == 2, chunks
-    assert chunks[0]["message"]["tool_calls"] == PARIS_CALL
+    assert without_id_and_index(chunks[0]["message"]["tool_calls"]) == PARIS_CALL
     assert chunks[0]["message"]["content"] == ""
     assert chunks[0]["done"] is False
     assert chunks[1]["done"] is True and chunks[1]["done_reason"] == "stop"
@@ -303,7 +312,7 @@ def test_each_openai_call_has_an_id_a_type_an_index_and_string_arguments(monkeyp
     messages = [c["choices"][0]["delta"] for c in answer] if stream else [answer["choices"][0]["message"]]
     calls = [call for message in messages for call in message.get("tool_calls", [])]
     ids = [call.pop("id") for call in calls]
-    assert len(set(ids)) == 2 and all(i.startswith("call_") for i in ids)
+    assert len(set(ids)) == 2 and all(re.fullmatch("call_[a-z0-9]{8}", i) for i in ids)
     assert calls == [
         {"type": "function", "index": 0,
          "function": {"name": "a", "arguments": '{"city": "Zürich", "days": 3, "due": null}'}},
@@ -311,13 +320,16 @@ def test_each_openai_call_has_an_id_a_type_an_index_and_string_arguments(monkeyp
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
-def test_the_calls_of_api_chat_have_object_arguments_and_no_openai_fields(monkeypatch, stream):
-    answer = _chat(monkeypatch, [TWO_CALLS], WEATHER_TOOLS, stream=stream)
+def test_the_calls_of_api_chat_have_an_id_an_index_and_object_arguments(monkeypatch, stream):
+    text = TWO_CALLS.replace('"name": "b"', '"name": "b", "index": 7') + _xml_call("c", ("x", "1"))
+    answers = [_chat(monkeypatch, [text], WEATHER_TOOLS, stream=stream) for _ in range(2)]
 
-    message = answer[0]["message"] if stream else answer["message"]
-    assert message["tool_calls"] == [
+    first, second = [(answer[0] if stream else answer)["message"]["tool_calls"] for answer in answers]
+    assert without_id_and_index(first) == without_id_and_index(second) == [
         {"function": {"name": "a", "arguments": {"city": "Zürich", "days": 3, "due": None}}},
-        {"function": {"name": "b", "arguments": {}}}]
+        {"function": {"name": "b", "arguments": {}}},
+        {"function": {"name": "c", "arguments": {"x": "1"}}}]
+    assert {call["id"] for call in first}.isdisjoint(call["id"] for call in second)
 
 
 def _xml_call(name, *params, before="\n", after="\n"):
@@ -581,7 +593,7 @@ def test_xml_parser_exception_keeps_the_block_as_text(fu, monkeypatch, caplog):
 def test_xml_chat_complete_reproduction(monkeypatch):
     body = _chat(monkeypatch, ["<tool_call>", XML_CALL[len("<tool_call>"):]], WEATHER_TOOLS)
 
-    assert body["message"]["tool_calls"] == PARIS_CALL
+    assert without_id_and_index(body["message"]["tool_calls"]) == PARIS_CALL
     assert body["message"]["content"] == ""
     assert body["done_reason"] == "stop"
 
@@ -599,7 +611,7 @@ def test_xml_chat_complete_types_arguments_from_the_request_tools(monkeypatch):
 def test_xml_chat_complete_keeps_the_text_around_the_blocks(monkeypatch):
     body = _chat(monkeypatch, ["Let me check.\n", XML_CALL, "\nOne moment. "], WEATHER_TOOLS)
 
-    assert body["message"]["tool_calls"] == PARIS_CALL
+    assert without_id_and_index(body["message"]["tool_calls"]) == PARIS_CALL
     assert body["message"]["content"] == "Let me check.\n\nOne moment."
     assert body["done_reason"] == "stop"
 
@@ -612,7 +624,7 @@ def test_xml_chat_stream_sends_one_tool_chunk(monkeypatch, tokens):
     chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True)
 
     assert len(chunks) == 2, chunks
-    assert chunks[0]["message"]["tool_calls"] == PARIS_CALL
+    assert without_id_and_index(chunks[0]["message"]["tool_calls"]) == PARIS_CALL
     assert chunks[0]["message"]["content"] == ""
     assert chunks[1]["done"] is True and chunks[1]["done_reason"] == "stop"
 
@@ -622,7 +634,8 @@ def test_xml_chat_stream_types_arguments_from_the_request_tools(monkeypatch):
 
     chunks = _chat(monkeypatch, ["<tool_call>", answer[len("<tool_call>"):]], FORECAST_TOOLS, stream=True)
 
-    assert chunks[0]["message"]["tool_calls"] == [{"function": {"name": "get_forecast", "arguments": {"days": 3}}}]
+    assert without_id_and_index(chunks[0]["message"]["tool_calls"]) == [
+        {"function": {"name": "get_forecast", "arguments": {"days": 3}}}]
 
 
 @pytest.mark.parametrize("filler_tokens", [0, 150], ids=["short", "over-100-tokens"])
@@ -661,7 +674,8 @@ def test_xml_openai_stream_arguments_are_valid_json(monkeypatch):
 
 def _openai_stream_arguments(fu, arguments):
     line = json.dumps({"model": "m", "message": {"role": "assistant", "content": "",
-                                                  "tool_calls": [{"function": {"name": "f", "arguments": arguments}}]},
+                                                  "tool_calls": [{"id": "call_1", "function": {
+                                                      "index": 0, "name": "f", "arguments": arguments}}]},
                        "done": False})
     (sse,) = list(fu.ollama_chat_stream_to_openai_chat_completions_chunks([line]))
     chunk = json.loads(sse[len("data: "):])
@@ -752,7 +766,7 @@ THINK_PROMPT = "<|im_start|>assistant\n<think>\n"
 def test_xml_chat_complete_keeps_thinking_out_of_content(monkeypatch):
     body = _chat(monkeypatch, [THINKING, "I will check.\n", XML_CALL], WEATHER_TOOLS, enable_thinking=True)
 
-    assert body["message"]["tool_calls"] == PARIS_CALL
+    assert without_id_and_index(body["message"]["tool_calls"]) == PARIS_CALL
     content = body["message"]["content"]
     assert "<think>" not in content and "The user wants" not in content, content
     assert body["message"]["thinking"] == "The user wants the weather in Paris.\n"
@@ -772,7 +786,7 @@ def test_chat_complete_ignores_a_tool_call_inside_thinking(monkeypatch, call):
 
 def _stream_result(chunks):
     calls = [c["message"]["tool_calls"] for c in chunks if "tool_calls" in c.get("message", {})]
-    return (calls[0] if calls else None), chunks[-1]["done_reason"]
+    return (without_id_and_index(calls[0]) if calls else None), chunks[-1]["done_reason"]
 
 
 @pytest.mark.parametrize("call", [JSON_CALL, XML_CALL], ids=["json", "xml"])
@@ -782,7 +796,7 @@ def test_call_after_thinking_gives_the_same_result_stream_and_non_stream(monkeyp
     body = _chat(monkeypatch, tokens, WEATHER_TOOLS, enable_thinking=True)
     chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True, enable_thinking=True)
 
-    assert (body["message"]["tool_calls"], body["done_reason"]) == (PARIS_CALL, "stop")
+    assert (without_id_and_index(body["message"]["tool_calls"]), body["done_reason"]) == (PARIS_CALL, "stop")
     assert _stream_result(chunks) == (PARIS_CALL, "stop")
     assert "The user wants" not in body["message"]["content"]
 
@@ -812,7 +826,7 @@ def test_thinking_answer_without_a_call_has_the_thinking_apart_from_the_content(
 def test_call_with_thinking_off_is_still_found_after_a_think_block(monkeypatch):
     body = _chat(monkeypatch, [THINKING, JSON_CALL], WEATHER_TOOLS)
 
-    assert (body["message"]["tool_calls"], body["done_reason"]) == (PARIS_CALL, "stop")
+    assert (without_id_and_index(body["message"]["tool_calls"]), body["done_reason"]) == (PARIS_CALL, "stop")
 
 
 # With tools, a stream holds the answer tokens back until the 100th (max_token_to_wait_for_tool_call in
@@ -836,7 +850,7 @@ def test_a_tool_call_start_in_the_first_tokens_gives_one_tool_chunk_whatever_fol
     chunks = _chat(monkeypatch, tokens, WEATHER_TOOLS, stream=True)
 
     assert len(chunks) == 2
-    assert chunks[0]["message"]["tool_calls"] == PARIS_CALL
+    assert without_id_and_index(chunks[0]["message"]["tool_calls"]) == PARIS_CALL
     assert chunks[-1]["done"] is True
 
 
@@ -1037,7 +1051,7 @@ def test_a_tool_call_after_streamed_thinking_gives_thinking_chunks_then_one_tool
 
     assert _pairs(chunks[:-1]) == [("The user wants the weather.\n", "")]
     assert all("tool_calls" not in c["message"] for c in chunks[:-2])
-    assert chunks[-2]["message"]["tool_calls"] == PARIS_CALL and chunks[-2]["message"]["content"] == ""
+    assert without_id_and_index(chunks[-2]["message"]["tool_calls"]) == PARIS_CALL and chunks[-2]["message"]["content"] == ""
     assert chunks[-1]["done"] is True and chunks[-1]["done_reason"] == "stop"
 
 

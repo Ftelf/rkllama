@@ -396,7 +396,9 @@ When a model calls a tool, the response includes `tool_calls`:
     "content": "",
     "tool_calls": [
       {
+        "id": "call_3f9a2c71",
         "function": {
+          "index": 0,
           "name": "get_current_weather",
           "arguments": {
             "location": "Paris, FR",

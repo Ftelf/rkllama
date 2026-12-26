@@ -6,6 +6,7 @@ import pytest
 
 from test_tool_calls import (
     JSON_CALL, PARIS_CALL, THINK_PROMPT, WEATHER_TOOLS, XML_CALL, _load_format_utils, _server_utils, route_answer,
+    without_id_and_index,
 )
 
 Q = [{"role": "user", "content": "q"}]
@@ -186,11 +187,11 @@ OFF_DIGESTS = {
     "json-call|chat-complete":
         "db7e94f1f183c97904a819499d891286f78e57e874739407a5951cac1eae5a42",
     "json-call|chat-complete-tools":
-        "dbe6634d69271ae72a25ca90c4fc7b76d99dc42ccd4ad19552811410407d0243",
+        "1936403fc65ed0eb5137fd33e9821393222c65f762873f38d4fe3adcdb17f1d0",
     "json-call|chat-stream":
         "eb4fc51e46ac02e183ff034bdb5a9728b14e5bfb04f6d7f2ea095716af510f16",
     "json-call|chat-stream-tools":
-        "5550bdf2b295d4385074cf6ee9a30e3b4e6ed8ee274321de3097943bea826e27",
+        "11cda485de1b7e96a589830672c5d417b26781a2c6859f22c055bd3fd7ebc270",
     "json-call|v1-chat-complete-tools":
         "633ee706d660d30ece195b47f87b621af4465d8e08981e9a53fd443dde1f691c",
     "json-call|v1-chat-stream-tools":
@@ -210,11 +211,11 @@ OFF_DIGESTS = {
     "xml-call|chat-complete":
         "2ef2dd6689661101292a65fc34c6c828982df34f8c5bb27b8a10fd194db6fa95",
     "xml-call|chat-complete-tools":
-        "f32176c209eb7dbc0339d397cc03c6fcf3875ce22f4444522c537b54618496f7",
+        "416608f47d48d11626e95fa80be9c1575757ea52c385a524bb25c628f9fb9959",
     "xml-call|chat-stream":
         "787983156a20031b205c3627b3673fcdfbc22ba77ad0248ed94176d85bdb5a24",
     "xml-call|chat-stream-tools":
-        "5550bdf2b295d4385074cf6ee9a30e3b4e6ed8ee274321de3097943bea826e27",
+        "11cda485de1b7e96a589830672c5d417b26781a2c6859f22c055bd3fd7ebc270",
     "xml-call|v1-chat-complete-tools":
         "40db6f08e60a22204043f73aea8a6788b0034346991bf59a307d8fdb8a1f8107",
     "xml-call|v1-chat-stream-tools":
@@ -282,11 +283,11 @@ OFF_DIGESTS = {
     "end-think-then-call|chat-complete":
         "4eabc23190b2abe07bd90787047e2b67db834fd2140a702a054afcc4bb257f41",
     "end-think-then-call|chat-complete-tools":
-        "921cf9fa43093eee7be01c228fd67ae9b8ec62a633e17d6df39bde3a787306bf",
+        "b4fe52bcc8b4c66a98273ea81674f7c7239a3db558acc2bb0d8e3d164f11fc8d",
     "end-think-then-call|chat-stream":
         "d02700bc707ba7bf347306ce12fc451afd61dbd0c74716bb00dcf9cfdaf3676b",
     "end-think-then-call|chat-stream-tools":
-        "c8ac9949ba4cf670d4a989024a74a0c971e71f0b986557c07a20ee528757cb6d",
+        "1dddd941b9684ea8ae4938eda964144dd63375261036ac9c7e959f41bd4b446e",
     "end-think-then-call|v1-chat-complete-tools":
         "25088f281ff0657bc0dc9b75dc9ae306b08ce31372e546a7f1a9559036f002bb",
     "end-think-then-call|v1-chat-stream-tools":
@@ -430,15 +431,15 @@ def test_a_partial_opening_tag_held_to_the_end_gives_no_chunk_on_chat(monkeypatc
 def test_a_tool_call_answer_keeps_its_thinking_in_the_thinking_field(monkeypatch, call):
     tokens = ["I should check.", "</think>", "\n\n", call]
 
-    body = run(monkeypatch, tokens, tools=WEATHER_TOOLS, thinking=True, prompt_text=THINK_PROMPT)
-    assert body["message"]["tool_calls"] == PARIS_CALL
+    body = run(monkeypatch, tokens, tools=WEATHER_TOOLS, thinking=True, prompt_text=THINK_PROMPT, volatile=True)
+    assert without_id_and_index(body["message"]["tool_calls"]) == PARIS_CALL
     assert body["message"]["thinking"] == "I should check."
     assert body["message"]["content"] == ""
     assert body["done_reason"] == "stop"
 
-    chunks = run(monkeypatch, tokens, stream=True, tools=WEATHER_TOOLS, thinking=True, prompt_text=THINK_PROMPT)
+    chunks = run(monkeypatch, tokens, stream=True, tools=WEATHER_TOOLS, thinking=True, prompt_text=THINK_PROMPT, volatile=True)
     assert chat_pairs(chunks) == [("I should check.", ""), ("", "")]
-    assert chunks[1]["message"]["tool_calls"] == PARIS_CALL
+    assert without_id_and_index(chunks[1]["message"]["tool_calls"]) == PARIS_CALL
     assert chunks[-1]["done_reason"] == "stop"
 
 
@@ -559,7 +560,8 @@ def test_v1_chat_stream_splits_a_chunk_with_thinking_and_content_in_two(monkeypa
 def test_v1_chat_stream_splits_the_tool_call_chunk_from_its_reasoning(monkeypatch):
     ollama_line = json.dumps({
         "model": "m", "message": {"role": "assistant", "content": "", "thinking": "hmm", "tool_calls": [
-            {"function": {"name": "get_weather", "arguments": {"city": "Paris"}}}]}, "done": False})
+            {"id": "call_1", "function": {"index": 1, "name": "get_weather", "arguments": {"city": "Paris"}}}]},
+        "done": False})
     fu = _load_format_utils(monkeypatch, "_test_thinking_output_format_utils")
 
     chunks = [json.loads(c[len("data: "):]) for c in
@@ -569,7 +571,8 @@ def test_v1_chat_stream_splits_the_tool_call_chunk_from_its_reasoning(monkeypatc
     assert chunks[0]["choices"][0]["delta"] == {"role": "assistant", "reasoning": "hmm"}
     second = chunks[1]["choices"][0]["delta"]
     assert "reasoning" not in second and "role" not in second
-    assert second["tool_calls"][0]["function"]["name"] == "get_weather"
+    assert second["tool_calls"] == [{"id": "call_1", "type": "function", "index": 1,
+                                     "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}]
 
 
 def test_v1_chat_stream_puts_the_finish_reason_on_the_last_of_the_split_chunks(monkeypatch):
@@ -728,16 +731,16 @@ def test_a_thinking_with_dotted_capital_i_keeps_the_tool_call(monkeypatch, call,
               "tag-with-thinking": [thinking + "</think>", call],
               "own-tokens": [thinking, "</think>", call]}[layout]
 
-    out = run(monkeypatch, tokens, stream=stream, tools=WEATHER_TOOLS, thinking=True, prompt_text=THINK_PROMPT)
+    out = run(monkeypatch, tokens, stream=stream, tools=WEATHER_TOOLS, thinking=True, prompt_text=THINK_PROMPT, volatile=True)
 
     message = out if not stream else None
     if stream:
         calls = [tc for c in out for tc in (c["message"].get("tool_calls") or [])]
-        assert calls == PARIS_CALL
+        assert without_id_and_index(calls) == PARIS_CALL
         assert "".join(c["message"].get("thinking", "") for c in out) == thinking
         assert out[-1]["done_reason"] == "stop"
     else:
-        assert message["message"]["tool_calls"] == PARIS_CALL
+        assert without_id_and_index(message["message"]["tool_calls"]) == PARIS_CALL
         assert message["message"]["thinking"] == thinking
         assert message["done_reason"] == "stop"
 
@@ -780,9 +783,9 @@ def test_a_request_with_images_feeds_the_opening_tag_from_the_rendered_prompt(mo
 # whole answer is content
 @pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
 def test_thinking_on_without_any_tag_gives_the_answer_and_its_call(monkeypatch, stream):
-    out = run(monkeypatch, [JSON_CALL], stream=stream, tools=WEATHER_TOOLS, thinking=True, prompt_text="prompt")
+    out = run(monkeypatch, [JSON_CALL], stream=stream, tools=WEATHER_TOOLS, thinking=True, prompt_text="prompt", volatile=True)
     chunks = out if stream else [out]
-    assert [tc for c in chunks for tc in (c["message"].get("tool_calls") or [])] == PARIS_CALL
+    assert without_id_and_index([tc for c in chunks for tc in (c["message"].get("tool_calls") or [])]) == PARIS_CALL
     assert all("thinking" not in c["message"] for c in chunks)
     assert chunks[-1]["done_reason"] == "stop"
 

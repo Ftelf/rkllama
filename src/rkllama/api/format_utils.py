@@ -401,13 +401,12 @@ def _finish_reason_after_tool_call(done_reason):
 
 
 def _openai_tool_calls(tool_calls):
-    """Changes the Ollama ``tool_calls`` in place to those of a /v1 answer. There, the arguments are a
-    string that holds JSON (openapi.yaml, ChatCompletionMessageToolCall; Ollama openai/openai.go,
-    ToToolCalls)."""
-    for index, tool in enumerate(tool_calls):
-        tool["id"] = f"call_{uuid.uuid4().hex}"
+    """Changes the Ollama ``tool_calls`` in place to those of a /v1 answer. The id stays, and the index
+    moves from the function to the call. The arguments are a string that holds JSON (openapi.yaml,
+    ChatCompletionMessageToolCall; Ollama openai/openai.go, ToToolCalls)."""
+    for tool in tool_calls:
         tool["type"] = "function"
-        tool["index"] = index
+        tool["index"] = tool["function"].pop("index")
         arguments = tool["function"]["arguments"]
         if not isinstance(arguments, str):
             arguments = json.dumps(arguments, ensure_ascii=False)
