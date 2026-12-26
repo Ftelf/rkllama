@@ -162,6 +162,8 @@ curl -X POST http://localhost:8080/load_model \
 #### **Description**
 Décharge le modèle actuellement chargé. Si le modèle a des requêtes en cours, l'appel attend leur fin, au plus `max_seconds_waiting_worker_response` secondes (section `[model]` de la configuration), puis arrête le modèle. Une requête encore en cours à ce moment est interrompue. `POST /unload_models` (tous les modèles), `DELETE /rm` et `DELETE /api/delete` (avant la suppression des fichiers) et une requête `/api/generate` sans prompt (le déchargement d'Ollama) se comportent de la même façon.
 
+Si le modèle est en cours de chargement, ces appels attendent aussi la fin du chargement et de la requête qui l'a causé. Si le processus du modèle démarre déjà quand la limite est atteinte, le modèle est arrêté juste après le chargement. Un chargement qui attend encore à ce moment, un autre chargement ou un domaine NPU libre, n'est pas arrêté : le modèle peut être chargé après la réponse. Une suppression retire alors les fichiers avant que ce chargement les lise. Seul `POST /unload_model` n'attend pas un chargement : il répond HTTP 400, car le modèle n'est pas encore chargé.
+
 #### **Requête**
 ```http
 POST /unload_model
@@ -290,7 +292,7 @@ curl -X POST http://localhost:8080/pull \
 
 ### **6. DELETE /rm**
 #### **Description**
-Supprime un modèle spécifique. Un modèle chargé est d'abord déchargé, comme par `POST /unload_model` : l'appel attend la fin de ses requêtes en cours.
+Supprime un modèle spécifique. Un modèle chargé est d'abord déchargé, comme par `POST /unload_model` : l'appel attend la fin de ses requêtes en cours. Si le modèle est en cours de chargement, l'appel attend aussi la fin du chargement.
 
 #### **Requête**
 ```http

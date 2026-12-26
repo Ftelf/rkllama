@@ -66,7 +66,7 @@ The answer is one JSON object, also with `"stream": true`. `done_reason` is `loa
 
 `/api/chat` answers `"message": {"role": "assistant", "content": ""}` in place of `response`.
 
-- `keep_alive` unloads the model only if it is zero (`0`, `"0"`, `"0s"`) and the request has no `prompt` or `messages`. The unload waits for the running requests of the model, for at most `max_seconds_waiting_worker_response` seconds.
+- `keep_alive` unloads the model only if it is zero (`0`, `"0"`, `"0s"`) and the request has no `prompt` or `messages`. The unload waits for the running requests of the model, for at most `max_seconds_waiting_worker_response` seconds. If the model still loads, the unload also waits for the end of the load.
 - Unlike Ollama, rkllama does not use any other `keep_alive` value, and it does not use the field in a request with a `prompt` or `messages`. `max_minutes_loaded_in_memory` sets how long an idle model stays loaded.
 - `keep_alive` is a number of seconds or a duration string of Go, such as `"5m"` or `"1h30m"`. `null` is the same as no field. Any other value, also `true` and `false`, answers **HTTP 400** `invalid keep_alive value: <v> (...)` on both routes, before the model loads or unloads.
 - A `prompt` on `/api/generate` that is not a text or `null` answers **HTTP 400** `prompt must be a string`, before the model loads or unloads.
