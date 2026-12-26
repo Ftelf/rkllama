@@ -26,6 +26,9 @@ PR_SET_NAME = 15
 SERVER_PROCESS_NAME = "rkllama_server"
 WORKER_PROCESS_NAME = "rkllama-worker"
 
+# Marks a llama-server that rkllama started. Only the presence counts, not the value
+LLAMA_SERVER_MARK = "LLAMA_SERVER_OF_RKLLAMA"
+
 # Limit of the wait for a process that is certain to end: a killed orphan, or a worker that already
 # closed its sentinel. For a worker, the wait holds _load_lock, so it also delays the loads and unloads
 # of other models. Measured on RK3588 for killed workers: 0.9 s for a 2B model, 2.1 s for a 4B model.
@@ -71,14 +74,14 @@ def _set_process_name(name):
 
 def _kill_orphaned_workers():
     """Kill the workers that a server left behind when it ended without a shutdown (SIGKILL,
-    crash). They keep their NPU memory and the listening socket that they inherited. The caller
-    runs before the server binds, so this function waits until they are gone, at most
-    ORPHAN_EXIT_WAIT_SECONDS.
+    crash). They keep their NPU memory and the listening socket that they inherited, and a
+    ``llama-server`` keeps its own port. The caller runs before the server binds, so this function
+    waits until they are gone, at most ORPHAN_EXIT_WAIT_SECONDS.
 
-    The match is each process with parent PID 1 and the name WORKER_PROCESS_NAME. In a container, the
-    server itself can be process 1. Its living workers match too, so nothing is killed then. The
-    ``llama-server`` of a .gguf model does not match."""
-    processes = list(psutil.process_iter(["pid", "ppid", "name", "status", "cmdline"]))
+    The match is each process with parent PID 1 that has the name WORKER_PROCESS_NAME or, for a
+    ``llama-server``, LLAMA_SERVER_MARK in its environment. In a container, the server itself can be
+    process 1. Its living workers match too, so nothing is killed then."""
+    processes = list(psutil.process_iter(["pid", "ppid", "name", "status", "cmdline", "environ"]))
     if any(proc.info["pid"] == 1 and proc.info["name"] == SERVER_PROCESS_NAME for proc in processes):
         return
     killed = []
@@ -88,7 +91,10 @@ def _kill_orphaned_workers():
             # A kill does not end a zombie, and a process 1 that does not reap its children keeps it
             if info["ppid"] != 1 or info["status"] == psutil.STATUS_ZOMBIE:
                 continue
-            if info["name"] != WORKER_PROCESS_NAME:
+            # A user can set the mark for the server too
+            if info["name"] == SERVER_PROCESS_NAME:
+                continue
+            if info["name"] != WORKER_PROCESS_NAME and LLAMA_SERVER_MARK not in (info["environ"] or {}):
                 continue
             cmd = info.get("cmdline") or []
             logger.warning(
@@ -729,6 +735,7 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
             # ggml_backend_rknpu_buffer_get_tensor). If a glibc arena lies directly behind the
             # buffer, llama-server dies with SIGSEGV. One arena makes that layout unlikely
             "MALLOC_ARENA_MAX": "1",
+            LLAMA_SERVER_MARK: "1",
         }
         if configuration is not None and "ENV" in configuration.keys():
             for var in configuration["ENV"].keys():
