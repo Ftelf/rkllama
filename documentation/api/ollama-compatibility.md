@@ -526,7 +526,7 @@ For an `.rkllm` model, the usage follows Ollama (`openai/openai.go`, `Usage`, `T
 
 For a `.gguf` model, llama-server decides. The exception is a `/v1/completions` request without `prompt`, which rkllama answers itself with the rules above.
 
-For an `.rkllm` model, the speed of each finished chat and generate request is also in the server log (see `documentation/request-log.md`), and `/api/chat` and `/api/generate` send the times with the end of the answer (`prompt_eval_duration`, `eval_duration`). For a `.gguf` model, rkllama gives neither.
+For an `.rkllm` model, the speed of each finished chat and generate request is also in the server log (see `documentation/request-log.md`), and `/api/chat` and `/api/generate` send the times with the end of the answer (`prompt_eval_duration`, `eval_duration`). As in Ollama, `load_duration` there and on `/api/embed` is the time from the start of the request until the model is loaded, and `total_duration` contains it. For a `.gguf` model, rkllama gives none of these.
 
 ## Image generation
 
