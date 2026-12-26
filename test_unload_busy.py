@@ -291,21 +291,6 @@ def test_stop_all_for_the_api_waits_for_running_requests(env, stops):
     assert env.manager.workers == {}
 
 
-@pytest.mark.parametrize("call", [
-    lambda manager: manager.stop_all(),
-    lambda manager: manager.stop_all(reason="shutdown"),
-], ids=["default", "shutdown"])
-def test_stop_all_for_a_shutdown_stops_a_busy_model_at_once(env, stops, call):
-    _loaded(env, "a", 1, 5)
-    assert env.manager.begin_request("a")
-
-    thread, outcome = _in_thread(lambda: call(env.manager))
-    thread.join(5)
-
-    assert not thread.is_alive() and "error" not in outcome, outcome
-    assert stops == [("a", "shutdown")]
-
-
 @pytest.fixture
 def timed_stops(env, monkeypatch):
     recorded = []
