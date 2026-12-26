@@ -227,6 +227,34 @@ def test_a_folder_without_a_model_file_has_no_model(server, monkeypatch, utils, 
     assert _show(server, monkeypatch, expected_status=404) == {"error": "Model file not found in 'm' directory"}
 
 
+def test_the_vision_encoder_is_the_first_rknn_file_by_name(server, utils, tmp_path, listing_order):
+    _model(tmp_path, dict.fromkeys(["b.rknn", "a.rknn", "0.rkllm", "sub/0.rknn"], 1))
+    assert utils.get_encoder_model_path("m") == str(tmp_path / "m" / "a.rknn")
+
+
+def test_v1_models_has_the_models_of_tags_and_the_rknn_models(server, tmp_path, listing_order):
+    """The files of each folder, and the one whose date is `created`, or None if the folder is not in the list."""
+    folders = {
+        "rkllm": (["a.rkllm", "b.rkllm", "a-vision.rknn"], "b.rkllm"), "projector": (["m.gguf", "a-mmproj.gguf"], "m.gguf"),
+        "subfolder": (["sub/m.gguf"], "sub/m.gguf"), "rknn": (["b.rknn", "a.rknn", "piper.json"], "a.rknn"),
+        "diffusion": (["unet/model.rknn", "vae/model.rknn"], "unet"), "only-a-projector": (["mmproj.gguf"], None),
+        "no-file-to-load": (["sub/x.rkllm", "vision.rknn"], None)}
+    expected = {}
+    for name, (files, model_file) in folders.items():
+        _model(tmp_path, dict.fromkeys(files, 1), name=name, **({"Modelfile": "FROM=b.rkllm\n"} if name == "rkllm" else {}))
+        for path in (tmp_path / name).iterdir():
+            os.utime(path, (100, 100))
+        if model_file:
+            os.utime(tmp_path / name / model_file, (200, 200))
+            expected[name] = 200
+    (tmp_path / "plain.rkllm").write_bytes(b"")
+    (tmp_path / "broken-link").mkdir()
+    (tmp_path / "broken-link" / "a.rknn").symlink_to("missing.rknn")
+
+    assert {entry["id"]: entry["created"] for entry in server._openai_models()} == expected
+    assert set(_tags(server)) == {"rkllm", "projector", "subfolder"}
+
+
 @pytest.fixture
 def added(server, manager, monkeypatch, utils):
     """The model paths that load_model gives to the worker manager."""
