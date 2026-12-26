@@ -110,6 +110,47 @@ def test_parallel_in_the_model_config_reaches_the_command_line(launched):
     assert cmd[cmd.index("--parallel") + 1] == "-1"
 
 
+def test_an_argument_without_a_value_becomes_a_flag(launched):
+    (launched.model_dir / "config.ini").write_text("[ARGS]\nkv-unified =\nparallel = 4\n")
+
+    _run(launched, [9])
+
+    assert launched.cmds[0][-3:] == ["--kv-unified", "--parallel", "4"]
+
+
+def test_variables_of_the_server_process_do_not_reach_llama_server(launched, monkeypatch):
+    monkeypatch.setenv("LLAMA_ARG_N_PARALLEL", "4")
+    monkeypatch.setenv("LLAMA_ARG_CTX_SIZE", "512")
+
+    _run(launched, [9])
+
+    assert launched.envs[0]["LLAMA_ARG_N_PARALLEL"] == "1"
+    assert "LLAMA_ARG_CTX_SIZE" not in launched.envs[0]
+
+
+def test_the_model_config_cannot_replace_the_port_the_model_and_the_cpus(launched):
+    (launched.model_dir / "config.ini").write_text("[ARGS]\nport = 1\nmodel = other.gguf\ncpu-list = 0\nparallel = 4\n")
+
+    _run(launched, [9])
+
+    cmd = launched.cmds[0]
+    assert cmd[cmd.index("--port") + 1] == "19990"
+    assert cmd[cmd.index("--model") + 1] == str(launched.model_dir / "m.gguf")
+    assert [cmd.count(arg) for arg in ("--port", "--model", "--cpu-list", "--parallel")] == [1, 1, 1, 1]
+
+
+def test_only_a_relative_file_argument_gets_the_model_folder(launched):
+    (launched.model_dir / "config.ini").write_text(
+        "[ARGS]\nmmproj = mmproj.gguf\nlog-file = llama.log\nmodel-draft = /drafts/a.gguf\nspec-draft-model = b.gguf\n")
+
+    _run(launched, [9])
+
+    folder = launched.model_dir
+    assert launched.cmds[0][-8:] == [
+        "--mmproj", str(folder / "mmproj.gguf"), "--log-file", str(folder / "llama.log"),
+        "--model-draft", "/drafts/a.gguf", "--spec-draft-model", str(folder / "b.gguf")]
+
+
 def test_llama_server_starts_with_one_memory_arena(launched):
     _run(launched, [9])
 
