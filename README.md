@@ -566,6 +566,8 @@ The structure of a GGUF model is similar to rkllm models. You need a folder with
 
    rkllama loads the first .gguf file by name as the model. It skips a file with 'mmproj' in its name, and the files that the `mmproj`, `model-draft` and `spec-draft-model` entries in `[ARGS]` of config.ini name. For images, always set the `mmproj` entry (see the examples below), because llama-server gets the projector only through this entry.
 
+   Only a file with the lower-case ending `.gguf` counts as a model file. If the model folder or a subfolder also has an `.rkllm` file, rkllama uses the `.rkllm` file and not the `.gguf` file. To use the `.gguf` file, move it to a model folder of its own. Unload a `.gguf` model before you add an `.rkllm` file to its folder.
+
    The contents of the config.ini are llama.cpp environment vars for RKNPU inference explained by the author of the fork: https://github.com/invisiofficial/rk-llama.cpp/tree/rknpu2/ggml/src/ggml-rknpu2 (RKNPU_DOMAINS variable is skipped because rkllama handles it) and llama.cpp arguments for the llama-server process: https://github.com/invisiofficial/rk-llama.cpp/blob/rknpu2/tools/server/README.md (Your are only allowed to use arguments that starts with '--')
 
    The `model` of each answer is the model name of the request, without its namespace. rkllama starts llama-server with this name as the alias, and ignores `alias` in `[ARGS]` and `LLAMA_ARG_ALIAS` in `[ENV]`. `/v1/chat/completions` and `/v1/completions` can still answer a wrong name in two cases: the name of the model folder has a comma, because llama-server splits an alias there, or llama-server finds an `alias` in its own file `/etc/llama.cpp/config.ini` or `~/.config/llama.cpp/config.ini`.
