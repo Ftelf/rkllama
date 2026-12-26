@@ -1,9 +1,11 @@
 import sys, os, subprocess, resource, argparse, shutil, time, requests, json, datetime, logging
 import functools
 import re
+import socket
 from huggingface_hub import hf_hub_url, HfFileSystem
 from flask import Flask, request, jsonify, Response, stream_with_context, send_file
 from flask_cors import CORS
+from urllib3.exceptions import ProtocolError, ReadTimeoutError
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -2073,6 +2075,26 @@ class LlamaServerStreamError(Exception):
     """An error event of llama-server in a running stream. The text is the message of the event."""
 
 
+def _is_timeout(error):
+    """True for each timeout of requests. While it connects or waits for the HTTP headers, that is a
+    requests.Timeout. Else it is a requests.ConnectionError, and its first argument is an exception of
+    urllib3: a ReadTimeoutError after the headers, or a ProtocolError with a socket.timeout while requests
+    sends the body."""
+    if isinstance(error, requests.Timeout):
+        return True
+    cause = error.args[0] if isinstance(error, requests.ConnectionError) and error.args else None
+    return isinstance(cause, ReadTimeoutError) or (
+        isinstance(cause, ProtocolError) and any(isinstance(arg, socket.timeout) for arg in cause.args))
+
+
+def _llama_server_failure(error, model_name):
+    """The ApiError for an exception while rkllama asks llama-server or reads its answer."""
+    if _is_timeout(error):
+        from rkllama.api.server_utils import worker_timeout_error
+        return worker_timeout_error(model_name, int(rkllama.config.get("model", "max_seconds_waiting_worker_response")))
+    return ApiError(500, INTERNAL_ERROR_MESSAGE)
+
+
 def forward_request_to_llama_cpp_worker(request):
     """Answer a request for a .gguf model through its llama-server, and load the model first if needed.
     The caller has checked that the body is a JSON object with a valid model name."""
@@ -2131,7 +2153,7 @@ def forward_request_to_llama_cpp_worker(request):
             proxy_route_url,
             json=data,
             headers=headers,
-            timeout=120,
+            timeout=int(rkllama.config.get("model", "max_seconds_waiting_worker_response")),
             stream=exchange.stream
         )
 
@@ -2180,9 +2202,9 @@ def forward_request_to_llama_cpp_worker(request):
                         yield f"{line}\n"
             except LlamaServerStreamError as e:
                 yield error_frame(str(e))
-            except Exception:
+            except Exception as e:
                 logger.exception(f"The llama-server stream of model '{model_name}' failed")
-                yield error_frame(INTERNAL_ERROR_MESSAGE)
+                yield error_frame(_llama_server_failure(e, model_name).message)
             finally:
                 variables.worker_manager_rkllm.end_request(model_name)
 
@@ -2194,7 +2216,7 @@ def forward_request_to_llama_cpp_worker(request):
         raise
     except Exception as e:
         logger.exception(f"Error routing to llama-server for model '{model_name}': {e}")
-        raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
+        raise _llama_server_failure(e, model_name) from e
     finally:
         if not released_by_stream:
             variables.worker_manager_rkllm.end_request(model_name)
