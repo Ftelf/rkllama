@@ -1758,6 +1758,18 @@ def _is_raw(data):
     return bool(raw)
 
 
+def _request_stream(data, default):
+    """The `stream` of a chat or generate request, ``default`` if it is missing or null: True on /api,
+    False on /v1. Raises ApiError 400 for a wrong type (Ollama api/types.go, GenerateRequest and
+    ChatRequest; openai/openai.go, ChatCompletionRequest and CompletionRequest)."""
+    stream = data.get("stream")
+    if stream is None:
+        return default
+    if not isinstance(stream, bool):
+        raise ApiError(400, "stream must be a boolean", type="invalid_request_error", param="stream")
+    return stream
+
+
 def _prompt_text(data):
     """The `prompt` of a request, None if it is missing or null. Raises ApiError 400 if it is not one
     text (Ollama api/types.go, GenerateRequest and EmbeddingRequest; openai/openai.go,
@@ -1846,18 +1858,20 @@ class Exchange:
 
 def _generate_to_rkllm(data, model_name):
     _prompt_text(data)
+    stream = _request_stream(data, default=True)
     # A model that does not exist goes on to the handler, so the request gets an error
     if _keep_alive_is_zero(data) and _has_no_prompt(data) and os.path.isdir(_model_dir(model_name)):
         return Exchange(data, empty_answer=lambda done_reason: ollama_empty_answer(model_name, done_reason), unload=True)
-    return Exchange(data, stream=data.get('stream', True))
+    return Exchange(data, stream=stream)
 
 
 def _chat_to_rkllm(data, model_name):
+    stream = _request_stream(data, default=True)
     # As in _generate_to_rkllm
     if _keep_alive_is_zero(data) and _has_no_messages(data) and os.path.isdir(_model_dir(model_name)):
         return Exchange(data, empty_answer=lambda done_reason: ollama_empty_answer(model_name, done_reason, is_chat=True),
                         unload=True)
-    return Exchange(data, stream=data.get('stream', True))
+    return Exchange(data, stream=stream)
 
 
 def _completions_to_rkllm(data, model_name):
@@ -1866,10 +1880,10 @@ def _completions_to_rkllm(data, model_name):
     # Only one text, as in Ollama (openai/openai.go, CompletionRequest, which has no keep_alive). OpenAI
     # also takes a list of texts and token ids (openapi.yaml, CreateCompletionRequest)
     _prompt_text(data)
+    stream = _request_stream(data, default=False)
     include_usage = _include_usage(data)
     _check_token_limits(data, "max_tokens")
     data = openai_to_ollama_generate_request(data)
-    stream = data.get('stream', True)
     return Exchange(data, stream=stream,
                     answer=lambda answer: openai_answer(answer, stream, is_chat=False, include_usage=include_usage))
 
@@ -1908,12 +1922,12 @@ def _chat_completions_to_rkllm(data, model_name):
             raise ApiError(400, "reasoning must be a string", type="invalid_request_error", param="messages")
     _parse_tool_call_arguments(messages)
     think = _think_from_reasoning(data)
+    stream = _request_stream(data, default=False)
     include_usage = _include_usage(data)
     _check_token_limits(data, "max_tokens", "max_completion_tokens")
     data = openai_to_ollama_chat_request(data)
     if think is not None:
         data['think'] = think
-    stream = data.get('stream', True)
     return Exchange(data, stream=stream,
                     answer=lambda answer: openai_answer(answer, stream, is_chat=True, include_usage=include_usage))
 
@@ -1964,7 +1978,7 @@ def _openai_to_llama_server(data, model_name):
 def _completions_to_llama_server(data, model_name):
     if not _has_no_prompt(data):
         return _openai_to_llama_server(data, model_name)
-    stream = data.get("stream", False)
+    stream = _request_stream(data, default=False)
     include_usage = _include_usage(data)
 
     def empty_answer(done_reason):
@@ -1976,18 +1990,19 @@ def _completions_to_llama_server(data, model_name):
 
 
 def _chat_to_llama_server(data, model_name):
+    stream = _request_stream(data, default=True)
     # Before the test for messages, because a wrong keep_alive is always a 400
     unload = _keep_alive_is_zero(data)
     if _has_no_messages(data):
         return Exchange(data, empty_answer=lambda done_reason: ollama_empty_answer(model_name, done_reason, is_chat=True),
                         unload=unload)
-    stream = data.get("stream", False)
-    return Exchange(ollama_to_openai_chat(data), stream=stream,
+    return Exchange(ollama_to_openai_chat(dict(data, stream=stream)), stream=stream,
                     answer=_openai_to_ollama_stream if stream else openai_to_ollama_response)
 
 
 def _generate_to_llama_server(data, model_name):
     prompt = _prompt_text(data)
+    stream = _request_stream(data, default=True)
     # Before the test for a prompt, because a wrong keep_alive is always a 400
     unload = _keep_alive_is_zero(data)
     if not prompt:
@@ -1996,14 +2011,14 @@ def _generate_to_llama_server(data, model_name):
     message = {"role": "user", "content": prompt}
     if data.get("images"):
         message["images"] = data["images"]
-    stream = data.get("stream", False)
 
     def answer(upstream):
         if stream:
             return _openai_to_ollama_stream(upstream, ollama_chat_to_generate)
         return ollama_chat_to_generate(openai_to_ollama_response(upstream))
 
-    return Exchange(ollama_to_openai_chat(dict(data, messages=[message], tools=None)), stream=stream, answer=answer)
+    return Exchange(ollama_to_openai_chat(dict(data, messages=[message], tools=None, stream=stream)), stream=stream,
+                    answer=answer)
 
 
 def _embed_to_llama_server(data, model_name):

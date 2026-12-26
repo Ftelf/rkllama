@@ -267,12 +267,10 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
     """Changes the messages of `openai_payload` in place and returns a payload that shares them."""
     messages = openai_payload.get("messages", [])
     model = openai_payload.get("model")
-    stream = openai_payload.get("stream", False)
 
     ollama_payload = {
         "model": model,
         "messages": messages,
-        "stream": stream,
     }
 
     supported_option_mappings = {
@@ -345,13 +343,11 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
         prompt = ""
     
     model = openai_payload.get("model")
-    stream = openai_payload.get("stream", False)
     images = openai_payload.get("images", [])
 
     ollama_payload = {
         "model": model,
         "prompt": prompt,
-        "stream": stream,
     }
 
     supported_option_mappings = {

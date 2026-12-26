@@ -89,10 +89,12 @@ def test_generate_sends_the_prompt_as_a_chat_and_answers_in_the_generate_shape(p
     content, status = proxy.ask("/api/generate", {
         "prompt": "Why?", "system": "Be brief.", "images": ["QUJD"], "options": {"temperature": 0.5},
         "messages": [{"role": "user", "content": "ignored"}], "tools": [{"type": "function"}],
+        "stream": False,
     }, LlamaServerAnswer(_completion(content="Because.", reasoning_content="hm")))
 
     assert proxy.sent == [(f"{BASE_URL}/v1/chat/completions", {
         "model": GGUF_FILE,
+        "stream": False,
         "temperature": 0.5,
         "messages": [
             {"role": "system", "content": "Be brief."},
@@ -119,7 +121,7 @@ def test_generate_with_images_but_no_prompt_only_loads_the_model(proxy):
 
 
 def test_generate_answer_without_thinking_has_no_thinking_key(proxy):
-    content, _ = proxy.ask("/api/generate", {"prompt": "Why?"},
+    content, _ = proxy.ask("/api/generate", {"prompt": "Why?", "stream": False},
                            LlamaServerAnswer(_completion(content="Because.", reasoning_content="")))
     assert content["response"] == "Because."
     assert "thinking" not in content
@@ -406,7 +408,8 @@ def test_chat_request_and_answer_are_unchanged(proxy):
     sent = {"model": GGUF_FILE, "tools": tools, "max_tokens": 9, "messages": messages}
     base = {"model": GGUF_FILE, "created_at": CREATED_AT}
 
-    answer = proxy.ask("/api/chat", body, LlamaServerAnswer(_completion(content="Because.", reasoning_content="hm")))
+    answer = proxy.ask("/api/chat", {**body, "stream": False},
+                       LlamaServerAnswer(_completion(content="Because.", reasoning_content="hm")))
     stream = proxy.ask("/api/chat", {**body, "stream": True}, LlamaServerAnswer(chunks=STREAM))
 
     assert json.dumps(answer) == json.dumps([
@@ -417,7 +420,7 @@ def test_chat_request_and_answer_are_unchanged(proxy):
         {"message": {"role": "assistant", "content": "Hel"}, "done": False},
         {"message": {"role": "assistant", "content": "lo"}, "done": False},
         {"message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop"})]
-    assert proxy.sent == [(f"{BASE_URL}/v1/chat/completions", sent),
+    assert proxy.sent == [(f"{BASE_URL}/v1/chat/completions", {**sent, "stream": False}),
                           (f"{BASE_URL}/v1/chat/completions", {**sent, "stream": True})]
 
 
