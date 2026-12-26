@@ -232,6 +232,20 @@ def test_full_domains_unload_least_recently_used_idle_llm(env, monkeypatch):
     assert created[0].worker_model_info.base_domain_id == [2], "the new model did not get the freed domain"
 
 
+def test_a_request_without_a_task_protects_its_model_from_the_next_eviction(env, monkeypatch):
+    """The fake workers have no type, and the eviction treats .rkllm and .gguf models the same."""
+    _limit_models(env, monkeypatch, 2)
+    _use_fake_workers(env, monkeypatch, [])
+    _loaded(env, "warmed-up", 2, 30)
+    _loaded(env, "other", 1, 5)
+
+    assert env.manager.load_and_begin_request("warmed-up") is None
+    env.manager.end_request("warmed-up")
+
+    assert env.manager.add_worker("third", "third.rkllm", "dir") is True
+    assert set(env.manager.workers) == {"warmed-up", "third"}
+
+
 def test_limit_one_swaps_models(env, monkeypatch):
     _limit_models(env, monkeypatch, 1)
     created = []
