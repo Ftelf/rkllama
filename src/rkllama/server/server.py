@@ -15,7 +15,7 @@ from rkllama.api.classes import *
 from rkllama.api.rkllm import *
 import rkllama.api.variables as variables
 from rkllama.api.debug_utils import check_response_format
-from rkllama.api.format_utils import strtobool, _strict_json_loads, openai_to_ollama_chat_request, openai_to_ollama_generate_request, ollama_to_openai_chat, openai_to_ollama_response, OpenAIToOllamaStreamConverter, openai_answer, handle_ollama_embedding_response, ollama_chat_to_generate, ollama_empty_answer, openai_embeddings_to_ollama
+from rkllama.api.format_utils import strtobool, _strict_json_loads, openai_to_ollama_chat_request, openai_to_ollama_generate_request, ollama_to_openai_chat, openai_to_ollama_response, OpenAIToOllamaStreamConverter, ToolCallArgumentsError, openai_answer, handle_ollama_embedding_response, ollama_chat_to_generate, ollama_empty_answer, openai_embeddings_to_ollama
 from rkllama.api.model_utils import (
     extract_model_details, 
     get_huggingface_model_info,
@@ -2220,6 +2220,9 @@ def forward_request_to_llama_cpp_worker(request):
                         yield f"{line}\n"
             except LlamaServerStreamError as e:
                 yield error_frame(str(e))
+            except ToolCallArgumentsError as e:
+                logger.error(f"The answer for model '{model_name}' failed: {e}")
+                yield error_frame(str(e))
             except Exception as e:
                 logger.exception(f"The llama-server stream of model '{model_name}' failed")
                 yield error_frame(_llama_server_failure(e, model_name, worker).message)
@@ -2232,6 +2235,9 @@ def forward_request_to_llama_cpp_worker(request):
 
     except ApiError:
         raise
+    except ToolCallArgumentsError as e:
+        logger.error(f"The answer for model '{model_name}' failed: {e}")
+        raise ApiError(500, str(e)) from e
     except Exception as e:
         logger.exception(f"Error routing to llama-server for model '{model_name}': {e}")
         raise _llama_server_failure(e, model_name, worker) from e

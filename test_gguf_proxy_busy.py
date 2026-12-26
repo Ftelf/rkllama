@@ -171,6 +171,7 @@ def _load_server(monkeypatch, tmp_path, manager):
                  openai_to_ollama_chat_request=None,
                  openai_to_ollama_generate_request=None, ollama_to_openai_chat=lambda data: data,
                  openai_to_ollama_response=lambda content: content, OpenAIToOllamaStreamConverter=object,
+                 ToolCallArgumentsError=type("ToolCallArgumentsError", (ValueError,), {}),
                  openai_answer=None, handle_ollama_embedding_response=None, ollama_empty_answer=None,
                  ollama_chat_to_generate=None, openai_embeddings_to_ollama=None,
                  ollama_stream_error_to_openai=None, OPENAI_STREAM_DONE=None)

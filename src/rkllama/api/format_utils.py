@@ -782,11 +782,39 @@ def openai_answer(answer, stream, is_chat, include_usage=False):
 
 
 
+class ToolCallArgumentsError(ValueError):
+    """The arguments of a tool call of llama-server are not a JSON object, for example because the token
+    limit cut the call. The text names the function and does not hold the arguments."""
+
+
+def _ollama_tool_calls(calls):
+    """The tool calls of llama-server as those of /api/chat (Ollama llm/llama_server.go,
+    accumulatedToolCalls). Without a stream, llama-server sends no index, so the position counts."""
+    tool_calls = []
+    for position, call in enumerate(calls):
+        function = call.get("function", {})
+        name = function.get("name") or ""
+        arguments = (function.get("arguments") or "").strip() or "{}"
+        if not _holds_json_object(arguments):
+            raise ToolCallArgumentsError(
+                f"llama-server returned invalid tool call arguments for {json.dumps(name, ensure_ascii=False)}")
+        tool_calls.append({
+            **({"id": call["id"]} if call.get("id") else {}),
+            "function": {
+                "index": call.get("index", position),
+                "name": name,
+                "arguments": json.loads(arguments)
+            }
+        })
+    return tool_calls
+
+
 def openai_to_ollama_response(
     openai_response: Dict[str, Any],
     model: str = None,
 ) -> Dict[str, Any]:
-    """A non-stream /v1/chat/completions answer of llama-server in the /api/chat shape."""
+    """A non-stream /v1/chat/completions answer of llama-server in the /api/chat shape. Raises
+    ToolCallArgumentsError."""
     created = openai_response.get("created", int(time.time()))
 
     ollama_response = {
@@ -845,33 +873,7 @@ def openai_to_ollama_response(
         ollama_message["thinking"] = reasoning
 
     if message.get("tool_calls"):
-
-        tool_calls = []
-
-        for tc in message["tool_calls"]:
-
-            function_data = tc.get("function", {})
-
-            arguments = function_data.get("arguments", {})
-
-            # Arguments that are not valid JSON stay a string, although Ollama has an object there
-            # (api/types.go, ToolCallFunctionArguments)
-            if isinstance(arguments, str):
-
-                try:
-                    import json
-                    arguments = json.loads(arguments)
-                except Exception:
-                    pass
-
-            tool_calls.append({
-                "function": {
-                    "name": function_data.get("name"),
-                    "arguments": arguments
-                }
-            })
-
-        ollama_message["tool_calls"] = tool_calls
+        ollama_message["tool_calls"] = _ollama_tool_calls(message["tool_calls"])
 
     ollama_response["message"] = ollama_message
 
@@ -1454,8 +1456,8 @@ class OpenAIToOllamaStreamConverter:
     """Turns the lines of one /v1/chat/completions stream of llama-server into chunks of /api/chat.
 
     A chunk of Ollama has the arguments of a tool call as an object (api/types.go,
-    ToolCallFunctionArguments), so the pieces of a call stay here until the finish_reason tool_calls.
-    If it does not come, they are lost silently."""
+    ToolCallFunctionArguments), so the pieces of a call stay here until a finish_reason comes. Without
+    one, they are lost silently."""
 
     def __init__(self, model):
         self.model = model
@@ -1481,7 +1483,8 @@ class OpenAIToOllamaStreamConverter:
 
     def process_line(self, line: str):
         """The chunks for one line, as dicts. The list is empty if the line gives none, also for a data
-        line that is not valid JSON."""
+        line that is not valid JSON. Raises ToolCallArgumentsError. Then no call of the answer is sent, also
+        no complete one (Ollama llm/llama_server.go, Chat)."""
 
         if not line:
             return []
@@ -1569,63 +1572,50 @@ class OpenAIToOllamaStreamConverter:
 
                 if idx not in self.tool_calls:
                     self.tool_calls[idx] = {
-                        "name": "",
-                        "arguments": ""
+                        "index": idx,
+                        "function": {
+                            "name": "",
+                            "arguments": ""
+                        }
                     }
 
+                if tc.get("id"):
+                    self.tool_calls[idx]["id"] = tc["id"]
+
+                function = self.tool_calls[idx]["function"]
                 function_data = tc.get("function", {})
 
                 if "name" in function_data:
-                    self.tool_calls[idx]["name"] += (
+                    function["name"] += (
                         function_data["name"] or ""
                     )
 
                 if "arguments" in function_data:
-                    self.tool_calls[idx]["arguments"] += (
+                    function["arguments"] += (
                         function_data["arguments"] or ""
                     )
 
-        if finish_reason == "tool_calls":
-
-            ollama_tool_calls = []
-
-            for idx in sorted(self.tool_calls.keys()):
-
-                tool = self.tool_calls[idx]
-
-                arguments = tool["arguments"]
-
-                try:
-                    arguments = json.loads(arguments)
-                except Exception:
-                    pass
-
-                ollama_tool_calls.append({
-                    "function": {
-                        "name": tool["name"],
-                        "arguments": arguments
-                    }
-                })
+        if finish_reason is not None and self.tool_calls:
 
             results.append({
                 **self._base_chunk(),
                 "message": {
                     "role": "assistant",
                     "content": "",
-                    "tool_calls": ollama_tool_calls
+                    "tool_calls": _ollama_tool_calls(
+                        self.tool_calls[idx] for idx in sorted(self.tool_calls)
+                    )
                 },
                 "done": False
             })
 
             self.tool_calls.clear()
+
+        if finish_reason == "tool_calls":
+
             self.tool_call_sent = True
 
-            return results
-
-        if (
-            finish_reason is not None
-            and finish_reason != "tool_calls"
-        ):
+        elif finish_reason is not None:
 
             results.append({
                 **self._base_chunk(),
@@ -1645,9 +1635,9 @@ def ollama_to_openai_chat(req):
     """An /api/chat request in the shape of /v1/chat/completions. A field or an option that is not
     mapped here is dropped silently, and so is a JSON schema in format.
 
-    The tool calls get new ids. The tool results get these ids in order, because their own
-    tool_call_id and tool_name are not read. A result in another order, or one that comes after a
-    call without a result, can get the id of the wrong call."""
+    A tool call without an id gets a new one. A tool result without a tool_call_id gets the id of the
+    first open call that no result directly after it names. This can still be the wrong call. The
+    tool_name is not read."""
     req = copy.deepcopy(req)
 
     openai_req = {
@@ -1693,15 +1683,29 @@ def ollama_to_openai_chat(req):
 
     pending_tool_call_ids = []
 
-    for msg in req.get("messages", []):
+    request_messages = req.get("messages", [])
+
+    for position, msg in enumerate(request_messages):
 
         role = msg.get("role", "user")
 
         if role == "tool":
 
-            if pending_tool_call_ids:
+            tool_call_id = msg.get("tool_call_id")
 
-                tool_call_id = pending_tool_call_ids.pop(0)
+            if not tool_call_id:
+                open_ids = list(pending_tool_call_ids)
+                for later in request_messages[position + 1:]:
+                    if later.get("role") != "tool":
+                        break
+                    if later.get("tool_call_id") in open_ids:
+                        open_ids.remove(later["tool_call_id"])
+                tool_call_id = open_ids[0] if open_ids else None
+
+            if tool_call_id in pending_tool_call_ids:
+                pending_tool_call_ids.remove(tool_call_id)
+
+            if tool_call_id:
 
                 messages.append({
                     "role": "tool",
@@ -1734,7 +1738,7 @@ def ollama_to_openai_chat(req):
 
                 fn = tc.get("function", {})
 
-                tool_call_id = f"call_{idx}"
+                tool_call_id = tc.get("id") or f"call_{idx}"
 
                 pending_tool_call_ids.append(tool_call_id)
 

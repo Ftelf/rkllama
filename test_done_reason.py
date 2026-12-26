@@ -90,7 +90,7 @@ def test_a_gguf_answer_has_no_reason_tool_calls(fu, finish_reason, reason):
     message = {"role": "assistant", "content": None, "tool_calls": [CALL]}
     out = fu.openai_to_ollama_response({"model": "m", "choices": [{"message": message, "finish_reason": finish_reason}]})
     assert (out["done"], out["done_reason"]) == (True, reason)
-    assert out["message"]["tool_calls"] == [{"function": {"name": "f", "arguments": {"a": 1}}}]
+    assert out["message"]["tool_calls"] == [{"id": "c", "function": {"index": 0, "name": "f", "arguments": {"a": 1}}}]
 
 
 @pytest.mark.parametrize("delta, finish_reason, reason", [

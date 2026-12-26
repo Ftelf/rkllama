@@ -56,5 +56,5 @@ def test_thinking_kept_next_to_tool_calls(fu):
         "role": "assistant",
         "content": "",
         "thinking": "plan",
-        "tool_calls": [{"function": {"name": "f", "arguments": {"a": 1}}}],
+        "tool_calls": [{"id": "c1", "function": {"index": 0, "name": "f", "arguments": {"a": 1}}}],
     }
