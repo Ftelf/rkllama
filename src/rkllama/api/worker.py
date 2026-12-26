@@ -740,6 +740,7 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
     ``base_domain_id`` is the list of NPU domains that llama-server can use. rk-llama.cpp sorts them
     and fills the lowest one first."""
 
+    server_process = None
     try:
 
         logger.debug(f"Executing llama.cpp on port {port} for model {gguf_model_path} in domain {base_domain_id}")
@@ -817,16 +818,18 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
             if need_more_iommu_domains:
                 logger.info(f"Failed to run llama-server for model {model_name} for iommu domains {base_domain_id}. Memory insufficient.")
                 return -1
-            raise Exception(f"Llama.cpp worker not initilized.")
+            raise Exception(f"Llama.cpp worker not initialized.")
 
         logger.info(f"Llama.cpp started (PID: {server_process.pid})")
         return server_process
 
-    except FileNotFoundError as e:
-        logger.error("Error: llama-server not found in PATH", e)
-        raise
-    except Exception as e:
-        logger.error("Unexpected error running llama.cpp:", e)
+    except Exception:
+        if server_process is not None:
+            server_process.kill()
+            try:
+                server_process.wait(timeout=KILL_EXIT_WAIT_SECONDS)
+            except subprocess.TimeoutExpired:
+                logger.error(f"llama-server (pid {server_process.pid}) is still alive {KILL_EXIT_WAIT_SECONDS} s after SIGKILL. It keeps its memory and its NPU domains.")
         raise
 
 def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
@@ -2101,11 +2104,8 @@ class Worker:
 
                     return True
 
-                except:
-                    logger.error(f"No response received creating the Worker of the model {self.worker_model_info.model} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
-                    if self.process is not None and not isinstance(self.process, int):
-                        self.process.kill()
-                        self.process.wait(timeout=5)
+                except Exception:
+                    logger.exception(f"Cannot load the GGUF model {self.worker_model_info.model}")
                     return False
                 
             if is_rkllm_model(self.worker_model_info.model): 

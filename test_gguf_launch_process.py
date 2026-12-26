@@ -1,6 +1,7 @@
 """The launch of llama-server with a real child process. The stand-in for llama-server is a script with
 the name taskset, because rkllama starts llama-server through taskset."""
 import logging
+import signal
 import socket
 import subprocess
 import sys
@@ -42,6 +43,11 @@ exit 1
 BAD_ARGUMENT = """#!/bin/sh
 echo 'error: invalid argument: --no-such-flag' >&2
 exit 1
+"""
+
+HANGING = """#!/bin/sh
+echo 'loading the model'
+exec /bin/sleep 60
 """
 
 
@@ -89,8 +95,10 @@ def launch(monkeypatch, tmp_path):
     worker.task_queue.join_thread()
 
 
-def _errors(caplog, name):
-    return [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR and record.name == name]
+def _errors(caplog):
+    """The ERROR lines, each with its exception."""
+    return [record.getMessage() + (f": {record.exc_info[1]}" if record.exc_info else "")
+            for record in caplog.records if record.levelno == logging.ERROR]
 
 
 def test_a_llama_server_that_logs_much_loads_and_answers_each_request(launch, caplog):
@@ -112,10 +120,39 @@ def test_a_memory_error_before_many_lines_gives_a_try_with_one_more_domain(launc
     assert launch.load(MEMORY_ERROR, domains=[9, 8]) is False
 
     assert [process.domains for process in launch.started] == ["9", "9,8"]
-    assert any("do not fit the NPU domains [9, 8]" in message for message in _errors(caplog, "rkllama.worker"))
+    assert any("do not fit the NPU domains [9, 8]" in message for message in _errors(caplog))
 
 
-def test_the_output_of_a_failed_start_is_in_the_log(launch, caplog):
+def test_a_llama_server_that_exits_is_logged_with_its_output(launch, caplog):
     assert launch.load(BAD_ARGUMENT) is False
 
-    assert any("error: invalid argument: --no-such-flag" in message for message in _errors(caplog, "rkllama.model_utils"))
+    assert _errors(caplog) == [
+        "Unexpected exception in llama-server process: error: invalid argument: --no-such-flag\n",
+        f"Cannot load the GGUF model {MODEL}: Llama.cpp worker not initialized."]
+
+
+def test_a_missing_taskset_is_named_in_the_log(launch, caplog):
+    assert launch.load(None) is False
+
+    [error] = _errors(caplog)
+    assert error.startswith(f"Cannot load the GGUF model {MODEL}: ") and "'taskset'" in error
+
+
+def test_an_error_after_the_start_leaves_no_llama_server(launch, caplog):
+    launch.settings["max_seconds_waiting_worker_response"] = 0
+
+    assert launch.load(HANGING) is False
+
+    assert _errors(caplog) == [f"Cannot load the GGUF model {MODEL}: max_wait must be a positive number"]
+    assert [process.returncode for process in launch.started] == [-signal.SIGKILL]
+
+
+def test_a_llama_server_that_never_answers_is_logged_as_a_timeout_and_killed(launch, caplog):
+    launch.settings["max_seconds_waiting_worker_response"] = 1
+
+    assert launch.load(HANGING) is False
+
+    assert _errors(caplog) == [
+        "Timeout waiting for llama-server process to start: loading the model\n",
+        f"Cannot load the GGUF model {MODEL}: Llama.cpp worker not initialized."]
+    assert [process.returncode for process in launch.started] == [-signal.SIGKILL]
