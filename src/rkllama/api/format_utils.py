@@ -401,10 +401,7 @@ def _openai_tool_calls(tool_calls):
     for tool in tool_calls:
         tool["type"] = "function"
         tool["index"] = tool["function"].pop("index")
-        arguments = tool["function"]["arguments"]
-        if not isinstance(arguments, str):
-            arguments = json.dumps(arguments, ensure_ascii=False)
-        tool["function"]["arguments"] = arguments
+        tool["function"]["arguments"] = json.dumps(tool["function"]["arguments"], ensure_ascii=False)
     return tool_calls
 
 
@@ -802,8 +799,8 @@ def _ollama_tool_calls(calls):
     for position, call in enumerate(calls):
         function = call.get("function", {})
         name = function.get("name") or ""
-        arguments = (function.get("arguments") or "").strip() or "{}"
-        if not _holds_json_object(arguments):
+        arguments = _json_object((function.get("arguments") or "").strip() or "{}")
+        if arguments is None:
             raise ToolCallArgumentsError(
                 f"llama-server returned invalid tool call arguments for {json.dumps(name, ensure_ascii=False)}")
         tool_calls.append({
@@ -811,7 +808,7 @@ def _ollama_tool_calls(calls):
             "function": {
                 "index": call.get("index", position),
                 "name": name,
-                "arguments": json.loads(arguments)
+                "arguments": arguments
             }
         })
     return tool_calls
@@ -1133,51 +1130,73 @@ def strtobool (val):
     else:
         raise ValueError("invalid truth value %r" % (val,))
     
-def RawJSONDecoder(index):
-    class _RawJSONDecoder(json.JSONDecoder):
-        end = None
- 
-        def decode(self, s, *_):
-            data, self.__class__.end = self.raw_decode(s, index)
-            return data
-    return _RawJSONDecoder
- 
+
+# int() raises for an integer with too many digits, and then the end of its object is not known
+_LENIENT_DECODER = json.JSONDecoder(parse_int=str)
+
+
 def extract_json_tools_from_text(s, index=0):
+    """Yield the text of each JSON object in ``s`` that looks like a tool call: it has the key ``name``,
+    and ``arguments`` or ``parameters``. An object inside another JSON object is not found. The scan ends
+    at an object that is nested too deep for the decoder: a new try at each inner object takes seconds."""
     while (index := s.find('{', index)) != -1:
         try:
-            yield json.loads(s, cls=(decoder := RawJSONDecoder(index)))
-            index = decoder.end
+            candidate, end = _LENIENT_DECODER.raw_decode(s, index)
         except json.JSONDecodeError:
             index += 1
+            continue
+        except RecursionError:
+            return
+        if "name" in candidate and ("arguments" in candidate or "parameters" in candidate):
+            yield s[index:end]
+        index = end
 
 
-def _holds_json_object(arguments):
-    """Whether ``arguments`` is a JSON object or a string that holds one, without NaN or Infinity."""
+def _json_object(value):
+    """``value`` if it is an object, the object that a string holds, or None."""
+    if isinstance(value, str):
+        try:
+            value = _strict_json_loads(value)
+        except (ValueError, RecursionError):
+            return None
+    return value if isinstance(value, dict) else None
+
+
+def _parse_json_tool_call(text, tools):
+    """(call, None), or (None, reason) if the object in ``text`` is not a call of a tool in ``tools``.
+    With None as ``tools``, any name counts. The reason goes into the log, so it holds no text of the
+    answer."""
     try:
-        text = arguments if isinstance(arguments, str) else json.dumps(arguments)
-        return isinstance(_strict_json_loads(text), dict)
+        function = _strict_json_loads(text)
     except (ValueError, RecursionError):
-        return False
+        return None, "invalid number"
+    name = function["name"]
+    declared = [tool.get("name") for tool in _tool_functions(tools)]
+    if not isinstance(name, str) or (tools is not None and name not in declared):
+        return None, "unknown tool name"
+    arguments = _json_object(function.get("arguments"))
+    if arguments is None:
+        arguments = _json_object(function.pop("parameters", None))
+    if arguments is None:
+        return None, "arguments are not an object"
+    function["arguments"] = arguments
+    return {"function": function}, None
 
 
-def get_tool_calls_generic(response):
-    """The tool calls in a text, as [{"function": {"name": ..., "arguments": ...}}, ...]: each JSON
-    object with the key ``name`` and, as ``arguments`` or ``parameters``, an object or a string that
-    holds one. If both fit, ``arguments`` counts (Ollama tools/tools.go, findArguments). Arguments that
-    are a string stay a string. The name is not checked, and other keys of the object stay. A call
-    inside another JSON object is not found.
+def get_tool_calls_generic(response, tools=None):
+    """The tool calls in a text, as (tool_calls, reasons):
+      - tool_calls: [{"function": {"name": ..., "arguments": {...}}}, ...], one for each JSON object with
+        the name of a tool in ``tools`` and, as ``arguments`` or ``parameters``, an object or a string
+        that holds one. If both fit, ``arguments`` counts (Ollama tools/tools.go, findTool and
+        findArguments). Other keys of the object stay
+      - reasons: why the other objects that look like a call are not one
 
     Llama 3.2 writes its calls as such objects, without <tool_call> tags."""
 
     logger.debug(f"Searching tools with generic method: get_tool_calls_generic")
 
-    tool_calls = []
-    for tool in extract_json_tools_from_text(response):
-        if not _holds_json_object(tool.get("arguments")) and _holds_json_object(tool.get("parameters")):
-            tool["arguments"] = tool.pop("parameters")
-        if "name" in tool and _holds_json_object(tool.get("arguments")):
-            tool_calls.append({"function": tool})
-    return tool_calls
+    parsed = [_parse_json_tool_call(text, tools) for text in extract_json_tools_from_text(response)]
+    return [call for call, _ in parsed if call], [reason for _, reason in parsed if reason]
 
 
 _TOOL_CALL_OPEN = "<tool_call>"
@@ -1304,13 +1323,16 @@ def coerce_xml_value(raw, prop_schema):
     return as_string
 
 
+def _tool_functions(tools):
+    """The ``function`` of each tool of the request. A tool without one is left out."""
+    functions = [tool.get("function") for tool in tools if isinstance(tool, dict)] if isinstance(tools, list) else []
+    return [function for function in functions if isinstance(function, dict)]
+
+
 def _tool_parameter_schemas(tools, function_name):
     """The `properties` of the tool called `function_name` in the request's `tools`, or None."""
-    if not isinstance(tools, list):
-        return None
-    for tool in tools:
-        function = tool.get("function") if isinstance(tool, dict) else None
-        if isinstance(function, dict) and function.get("name") == function_name:
+    for function in _tool_functions(tools):
+        if function.get("name") == function_name:
             parameters = function.get("parameters")
             properties = parameters.get("properties") if isinstance(parameters, dict) else None
             return properties if isinstance(properties, dict) else None
@@ -1406,6 +1428,7 @@ def extract_tool_calls(response, tools=None):
     start of an XML block: a parameter value of a broken XML block can look like a JSON call."""
     logger.debug("Searching tool calls in <tool_call> blocks: extract_tool_calls")
     tool_calls = []
+    dropped = set()
     used_xml = False
     kept_text = []
     last_end = 0
@@ -1415,7 +1438,8 @@ def extract_tool_calls(response, tools=None):
             block_calls = [call] if call else []
             used_xml = used_xml or bool(call)
         else:
-            block_calls = get_tool_calls_generic(inner)
+            block_calls, reasons = get_tool_calls_generic(inner, tools)
+            dropped.update(reasons)
         if block_calls:
             tool_calls += block_calls
             kept_text.append(response[last_end:block_start])
@@ -1423,7 +1447,11 @@ def extract_tool_calls(response, tools=None):
     kept_text.append(response[last_end:])
 
     if not tool_calls and not _XML_TOOL_CALL_RE.search(response):
-        tool_calls = get_tool_calls_generic(response)
+        tool_calls, reasons = get_tool_calls_generic(response, tools)
+        dropped.update(reasons)
+
+    if dropped:
+        logger.info(f"JSON object not used as a tool call: {', '.join(sorted(dropped))}")
 
     return tool_calls, "".join(kept_text).strip(), used_xml
 

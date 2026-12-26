@@ -183,9 +183,17 @@ These models output JSON directly:
 {"name": "get_weather", "arguments": {"location": "Tokyo"}}
 ```
 
-### Arguments of JSON Calls
+### Rules for JSON Calls
 
-A JSON call, with or without `<tool_call>` tags, counts only if its `arguments` (or `parameters`) are a JSON object or a string that holds one, as in Ollama. If both fit, `arguments` counts. `null`, a list, a number or any other text is not a call, and neither is an object with `NaN` or `Infinity`. If the answer has no other call, it stays text.
+A JSON call, with or without `<tool_call>` tags, counts only if it follows these rules. They come from Ollama (`tools/tools.go`, `findTool` and `findArguments`). For the differences, see `ollama-compatibility.md`, "Important Differences from Ollama".
+
+- Its `name` is the name of a tool in the `tools` of the request, in the same letter case.
+- Its `arguments` (or `parameters`) are a JSON object or a string that holds one. If both fit, `arguments` counts. `null`, a list, a number or any other text is not a call. On `/api/chat`, the client always gets an object, also if the model wrote a string.
+- It has no `NaN`, no `Infinity` and no number that is too large, for example `1e999`.
+
+An object that breaks a rule is not a call. If the answer has no other call, it stays text. An integer with more digits than Python reads (4300 by default) breaks the last rule too. The search ends at an object that is nested too deep for the JSON decoder of Python, without a line in the log. If the search finds an object with a `name` and `arguments` or `parameters` that breaks a rule, the server log has a line at INFO with the reason and no text of the answer: `JSON object not used as a tool call: unknown tool name`.
+
+The XML form of Qwen3.5 has no check of the name.
 
 ## Advanced Features
 
@@ -270,7 +278,7 @@ curl -X POST http://localhost:8080/api/chat \
 RKLLama uses a multi-stage detection system:
 
 1. **Standard Format Detection**: Looks for `<tool_call>...</tool_call>` tags; a block starting with `<function=` is parsed as the XML form, any other block as JSON
-2. **Generic JSON Extraction**: When no block gives a call, parses each JSON object with `name` and usable `arguments` or `parameters` (see "Arguments of JSON Calls") in the whole answer (skipped when the answer holds an XML block, so a parameter value that looks like JSON is never taken for a call)
+2. **Generic JSON Extraction**: When no block gives a call, searches the whole answer for JSON objects that are a call of a declared tool, see "Rules for JSON Calls" (skipped when the answer holds an XML block, so a parameter value that looks like JSON is never taken for a call)
 3. **Format Normalization**: Sends `parameters` as `arguments` if the call has no usable `arguments`
 
 ### Tool Calls with Thinking

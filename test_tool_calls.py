@@ -164,6 +164,8 @@ def _chat(monkeypatch, tokens, tools, stream=False, openai=False, enable_thinkin
 WEATHER_TOOLS = [{"type": "function", "function": {
     "name": "get_weather", "description": "Get the current weather for a city",
     "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
+AB_TOOLS = [{"type": "function", "function": {"name": name}} for name in ("a", "b")]
+TIME_TOOL = {"type": "function", "function": {"name": "get_time"}}
 
 JSON_CALL = '<tool_call>\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n</tool_call>'
 PARIS_CALL = [{"function": {"name": "get_weather", "arguments": {"city": "Paris"}}}]
@@ -183,7 +185,8 @@ PARIS_CALL = [{"function": {"name": "get_weather", "arguments": {"city": "Paris"
     ('{"name": "a", "arguments": null, "parameters": {"x": 2}}', [{"function": {"name": "a", "arguments": {"x": 2}}}]),
     ('{"name": "a", "arguments": {"x": 1}, "parameters": null}',
      [{"function": {"name": "a", "arguments": {"x": 1}, "parameters": None}}]),
-    (r'{"name": "a", "arguments": "{\"x\": 1}"}', [{"function": {"name": "a", "arguments": '{"x": 1}'}}]),
+    (r'{"name": "a", "arguments": "{\"x\": 1}"}', [{"function": {"name": "a", "arguments": {"x": 1}}}]),
+    ('{"name": 5, "arguments": {}}', []),
     ('{"name": "a", "arguments": null}', []),
     ('{"name": "a", "arguments": [1]}', []),
     ('{"name": "a", "arguments": "Paris"}', []),
@@ -200,6 +203,7 @@ PARIS_CALL = [{"function": {"name": "get_weather", "arguments": {"city": "Paris"
 ])
 def test_json_tool_call_forms(fu, answer, expected):
     assert fu.get_tool_calls(answer) == expected
+    assert fu.get_tool_calls(answer, WEATHER_TOOLS + AB_TOOLS) == expected
 
 
 def without_id_and_index(calls):
@@ -237,6 +241,99 @@ def test_a_call_whose_arguments_are_no_object_stays_text(monkeypatch, stream, an
     assert "".join(c["message"]["content"] for c in chunks) == answer
     assert all("tool_calls" not in c["message"] for c in chunks)
     assert chunks[-1]["done_reason"] == "stop"
+
+
+NOT_A_CALL = {
+    "unknown name": '{"name": "Alice", "arguments": {"city": "Paris"}}',
+    "other letter case": '{"name": "Get_Weather", "arguments": {"city": "Paris"}}',
+    "longer name": '{"name": "get_weather2", "arguments": {"city": "Paris"}}',
+    "name is a number": '{"name": 5, "arguments": {"city": "Paris"}}',
+    "name is a list": '{"name": ["get_weather"], "arguments": {"city": "Paris"}}',
+    "unknown name in a tag": '<tool_call>{"name": "Alice", "arguments": {"city": "Paris"}}</tool_call>',
+    "too many digits": '{"name": "get_weather", "arguments": {"city": %s}}' % ("1" * 5000),
+    "too many digits in a string": '{"name": "get_weather", "arguments": "{\\"city\\": %s}"}' % ("1" * 5000),
+    "overflow": '{"name": "get_weather", "arguments": {"city": 1e999}}',
+    "NaN beside the arguments": '{"name": "get_weather", "arguments": {"city": "Paris"}, "id": NaN}',
+    "Infinity around a call": '{"x": -Infinity, "y": {"name": "get_weather", "arguments": {"city": "Paris"}}}',
+    "deep, closed": '{"a":' * 20_000 + "1" + "}" * 20_000,
+    "deep, not closed": '{"a":' * 20_000,
+}
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
+def test_an_object_that_is_no_call_of_a_declared_tool_stays_text(monkeypatch, stream):
+    for case, text in NOT_A_CALL.items():
+        answer = f"Example: {text} Done."
+        result = _chat(monkeypatch, [answer], WEATHER_TOOLS, stream=stream)
+
+        chunks = result if stream else [result]
+        assert "".join(c["message"]["content"] for c in chunks) == answer, case
+        assert all("tool_calls" not in c["message"] for c in chunks), case
+        assert chunks[-1]["done_reason"] == "stop", case
+
+
+@pytest.mark.parametrize("closing", ["", "1" + "}" * 20_000], ids=["not-closed", "closed"])
+def test_the_scan_ends_at_a_deeply_nested_object(fu, closing):
+    """The bound is CPU time, so that other load on the machine does not count."""
+    answer = JSON_CALL.replace("tool_call>", "x>") + '{"a":' * 20_000 + closing
+
+    start = time.process_time()
+    calls = fu.get_tool_calls(answer, WEATHER_TOOLS)
+    elapsed = time.process_time() - start
+
+    assert calls == PARIS_CALL
+    assert elapsed < 1, f"the scan took {elapsed:.2f} s CPU"
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
+def test_arguments_in_a_string_are_an_object_on_api_chat_and_a_string_on_v1(monkeypatch, stream):
+    answer = r'{"name": "get_weather", "arguments": "{\"city\":\"Zürich\"}"}'
+
+    ollama, openai = [_chat(monkeypatch, [answer], WEATHER_TOOLS, stream=stream, openai=openai)
+                      for openai in (False, True)]
+
+    if stream:
+        message = ollama[0]["message"]
+        openai_message = next(c["choices"][0]["delta"] for c in openai if "tool_calls" in c["choices"][0]["delta"])
+    else:
+        message, openai_message = ollama["message"], openai["choices"][0]["message"]
+    assert message["tool_calls"][0]["function"]["arguments"] == {"city": "Zürich"}
+    assert openai_message["tool_calls"][0]["function"]["arguments"] == '{"city": "Zürich"}'
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
+def test_only_the_declared_call_of_an_answer_is_sent_and_the_log_says_why(monkeypatch, caplog, stream):
+    caplog.set_level(logging.INFO, logger="rkllama.format_utils")
+    unknown = '{"name": "Alice", "arguments": {"city": "Oslo"}}'
+    declared = '{"name": "get_weather", "arguments": {"city": "Paris"}}'
+    for answer in (f"{unknown} {declared}", f"<tool_call>{unknown}</tool_call><tool_call>{declared}</tool_call>",
+                   f"<tool_call>{unknown}</tool_call>{declared}"):
+        caplog.clear()
+        result = _chat(monkeypatch, [answer], WEATHER_TOOLS, stream=stream)
+
+        message = (result[0] if stream else result)["message"]
+        assert without_id_and_index(message["tool_calls"]) == PARIS_CALL
+        assert [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "rkllama.format_utils"] == [
+            ("INFO", "JSON object not used as a tool call: unknown tool name")]
+
+
+def test_the_log_names_each_reason_once_and_no_ordinary_object(fu, caplog):
+    caplog.set_level(logging.INFO, logger="rkllama.format_utils")
+
+    fu.get_tool_calls('{"name": "Alice", "age": 5} {"arguments": {}} {"x": NaN} ' + JSON_CALL, WEATHER_TOOLS)
+    assert caplog.records == []
+
+    fu.get_tool_calls('{"name": "x", "arguments": {}} {"name": "y", "parameters": {}} {"name": "get_weather", '
+                      '"arguments": 1} {"name": "get_weather", "arguments": {}, "z": NaN}', WEATHER_TOOLS)
+    assert [r.getMessage() for r in caplog.records] == [
+        "JSON object not used as a tool call: arguments are not an object, invalid number, unknown tool name"]
+
+
+def test_a_malformed_tool_of_the_request_declares_no_name(fu):
+    malformed = ["get_weather", {"name": "get_weather"}, {"function": None}, {"function": {}}]
+
+    assert fu.get_tool_calls(JSON_CALL, malformed) == []
+    assert fu.get_tool_calls(JSON_CALL, malformed + WEATHER_TOOLS) == PARIS_CALL
 
 
 def test_a_call_whose_arguments_are_no_object_stays_beside_an_xml_call(monkeypatch):
@@ -307,7 +404,7 @@ TWO_CALLS = ('<tool_call>{"name": "a", "arguments": {"city": "Zürich", "days": 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
 def test_each_openai_call_has_an_id_a_type_an_index_and_string_arguments(monkeypatch, stream):
-    answer = _chat(monkeypatch, [TWO_CALLS], WEATHER_TOOLS, stream=stream, openai=True)
+    answer = _chat(monkeypatch, [TWO_CALLS], AB_TOOLS, stream=stream, openai=True)
 
     messages = [c["choices"][0]["delta"] for c in answer] if stream else [answer["choices"][0]["message"]]
     calls = [call for message in messages for call in message.get("tool_calls", [])]
@@ -322,7 +419,7 @@ def test_each_openai_call_has_an_id_a_type_an_index_and_string_arguments(monkeyp
 @pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
 def test_the_calls_of_api_chat_have_an_id_an_index_and_object_arguments(monkeypatch, stream):
     text = TWO_CALLS.replace('"name": "b"', '"name": "b", "index": 7') + _xml_call("c", ("x", "1"))
-    answers = [_chat(monkeypatch, [text], WEATHER_TOOLS, stream=stream) for _ in range(2)]
+    answers = [_chat(monkeypatch, [text], AB_TOOLS, stream=stream) for _ in range(2)]
 
     first, second = [(answer[0] if stream else answer)["message"]["tool_calls"] for answer in answers]
     assert without_id_and_index(first) == without_id_and_index(second) == [
@@ -499,7 +596,7 @@ def test_several_blocks_give_several_calls_in_text_order(fu):
     second_xml = _xml_call("get_weather", ("city", "\nLyon\n"))
     answer = f"Checking both.\n{XML_CALL}\nand\n{second_xml}\nthen\n{json_call}\nDone."
 
-    calls, content, used_xml = fu.extract_tool_calls(answer, WEATHER_TOOLS)
+    calls, content, used_xml = fu.extract_tool_calls(answer, WEATHER_TOOLS + [TIME_TOOL])
 
     assert calls == [PARIS_CALL[0],
                      {"function": {"name": "get_weather", "arguments": {"city": "Lyon"}}},
@@ -700,10 +797,6 @@ def test_openai_stream_arguments_bytes_unchanged_for_strings_and_numbers(fu, arg
 ])
 def test_openai_stream_arguments_are_json_for_any_value(fu, arguments):
     assert json.loads(_openai_stream_arguments(fu, arguments)) == arguments
-
-
-def test_openai_stream_arguments_already_a_string_pass_through(fu):
-    assert _openai_stream_arguments(fu, '{"text": "it\'s"}') == '{"text": "it\'s"}'
 
 
 def test_unclosed_tool_call_tags_are_scanned_in_linear_time(fu):
