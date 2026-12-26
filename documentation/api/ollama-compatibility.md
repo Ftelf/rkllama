@@ -123,6 +123,26 @@ curl -X POST http://localhost:8080/api/generate -d '{
 - The answer has no `context` field.
 - Only `/api/generate` reads `raw`. `/v1/completions` uses the chat template for an `.rkllm` model, as in Ollama. For `.gguf` models, rkllama ignores `raw` on `/api/generate`.
 
+### Text after the answer (`suffix`)
+
+`suffix` asks for a text that fits between `prompt` and `suffix`. Editors use it for code completion. No `.rkllm` model supports it in rkllama, because the chat template has no place for a suffix.
+
+- `/api/generate` and `/v1/completions` answer **HTTP 400** `<model> does not support insert` for a `suffix` that is not empty, as Ollama does for a model without the capability `insert` (`server/images.go`, `CheckCapabilities`). The model is not loaded, also if the request has no `prompt`. `<model>` is the folder name of the model. Ollama writes the full name there, for example `registry.ollama.ai/library/<name>:latest`.
+- A `suffix` that is not a text or `null` answers **HTTP 400** `suffix must be a string`.
+- `""`, `null` and a missing `suffix` have no effect.
+- A request that only unloads the model still works with a `suffix`.
+- If the model was trained to fill in text, write its special tokens for this into the `prompt` and send `"raw": true` to `/api/generate`, without `suffix`. See "Send a prompt without the chat template".
+
+For `.gguf` models, see "Generate and embed with .gguf models".
+
+### Fields without an effect (`logprobs`, `top_logprobs`, `truncate`, `shift`)
+
+For an `.rkllm` model, these fields of Ollama have no effect on `/api/chat` and `/api/generate`, and a wrong value gives no error:
+
+- `logprobs` and `top_logprobs`: rkllama has no probabilities of the tokens. The two fields have no effect on `/v1/chat/completions` and `/v1/completions` either.
+- `truncate`: rkllama never cuts a chat or a prompt. If it is longer than the context, the answer is **HTTP 400**, as with `"truncate": false` in Ollama. rkllama does not check the length of a request with images. The embed routes read `truncate`, see "Embedding input longer than the context".
+- `shift`: an answer ends when the context is full, as with `"shift": false` in Ollama. See "End reason of an answer".
+
 ### Pull a model (`/api/pull`)
 
 rkllama downloads one model file from Hugging Face. `model` (or the legacy `name`) is a path, not a name of the Ollama registry: `<owner>/<repo>/<file>[/<custom name>]`. The custom name is the local model name. Without it, the file name is the model name. `model_name` in the body, an extension of rkllama, replaces both.
@@ -357,7 +377,7 @@ rkllama sends these requests to the llama-server of the model and returns the an
 - An `/api/generate` request with a `prompt` and an `/api/chat` request with `messages` stream by default, as in Ollama and as for an `.rkllm` model. A missing `stream` and `null` give a stream, and only `"stream": false` gives one JSON object. A request that only loads or unloads the model always gets one JSON object. A `stream` of another type answers **HTTP 400** `stream must be a boolean` before the model loads, for both model types. The `/v1` routes do not stream by default.
 - `/api/generate`: the prompt becomes one user message, so llama-server applies the chat template of the model to it. `system`, `images`, `stream` and `"format": "json"` work too.
 - The `options` that reach llama-server from `/api/generate` and `/api/chat` are `temperature`, `top_p`, `seed`, `frequency_penalty`, `presence_penalty`, `stop` and `num_predict`. rkllama ignores all other options, such as `top_k` and `num_ctx`. Set them in config.ini.
-- `/api/generate` ignores `think`, `suffix`, `template`, `context` and `raw`. `/api/generate` and `/api/chat` ignore a JSON schema in `format`.
+- `/api/generate` ignores `think`, `suffix`, `template`, `context` and `raw`. `/api/generate` and `/api/chat` ignore a JSON schema in `format`. On `/v1/completions`, rkllama sends `suffix` to llama-server, which ignores it.
 - `/api/chat` with `tools`: llama-server finds the calls. Each call has the `id` of llama-server. In the next request, rkllama sends the `id` of a call, the `tool_call_id` of a tool result and its `tool_name` (as `name`) to llama-server without a change, as in Ollama. It adds no missing id and does not look for the call of a result. So send the calls back with their `id`, and send the `tool_call_id` with each result. Without them, the chat template decides: some templates do not use the ids, some show the result without its function or with the wrong one, and some, for example those of Mistral and Cohere, fail the request. An id that matches no call can have the same effects.
 - `/api/chat`: the `images` of a message go to llama-server for each role, also for a tool result and for a message with `tool_calls`. llama-server answers with an error if the chat template of the model leaves out the content of such a message (`Failed to tokenize prompt`), or if the model has no vision projector.
 - An `/api/generate` request without `prompt` and an `/api/chat` request without `messages` load or unload the model, as for an `.rkllm` model. A `prompt` that is not a text and an invalid `keep_alive` answer **HTTP 400** too. See "Load or unload a model".
@@ -503,6 +523,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | `dimensions` above the length of the vector (`/v1/embeddings`, rkllm models; message `dimensions <d> exceeds embedding length <n>`; the model is loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `"dimensions"` | `null` |
 | A vector with NaN or Inf (`/v1/embeddings`, rkllm models; message `embedding contains NaN or Inf values`; the model is loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `null` | `null` |
 | A `prompt` that is not a text or `null`, for example token ids or any list, also `[]` (`/v1/completions`, rkllm models; message `prompt must be a string`; the model is not loaded; see "Token ids as input") | 400 | `invalid_request_error` | `"prompt"` | `null` |
+| A `suffix` that is not empty (`/v1/completions`, rkllm models; message `<model> does not support insert`), or that is not a text or `null` (message `suffix must be a string`); the model is not loaded; see "Text after the answer" | 400 | `invalid_request_error` | `"suffix"` | `null` |
 | No, `null`, non-list or empty `messages` (`/v1/chat/completions`, rkllm models; the model is not loaded. `/api/chat` without `messages` loads or unloads the model, see "Load or unload a model") | 400 | `invalid_request_error` | `"messages"` | `null` |
 | A message that is not an object, or whose `role` is not a text or `null`, or whose `images` is not a list of texts or `null` (`/v1/chat/completions`, rkllm models; message `each message must be an object`, `role must be a string` or `images must be a list of strings`; the model is not loaded; see "Fields of a chat message") | 400 | `invalid_request_error` | `"messages"` | `null` |
 | A message, of any role, without `tool_calls` (missing or `null`) whose `content` is missing, `null`, a number or a boolean (`/v1/chat/completions`, rkllm models; message `invalid message content type: <nil>`, or `float64` or `bool` in place of `<nil>`; the model is not loaded; see "Fields of a chat message") | 400 | `invalid_request_error` | `"messages"` | `null` |
