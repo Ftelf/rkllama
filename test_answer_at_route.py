@@ -318,8 +318,8 @@ class EmbedWorker(EmbeddingManager):
         return pipe
 
 
-def _embed(monkeypatch, tmp_path, path, fields, **worker):
-    worker = EmbedWorker(**worker)
+def _embed(monkeypatch, tmp_path, path, fields, worker_class=EmbedWorker, **worker):
+    worker = worker_class(**worker)
     server, _ = _route(monkeypatch, tmp_path, worker)
     monkeypatch.setattr(server, "request", FakeRequest(path, {"model": MODEL, **fields}))
     return server, worker
