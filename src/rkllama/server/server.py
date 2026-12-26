@@ -597,18 +597,20 @@ def _openai_models():
     for subdir in os.listdir(models_dir):
         subdir_path = os.path.join(models_dir, subdir)
         if os.path.isdir(subdir_path):
-            for file in os.listdir(subdir_path):
+            if is_rkllm_model(subdir) or is_gguf_model(subdir):
+                file_path = find_model_file(subdir)
+            else:
                 # A Stable Diffusion model has its .rknn files in subfolders. One of them is "unet"
-                if file.endswith(".rkllm") or file.endswith(".rknn") or file.endswith(".gguf") or file in ("unet","whisper.ini","mms_tts.json","omniasr.txt", "piper.json") :
-                    models.append({
-                        "id": subdir,      
-                        "object": "model",      
-                        "created": int(datetime.datetime.fromtimestamp(
-                            os.path.getmtime(os.path.join(subdir_path, file))
-                        ).timestamp()),
-                        "owned_by": "rkllama"
-                    })
-                    break
+                file_path = next((os.path.join(subdir_path, file) for file in sorted(os.listdir(subdir_path))
+                                  if file.endswith(".rknn") or file in ("unet","whisper.ini","mms_tts.json","omniasr.txt", "piper.json")), None)
+            # A broken link in one folder must not fail the whole list
+            if file_path and os.path.exists(file_path):
+                models.append({
+                    "id": subdir,
+                    "object": "model",
+                    "created": int(os.path.getmtime(file_path)),
+                    "owned_by": "rkllama"
+                })
 
     return models
 

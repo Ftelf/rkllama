@@ -306,7 +306,7 @@ This will automatically download the specified model file and prepare it for use
 1. **Download the encoder model .rknn**
    - Download `.rknn` models directly from [Hugging Face](https://huggingface.co).
    - Alternatively, convert your ONNX models into `.rknn` format.
-   - Place the `.rknn` model inside the `models` directory. RKLLama detected the encoder model present in the directory.
+   - Place the `.rknn` model inside the `models` directory. RKLLama detected the encoder model present in the directory. If there is more than one, RKLLama uses the first `.rknn` file by name.
    - Include manually the following properties in the `Modelfile` according to the conversion properties used for the conversion of the vision encoder `.rknn`:
    ```env
     IMAGE_WIDTH=448

@@ -547,14 +547,13 @@ def read_data_from_file(path: str) -> bytes:
 
 
 def get_encoder_model_path(model_name: str) -> Union[str, None]:
-    """The path of an .rknn file in the model folder, not in a subfolder, or None. If there is more
-    than one, the order of os.listdir decides."""
+    """The path of the first .rknn file by name in the model folder, not in a subfolder, or None."""
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
     encoder_filename = None
     if os.path.isdir(model_path):
-        for file in os.listdir(model_path):
+        for file in sorted(os.listdir(model_path)):
             if file.endswith(".rknn"):
                 size = os.path.getsize(os.path.join(model_path, file))
                 encoder_filename = file
