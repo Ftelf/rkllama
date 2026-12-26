@@ -132,6 +132,35 @@ def test_gguf_file_does_not_depend_on_the_listing_order(server, utils, tmp_path,
     assert utils.find_model_file("m") == str(tmp_path / "m" / expected)
 
 
+@pytest.mark.parametrize("files, args, expected", [
+    (["model.gguf", "a-vision.gguf"], "mmproj = ./a-vision.gguf", "model.gguf"),
+    (["big-model.gguf", "model.gguf"], "model-draft = model.gguf", "big-model.gguf"),
+    (["a.gguf", "sub/a.gguf"], "model-draft = a.gguf", "sub/a.gguf"),
+    (["sub/a.gguf", "sub/model.gguf"], "model-draft = other/../sub/a.gguf", "sub/model.gguf"),
+    (["a.gguf", "b.gguf", "c.gguf", "d.gguf", "e.gguf", "f.gguf", "model.gguf"],
+     "mmproj = a.gguf\n--mmproj = b.gguf\nmodel-draft = c.gguf\n--model-draft = d.gguf\n"
+     "spec-draft-model = e.gguf\n--spec-draft-model = f.gguf", "model.gguf"),
+    (["a.gguf", "b.gguf"], "mmproj = a.gguf\nmodel-draft = b.gguf", None),
+], ids=["projector", "draft-name-in-model-name", "same-name-in-a-subfolder", "subfolder", "all-entries", "no-model-left"])
+def test_gguf_file_is_not_one_that_config_ini_names(server, utils, tmp_path, files, args, expected):
+    _model(tmp_path, dict.fromkeys(files, 1), config_ini=f"[ARGS]\n{args}\n")
+    expected = expected and str(tmp_path / "m" / expected)
+    assert utils.get_gguf_model_path("m") == expected
+    assert utils.find_model_file("m") == expected
+
+
+@pytest.mark.parametrize("models, entry", [
+    ("real", "{tmp_path}/real/m/a.gguf"), ("real", "{tmp_path}/link/m/a.gguf"), ("link", "{tmp_path}/real/m/a.gguf"),
+    ("real", "current.gguf")], ids=["absolute", "entry-through-a-link", "models-folder-is-a-link", "linked-file"])
+def test_config_ini_can_name_a_gguf_file_through_another_path(server, utils, monkeypatch, tmp_path, models, entry):
+    _model(tmp_path / "real", {"a.gguf": 1, "model.gguf": 1},
+           config_ini=f"[ARGS]\nmmproj = {entry.format(tmp_path=tmp_path)}\n")
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    (tmp_path / "real" / "m" / "current.gguf").symlink_to("a.gguf")
+    monkeypatch.setattr(utils.rkllama.config, "get_path", lambda key: str(tmp_path / models))
+    assert utils.get_gguf_model_path("m") == str(tmp_path / models / "m" / "model.gguf")
+
+
 @pytest.mark.parametrize("config", ["mmproj = x\n", NOT_TEXT], ids=["no-section", "not-text"])
 def test_a_broken_config_ini_does_not_hide_the_model(server, utils, tmp_path, config):
     _model(tmp_path, MODEL_AND_PROJECTOR, config_ini=config)
@@ -194,6 +223,39 @@ def test_a_folder_with_a_model_file_loads(server, tmp_path, added, files, path):
     _model(tmp_path, dict.fromkeys(files, 1), Modelfile="FROM=a.rkllm\nHUGGINGFACE_PATH=a/b\n")
     assert server.load_model("m", loaded_by="test") == (None, None)
     assert added == [path and str(tmp_path / "m" / path)]
+
+
+@pytest.mark.parametrize("rkllm", ["x-3b_w8a8.rkllm", "sub/x-3b_w8a8.rkllm"], ids=["model-folder", "subfolder"])
+def test_the_rkllm_file_wins_over_a_gguf_file(server, manager, monkeypatch, utils, tmp_path, added, rkllm):
+    class RkllmPath(Exception):
+        pass
+
+    def rkllm_path(data, model_name):
+        raise RkllmPath
+
+    _model(tmp_path, {rkllm: 22, "y-9b.gguf": 7}, Modelfile=f"FROM={rkllm}\nHUGGINGFACE_PATH=a/b\n")
+    monkeypatch.setattr(server, "ROUTES", {"/api/chat": types.SimpleNamespace(rkllm=rkllm_path)})
+    monkeypatch.setattr(server, "request", FakeRequest("/api/chat", {"model": "m"}))
+    with pytest.raises(server.ApiError) as info:
+        server.chat_ollama()
+    assert isinstance(info.value.__cause__, RkllmPath)
+
+    assert (utils.is_rkllm_model("m"), utils.is_gguf_model("m")) == (True, False)
+    assert server.load_model("m", loaded_by="test") == (None, None)
+    assert added == [str(tmp_path / "m" / rkllm)]
+    show, tags, ps = _show(server, monkeypatch), _tags(server)["m"], _ps(server, manager)
+    assert (show["size"], tags["size"]) == (22, 22)
+    assert [answer["details"]["format"] for answer in (show, tags, ps)] == ["rkllm"] * 3
+
+
+def test_a_file_with_an_upper_case_ending_is_no_model(server, utils, tmp_path, added):
+    _model(tmp_path, {"X.GGUF": 5})
+    assert (utils.is_gguf_model("m"), utils.get_gguf_model_path("m"), utils.get_model_size("m")) == (False, None, 0)
+    assert _tags(server) == {}
+    with pytest.raises(server.ApiError) as info:
+        server.load_model("m", loaded_by="test")
+    assert info.value.status == 404
+    assert added == []
 
 
 def test_a_broken_link_in_a_subfolder_is_not_the_model(server, utils, tmp_path):

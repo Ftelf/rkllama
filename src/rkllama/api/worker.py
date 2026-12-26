@@ -140,7 +140,7 @@ def _kill_child_processes():
     return alive
 
 from datetime import datetime, timedelta
-from.model_utils import context_length_from_options, get_model_size, get_encoder_model_path, get_property_modelfile, is_rkllm_model, is_gguf_model, get_rknn_onnx_files_from_model
+from.model_utils import context_length_from_options, get_model_size, get_encoder_model_path, get_property_modelfile, is_rkllm_model, is_gguf_model, get_rknn_onnx_files_from_model, GGUF_FILE_ARGS
 from .classes import *
 from .callback import *
 from .request_log import clean
@@ -790,7 +790,7 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
 
                 if arg not in ["--port", "--model", "--cpu-list", "--alias"]:
 
-                    if arg in ["--mmproj","--log-file","--model-draft", "--spec-draft-model"] and not arg_value.startswith("/"):
+                    if arg in ["--log-file", *GGUF_FILE_ARGS] and not arg_value.startswith("/"):
                         logger.debug(f"Adding model directory to argument '{arg}' because currently relative path specified '{arg_value}'")
                         arg_value = os.path.join(gguf_model_dir, arg_value)
 

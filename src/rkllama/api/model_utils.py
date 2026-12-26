@@ -497,11 +497,12 @@ def is_rkllm_model(model_name) -> int:
     return False
 
 def is_gguf_model(model_name) -> int:
-    """True if the model folder or a subfolder has a .gguf file. False also for a missing folder."""
+    """True if the model folder or a subfolder has a .gguf file and none of them has an .rkllm file. False
+    also for a missing folder."""
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
-    if os.path.isdir(model_path):
+    if os.path.isdir(model_path) and not is_rkllm_model(model_name):
         for root, dirs, files in os.walk(model_path):
             for file in files:
                 file_path = os.path.join(root, file)
@@ -510,13 +511,18 @@ def is_gguf_model(model_name) -> int:
 
     return False
 
+
+# The arguments of llama-server for a .gguf file that is not the model
+GGUF_FILE_ARGS = ("--mmproj", "--model-draft", "--spec-draft-model")
+
+
 def get_gguf_model_path(model_name) -> str:
     """The path of the .gguf file to load as the model: the first one by name, in the model folder before
     its subfolders. None if there is no such file. Raises if config.ini cannot be parsed.
 
-    It skips a file with "mmproj" in its name, and a file whose path contains the text of the mmproj
-    entry or of the draft model entry in config.ini. Without these entries, the result can be the draft
-    model, or a projector without "mmproj" in its name."""
+    It skips a file with "mmproj" in its name, and the files that the GGUF_FILE_ARGS entries in
+    config.ini name. Without these entries, the result can be the draft model, or a projector without
+    "mmproj" in its name."""
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
@@ -526,22 +532,17 @@ def get_gguf_model_path(model_name) -> str:
         configuration = configparser.ConfigParser()
         configuration.read(config_file)
 
-        expected_mmproj_subname = None
-        if configuration is not None and "ARGS" in configuration.keys() and any(x in configuration["ARGS"].keys() for x in ["mmproj","--mmproj"]):
-            expected_mmproj_subname = configuration["ARGS"]["--mmproj"] if "--mmproj" in configuration["ARGS"].keys() else configuration["ARGS"]["mmproj"]
+        args = configuration["ARGS"] if "ARGS" in configuration else {}
+        # realpath, because an entry can name the file through another path, for example if the models
+        # folder is a symbolic link
+        other_files = {os.path.realpath(os.path.join(model_path, args[key]))
+                       for arg in GGUF_FILE_ARGS for key in (arg, arg[2:]) if key in args}
 
-        expected_mtp_subname = None
-        if configuration is not None and "ARGS" in configuration.keys() and any(x in configuration["ARGS"].keys() for x in ["model-draft","--model-draft", "spec-draft-model", "--spec-draft-model"]):
-            if any(x in configuration["ARGS"].keys() for x in ["model-draft","--model-draft"]):
-                expected_mtp_subname = configuration["ARGS"]["--model-draft"] if "--model-draft" in configuration["ARGS"].keys() else configuration["ARGS"]["model-draft"]
-            else:
-                expected_mtp_subname = configuration["ARGS"]["--spec-draft-model"] if "--spec-draft-model" in configuration["ARGS"].keys() else configuration["ARGS"]["spec-draft-model"]
-            
         for root, dirs, files in os.walk(model_path):
             dirs.sort()
             for file in sorted(files):
                 file_path = os.path.join(root, file)
-                if file_path.lower().endswith(".gguf") and "mmproj" not in file.lower() and os.path.isfile(file_path) and all((not x) or (x not in file_path) for x in [expected_mmproj_subname, expected_mtp_subname]):
+                if file.endswith(".gguf") and "mmproj" not in file.lower() and os.path.isfile(file_path) and os.path.realpath(file_path) not in other_files:
                     return file_path
 
     return None
