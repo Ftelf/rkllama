@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import re
@@ -318,7 +319,7 @@ def prompt_too_long_message(n_prompt_tokens: int, max_context: int) -> str:
 def context_length_from_options(options) -> int:
     """The context length of an .rkllm model that loads with these options: num_ctx, or default_num_ctx
     of the configuration. Raises ValueError if the value is not a number and OverflowError if it is
-    infinite, because get_model_full_options does not check it."""
+    infinite. Only default_num_ctx can be such a value, because the others are checked before."""
     return int(float((options or {}).get("num_ctx", rkllama.config.get("model", "default_num_ctx"))))
 
 
@@ -366,12 +367,42 @@ def check_number_options(options: dict, status: int) -> dict:
     return checked
 
 
+def modelfile_value_error(model_name, key, value, expected):
+    """Logs the error and returns it, and the caller raises it."""
+    message = f"Modelfile of model '{model_name}': {key} must be {expected}, not {json.dumps(value, ensure_ascii=False)}"
+    logger.error(message)
+    return ApiError(500, message)
+
+
+def _modelfile_lines(model_name, models_path):
+    """The lines of the Modelfile with a value, as {key in lower case: (key, value)}. {} if there is no
+    Modelfile."""
+    modelfile = os.path.join(models_path, model_name, "Modelfile")
+    if not os.path.isfile(modelfile):
+        return {}
+    with open(modelfile, 'r') as file:
+        return {key.lower(): (key, value) for key, value in read_modelfile(file.read()).items() if value}
+
+
+def _modelfile_number(model_name, key, value):
+    """The value of a NUMBER_OPTIONS line of the Modelfile. The text of an integer option is cut to an
+    integer. Raises modelfile_value_error if it is not a finite number."""
+    try:
+        number = float(value)
+    except ValueError:
+        number = math.nan
+    if not math.isfinite(number):
+        raise modelfile_value_error(model_name, key, value, "a number")
+    return str(int(number)) if NUMBER_OPTIONS[key.lower()] == "integer" else value
+
+
 def get_model_full_options(model_name: str, models_path: str = "models", request_options: dict = None) -> dict:
     """The configured defaults, overridden by the Modelfile and then by the request. An empty value
     overrides nothing.
 
-    The keys are lower case. The values from the Modelfile and the request are strings, and those of
-    the Modelfile are unchecked. check_number_options checks the options of a request. Each
+    The keys are lower case. The values from the Modelfile and the request are strings.
+    check_number_options checks the options of a request. A wrong number in the Modelfile raises
+    ApiError 500, but not if the request has a value for this option. Each
     Modelfile key with a value becomes an option, also FROM. num_predict becomes max_new_tokens,
     the name in the RKLLM runtime. A NUM_PREDICT line wins over a MAX_NEW_TOKENS line at each place,
     because it is the name of Ollama (docs/modelfile.mdx)."""
@@ -389,15 +420,7 @@ def get_model_full_options(model_name: str, models_path: str = "models", request
         "mirostat_eta": rkllama.config.get("model", "default_mirostat_eta")
     }
 
-    modelfile = os.path.join(models_path, model_name, "Modelfile")
-    
-    if os.path.exists(modelfile) and os.path.isfile(modelfile):
-       with open(modelfile, 'r') as file:
-            lines = {key.lower(): value for key, value in read_modelfile(file.read()).items() if value}
-       if "num_predict" in lines:
-            lines["max_new_tokens"] = lines.pop("num_predict")
-       default_options.update(lines)
-    
+    request = {}
     if request_options and isinstance(request_options, dict):
         for option, value in request_options.items():
             if value is not None and str(value).strip() != "":
@@ -405,17 +428,26 @@ def get_model_full_options(model_name: str, models_path: str = "models", request
                 if option.lower().strip() == "num_predict":
                     option = "max_new_tokens"
                 
-                default_options[option.lower().strip()] = str(value).strip()
+                request[option.lower().strip()] = str(value).strip()
 
+    lines = _modelfile_lines(model_name, models_path)
+    if "num_predict" in lines:
+        lines["max_new_tokens"] = lines.pop("num_predict")
+    for option, (key, value) in lines.items():
+        if option not in request:
+            default_options[option] = _modelfile_number(model_name, key, value) if option in NUMBER_OPTIONS else value
 
-
+    default_options.update(request)
     return default_options
             
     
 def modelfile_context_length(model_name: str, models_path: str = "models") -> int:
     """The context length of an .rkllm model if the request that loads it has no num_ctx. Raises like
-    context_length_from_options."""
-    return context_length_from_options(get_model_full_options(model_name, models_path))
+    context_length_from_options, and ApiError 500 for a wrong NUM_CTX line. The other lines are not
+    checked."""
+    lines = _modelfile_lines(model_name, models_path)
+    return context_length_from_options({"num_ctx": _modelfile_number(model_name, *lines["num_ctx"])}
+                                       if "num_ctx" in lines else None)
 
 
 def get_model_size(model_name) -> int:

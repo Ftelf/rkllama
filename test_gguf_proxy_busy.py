@@ -1,6 +1,6 @@
 """The real server.py is loaded by file path. The modules of rkllama.api are stubs, except errors.py,
-stt.py, read_modelfile, find_model_file and check_number_options, because the package loads the RKLLM
-runtime, an AArch64 library. flask,
+stt.py, read_modelfile, find_model_file, check_number_options and modelfile_value_error, because the package
+loads the RKLLM runtime, an AArch64 library. flask,
 flask_cors and huggingface_hub are stubs too, because they can be missing off-device. Other test files use this
 harness too."""
 import importlib.util
@@ -183,7 +183,8 @@ def _load_server(monkeypatch, tmp_path, manager):
                  rkllm_file=model_utils.rkllm_file,
                  unparsed_modelfile_lines=model_utils.unparsed_modelfile_lines,
                  get_rknn_onnx_files_from_model=model_utils.get_rknn_onnx_files_from_model,
-                 check_number_options=model_utils.check_number_options)
+                 check_number_options=model_utils.check_number_options,
+                 modelfile_value_error=model_utils.modelfile_value_error)
     _stub_module(monkeypatch, "rkllama.api.worker", WorkerManager=lambda: manager)
 
     def load_and_begin_request_or_error(model_name, options=None, request_id=None):

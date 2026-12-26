@@ -367,7 +367,18 @@ For an `.rkllm` model, rkllama checks the numbers in `options` before the model 
 - On `/v1/chat/completions` and `/v1/completions`, the fields `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty` and `max_tokens` follow the same rules, but a wrong type answers **HTTP 400**. `max_tokens` must be an integer of 64 bits, so `12.0` and a larger integer are a wrong type. `/v1/chat/completions` also reads `max_completion_tokens`. If both limits have a value, `max_completion_tokens` counts. `/v1/embeddings` also reads `options`, as an extension of rkllama, and a wrong type there answers **HTTP 400** too.
 - Unlike Ollama, a request with a wrong number and a missing model gets the error of the number, not a 404.
 
-The values of a Modelfile are always text, so quotes are allowed there. For the options of a `.gguf` model, see "Generate and embed with .gguf models".
+The values of a Modelfile are always text, so quotes are allowed there. The next section has the rule for wrong values. For the options of a `.gguf` model, see "Generate and embed with .gguf models".
+
+## Wrong values in a Modelfile
+
+For an `.rkllm` model, a chat, generate or embed request reads the number lines of the Modelfile before the model loads. These are the names of the number options above, in capital letters, for example `NUM_CTX` and `TEMPERATURE`. A chat or generate request also reads `ENABLE_THINKING`.
+
+- A value that is not a number, or an `ENABLE_THINKING` that is not `true`, `yes`, `on`, `1`, `false`, `no`, `off` or `0` (or `t`, `y`, `f`, `n`, in any letter case), answers **HTTP 500** on `/api` and `/v1`. The message names the model, the line and the value, for example `Modelfile of model 'm': NUM_CTX must be a number, not "big"`. The server log has the same text.
+- A request with its own value for the option, or its own `think`, does not read the line. So it works although the line is wrong.
+- A `MAX_NEW_TOKENS` line is not read if the file has a `NUM_PREDICT` line with a value. So a wrong `MAX_NEW_TOKENS` gives no error then.
+- `/load_model` answers the same error for a wrong number. It does not read `ENABLE_THINKING`. `/api/show` reads only `NUM_CTX`, so only a wrong `NUM_CTX` line gives the error there.
+- `/api/create` does not check these values.
+- If the folder has no model file, a chat, generate or embed request gives this error first, and `/load_model` answers HTTP 404.
 
 ## Message roles on /v1/chat/completions
 
@@ -468,6 +479,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | A model that is not a Whisper model (`/v1/audio/translations`; message `Model '<name>' cannot translate audio, only a Whisper model can`; the model is not loaded) | 400 | `invalid_request_error` | `"model"` | `null` |
 | `stream` that is not a boolean (`/v1/audio/transcriptions`; message `stream must be true or false`; the model is not loaded) | 400 | `invalid_request_error` | `"stream"` | `null` |
 | A stream of an RKNN model, which rkllama does not support: `stream` turned on (`/v1/images/generations`, `/v1/audio/transcriptions`) or `"stream_format": "sse"` (`/v1/audio/speech`); message `Streaming not supported yet for image generation`, `... audio transcription` or `... audio generation`. The audio routes load the model first, so an error of the load comes before this one | 400 | `invalid_request_error` | `"stream"` or `"stream_format"` | `null` |
+| A wrong number in the Modelfile (all three routes, rkllm models), or a wrong `ENABLE_THINKING` in it (`/v1/chat/completions` and `/v1/completions`, rkllm models; message `Modelfile of model '<name>': <KEY> must be a number, not "<value>"` or `... must be true or false, not "<value>"`; the model is not loaded; see "Wrong values in a Modelfile") | 500 | `api_error` | `null` | `null` |
 | Any other error before the answer starts (also the RKNN routes; message: `Internal server error; details are in the rkllama server log`) | 500 | `api_error` | `null` | `null` |
 | `.gguf` model, but the server was started without `--llamacpp` (message `Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server`) | 500 | `api_error` | `null` | `null` |
 | `.gguf` model unloaded right after it was loaded for this request | 500 | `api_error` | `null` | `null` |
