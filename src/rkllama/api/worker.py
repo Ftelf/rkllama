@@ -1391,7 +1391,8 @@ class WorkerManager:
 
     def end_request(self, model_name) -> None:
         """Undo one begin_request, restart the idle time of the model (Ollama docs/api.md, keep_alive:
-        it counts from the end of the request) and wake the loads and unloads that wait."""
+        it counts from the end of the request) and wake the loads and unloads that wait. The end also
+        counts as the last use, because a request without text sends no task to the worker."""
         with self._workers_cond:
             count = self._busy.get(model_name, 0) - 1
             if count > 0:
@@ -1400,7 +1401,7 @@ class WorkerManager:
                 self._busy.pop(model_name, None)
             # In the same hold of the lock as the count, so the idle expiry does not see an idle model
             # with the old expiry date
-            self.update_expiration_date_for_model(model_name)
+            self.update_last_call_for_model(model_name)
             self._state_changed_locked()
 
     def is_busy(self, model_name) -> bool:
