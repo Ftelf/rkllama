@@ -819,7 +819,7 @@ def test_an_openai_model_that_exists_is_returned(server, models_dir):
 def test_an_unknown_openai_model_is_404_not_found(server, models_dir):
     with pytest.raises(server.ApiError) as info:
         server.list_openai_model("unknown")
-    assert_api_error(info.value, 404, "Model 'unknown' not found", "not_found_error")
+    assert_api_error(info.value, 404, "model 'unknown' not found", "not_found_error")
 
 
 def test_an_openai_model_without_a_models_directory_is_404_not_found(server, monkeypatch, tmp_path):
@@ -827,7 +827,7 @@ def test_an_openai_model_without_a_models_directory_is_404_not_found(server, mon
     monkeypatch.setattr(rkllama.config, "get_path", lambda key: str(tmp_path / "missing"))
     with pytest.raises(server.ApiError) as info:
         server.list_openai_model("known")
-    assert_api_error(info.value, 404, "Model 'known' not found", "not_found_error")
+    assert_api_error(info.value, 404, "model 'known' not found", "not_found_error")
 
 
 def real_loader(server):
@@ -845,7 +845,7 @@ def unknown_model(request, tmp_path):
     return "unknown"
 
 
-NOT_FOUND = "Model 'unknown' not found"
+NOT_FOUND = "model 'unknown' not found"
 
 
 def _error_of_the_path(path, message, type):
@@ -1029,7 +1029,7 @@ def test_a_folder_without_a_model_file_is_not_listed_and_is_404(server, tmp_path
     assert "plain" not in [entry["id"] for entry in json.loads(response.response)["data"]]
     with pytest.raises(server.ApiError) as info:
         server.list_openai_model("plain")
-    assert_api_error(info.value, 404, "Model 'plain' not found", "not_found_error")
+    assert_api_error(info.value, 404, "model 'plain' not found", "not_found_error")
 
 
 CONVERTING_ROUTES = [

@@ -96,7 +96,7 @@ def test_pull_good_stream_ends_with_download_complete(client, monkeypatch, capsy
 
 
 @pytest.mark.parametrize("status, body, text, expected", [
-    (404, {"error": "Model directory for 'x' not found"}, "", "Model directory for 'x' not found"),
+    (404, {"error": "model 'x' not found"}, "", "model 'x' not found"),
     (400, {"error": "Please specify a model."}, "", "Please specify a model."),
     (500, None, "<html>Internal Server Error</html>", "<html>Internal Server Error</html>"),
     (500, ["not", "an", "object"], '["not", "an", "object"]', '["not", "an", "object"]'),

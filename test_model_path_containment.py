@@ -281,8 +281,8 @@ def test_a_missing_models_directory_is_a_500_with_its_path_only_in_the_log(serve
 
 @pytest.mark.parametrize("route, path, body, status, message", [
     ("rm_model", "/rm", {}, 400, "Please specify a model."),
-    ("rm_model", "/rm", {"model": "missing"}, 404, "Model directory for 'missing' not found"),
-    ("delete_model_ollama", "/api/delete", {"model": "missing"}, 404, "Model directory for 'missing' not found"),
+    ("rm_model", "/rm", {"model": "missing"}, 404, "model 'missing' not found"),
+    ("delete_model_ollama", "/api/delete", {"model": "missing"}, 404, "model 'missing' not found"),
     ("load_model_route", "/load_model", {}, 400, "Please enter the name of the model to be loaded."),
     ("unload_model_route", "/unload_model", {}, 400, "Please enter the name of the model to be unloaded."),
     ("unload_model_route", "/unload_model", {"model": "good"}, 400, "No model good are currently loaded."),

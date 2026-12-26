@@ -81,7 +81,7 @@ def _model_dir(model_name):
 
 
 def _model_not_found(model_name):
-    return ApiError(404, f"Model '{model_name}' not found", type="not_found_error")
+    return ApiError(404, f"model '{model_name}' not found", type="not_found_error")
 
 
 def _model_file_not_found(model_name):
@@ -90,10 +90,10 @@ def _model_file_not_found(model_name):
 
 def _model_or_name(data):
     """The model name of a request body: `model`, or `name` (deprecated in Ollama api/types.go,
-    CreateRequest, ShowRequest, PullRequest and DeleteRequest) if `model` is missing or null. Raises
+    CreateRequest, ShowRequest, PullRequest and DeleteRequest) if `model` is missing, null or empty. Raises
     ApiError 400 if the result is not a string or is empty."""
     model = data.get('model')
-    if model is None:
+    if model in (None, ""):
         model = data.get('name')
     if not isinstance(model, str) or not model:
         raise ApiError(400, "Missing model name", type="invalid_request_error", param="model")
@@ -297,7 +297,7 @@ def unload_model(model_name):
 def _delete_model(model_name):
     model_path = _model_dir(model_name)
     if not os.path.lexists(model_path):
-        raise ApiError(404, f"Model directory for '{model_name}' not found", type="not_found_error")
+        raise _model_not_found(model_name)
 
     if DEBUG_MODE:
         logger.debug(f"Unloading model '{model_name}' before deletion, if it is loaded or loading")

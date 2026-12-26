@@ -166,7 +166,7 @@ def test_a_model_without_a_directory_answers_404_and_writes_nothing(server, monk
     monkeypatch.setattr(sys.modules["flask"], "request", types.SimpleNamespace(headers={}))
     before = _snapshot(tmp_path)
     status, body = _load(server, monkeypatch, {"model_name": "unknown", **pair})
-    assert (status, body) == (404, {"error": "Model 'unknown' not found"})
+    assert (status, body) == (404, {"error": "model 'unknown' not found"})
     assert _snapshot(tmp_path) == before
 
 

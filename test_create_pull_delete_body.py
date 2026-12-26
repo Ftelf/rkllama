@@ -30,7 +30,8 @@ def test_a_body_that_is_not_a_json_object_is_400(server, monkeypatch, tmp_path, 
 
 
 MISSING = [{}, {"model": None}, {"name": None}, {"model": None, "name": None}, {"model": ""}, {"name": ""},
-           {"model": 5}, {"name": 5}, {"model": ["good"]}, {"model": {"x": 1}}]
+           {"model": 5}, {"name": 5}, {"model": ["good"]}, {"model": {"x": 1}},
+           {"model": 0, "name": "good"}, {"model": [], "name": "good"}]
 
 
 @pytest.mark.parametrize("body", MISSING, ids=[str(b) for b in MISSING])
@@ -45,7 +46,7 @@ def test_a_missing_or_non_string_model_is_400(server, monkeypatch, tmp_path, man
 
 
 @pytest.mark.parametrize("body", [{"model": "good"}, {"model": "library/good"}, {"model": "good", "name": "missing"},
-                                  {"model": None, "name": "good"}])
+                                  {"model": None, "name": "good"}, {"model": "", "name": "good"}])
 def test_delete_takes_model_and_falls_back_to_name(server, monkeypatch, tree, body):
     _, status = _call(server, monkeypatch, "delete_model_ollama", FakeRequest("/api/delete", body))
     assert status == 200
@@ -61,7 +62,7 @@ def test_delete_prefers_model_over_name(server, monkeypatch, tree):
 
 @pytest.mark.parametrize("body, written", [({"model": "ns/new:tag"}, "new:tag"),
                                            ({"model": "new", "name": "other"}, "new"),
-                                           ({"name": "legacy"}, "legacy")])
+                                           ({"name": "legacy"}, "legacy"), ({"model": "", "name": "legacy"}, "legacy")])
 def test_create_takes_model_and_falls_back_to_name(server, monkeypatch, tree, body, written):
     _, status = _call(server, monkeypatch, "create_model", FakeRequest("/api/create", {**body, "modelfile": MODELFILE}))
     assert status == 200
@@ -69,8 +70,9 @@ def test_create_takes_model_and_falls_back_to_name(server, monkeypatch, tree, bo
     assert sorted(p.name for p in (tree / "models").iterdir()) == sorted({"good", written})
 
 
-def test_pull_with_an_object_body_still_reaches_the_download(server, monkeypatch, hf_spy):
+@pytest.mark.parametrize("body", [{"model": "o/r/f.rkllm"}, {"model": "", "name": "o/r/f.rkllm"}])
+def test_pull_with_an_object_body_still_reaches_the_download(server, monkeypatch, hf_spy, body):
     with pytest.raises(server.ApiError) as info:
-        _call(server, monkeypatch, "pull_model_ollama", FakeRequest("/api/pull", {"model": "o/r/f.rkllm"}))
+        _call(server, monkeypatch, "pull_model_ollama", FakeRequest("/api/pull", body))
     assert (info.value.status, info.value.message) == (500, server.INTERNAL_ERROR_MESSAGE)
     assert hf_spy == [True]
