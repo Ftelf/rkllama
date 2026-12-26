@@ -83,31 +83,39 @@ def _calls(*ids):
         {**({"id": call_id} if call_id else {}), "function": {"name": "f", "arguments": {}}} for call_id in ids]}
 
 
-def test_the_ids_of_calls_and_results_stay(fu):
-    """A result without an id gets the first open call that no result directly after it names."""
-    sent = [(None, "1"), ("a", "2"), ("old", "3"), ("d", "4"), (None, "5")]
-    calls, *results = _messages(fu, _calls("a", "b", "c", "d"), *(
-        {"role": "tool", "content": text, **({"tool_call_id": call_id} if call_id else {})} for call_id, text in sent))
-    assert [call["id"] for call in calls["tool_calls"]] == ["a", "b", "c", "d"]
-    assert [(result["role"], result["tool_call_id"], result["content"]) for result in results] == [
-        ("tool", "b", "1"), ("tool", "a", "2"), ("tool", "old", "3"), ("tool", "d", "4"), ("tool", "c", "5")]
-
-    no_id, named = {"role": "tool", "content": "1"}, {"role": "tool", "tool_call_id": "a", "content": "2"}
-    assert [message["role"] for message in _messages(fu, _calls("a"), no_id, named)] == ["assistant", "user", "tool"]
-    next_turn_has_the_same_id = _messages(fu, _calls("a"), no_id, _calls("a"), named)
-    assert [message.get("tool_call_id") for message in next_turn_has_the_same_id] == [None, "a", None, "a"]
+def test_calls_and_results_keep_what_the_client_sent_and_get_nothing_new(fu):
+    calls, *results = _messages(
+        fu, _calls("a", None), {"role": "tool", "tool_name": "", "content": "1"}, {"role": "tool", "tool_call_id": "", "tool_name": "f", "content": "2"},
+        {"role": "tool", "tool_call_id": "a", "content": "3"}, {"role": "tool", "tool_call_id": "old", "content": "4"})
+    assert [call.get("id", "missing") for call in calls["tool_calls"]] == ["a", "missing"]
+    assert results == [
+        {"role": "tool", "content": "1"}, {"role": "tool", "name": "f", "content": "2"},
+        {"role": "tool", "tool_call_id": "a", "content": "3"}, {"role": "tool", "tool_call_id": "old", "content": "4"}]
 
 
-def test_two_calls_with_the_same_id_get_one_result_each(fu):
-    _, *results = _messages(fu, _calls("a", "a"), {"role": "tool", "content": "1"},
-                            {"role": "tool", "tool_call_id": "a", "content": "2"})
-    assert [(result["role"], result.get("tool_call_id")) for result in results] == [("tool", "a"), ("tool", "a")]
+IMAGE_PART = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,QUJD"}}
 
 
-def test_without_ids_the_order_decides(fu):
-    calls, *results = _messages(fu, _calls(None, None), {"role": "tool", "tool_call_id": "", "content": "1"},
-                                *[{"role": "tool", "content": text} for text in "23"])
-    ids = [call["id"] for call in calls["tool_calls"]]
-    assert len(set(ids)) == 2
-    assert results == [*({"role": "tool", "tool_call_id": call_id, "content": text} for call_id, text in zip(ids, "12")),
-                       {"role": "user", "content": "Tool result:\n\n3"}]
+def test_the_images_of_calls_and_results_reach_llama_server(fu):
+    result = {"role": "tool", "content": "chart", "images": ["QUJD"]}
+    png = "data:image/png;base64,QUJD"
+    calls, answered, without_id = _messages(fu, {**_calls("a"), "content": "look", "images": [png]},
+                                           {**result, "tool_call_id": "a"}, result)
+    assert [call["id"] for call in calls["tool_calls"]] == ["a"]
+    assert calls["content"] == [{"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": png}}]
+    assert answered == {"role": "tool", "tool_call_id": "a", "content": [{"type": "text", "text": "chart"}, IMAGE_PART]}
+    assert without_id == {"role": "tool", "content": answered["content"]}
+
+    [only_images] = _messages(fu, {"role": "tool", "tool_call_id": "a", "content": None, "images": ["QUJD", png]})
+    assert only_images["content"] == [IMAGE_PART, {"type": "image_url", "image_url": {"url": png}}]
+
+
+def test_null_options_and_a_null_content_are_empty(proxy, fu):
+    for path in ("/api/chat", "/api/generate"):
+        for body in ({}, {"options": None}):
+            proxy.ask(path, {**STREAM_ROUTES[path], "stream": False, **body}, LlamaServerAnswer(_completion(content="Hi")))
+        assert proxy.sent[-1] == proxy.sent[-2]
+
+    assert _messages(fu, {"role": "tool", "content": None}) == [{"role": "tool", "content": ""}]
+    calls, user = _messages(fu, {**_calls("a"), "content": "look"}, {"role": "user", "content": None})
+    assert (calls["content"], user["content"]) == ("look", "")
