@@ -962,10 +962,11 @@ def run_rknn_process(name, task, model_input):
         rknn_process.join(DEAD_WORKER_EXIT_WAIT_SECONDS)
 
 
-# Limit of the wait for a worker process to exit after its request pipe closed without a result, and
-# after the SIGTERM of a failed load or of an image process. For a loaded worker and a failed load, the
-# wait holds _load_lock, so it also delays the loads and unloads of other models. Measured on RK3588 with
-# a killed RKLLM worker (2.9 GB model): it exited about 1 s after its pipe closed.
+# Limit of the wait for a worker process to exit after its request pipe closed without a result, after a
+# failed connection to its llama-server, and after the SIGTERM of a failed load or of an image process. For
+# a loaded worker and a failed load, the wait holds _load_lock, so it also delays the loads and unloads of
+# other models. Measured on RK3588 only with a killed RKLLM worker (2.9 GB model): it exited about 1 s after
+# its pipe closed.
 DEAD_WORKER_EXIT_WAIT_SECONDS = 3
 
 
@@ -1207,8 +1208,9 @@ class WorkerManager:
                     self._drop_dead_worker_locked(model_name, worker)
 
     def _is_worker_dead(self, worker) -> bool:
-        """True if the process of the worker exited or is about to, or if a request reader saw its pipe
-        close without a result (TrackedConnection), also when the process still looks alive. An int
+        """True if the process of the worker exited or is about to, or if a request flagged the worker
+        because its pipe closed without a result (TrackedConnection) or its connection to llama-server
+        failed (server.py, _llama_server_failure), also when the process still looks alive. An int
         process is the -1 of a .gguf load that did not fit the NPU domains. _create_worker does not
         register such a worker, so the check is only a guard."""
         proc = worker.process
@@ -1226,7 +1228,7 @@ class WorkerManager:
         wait for the process.
 
         A process that still runs gets ORPHAN_EXIT_WAIT_SECONDS to exit if its sentinel is ready, and
-        DEAD_WORKER_EXIT_WAIT_SECONDS if only a request reader flagged the worker. If it still runs
+        DEAD_WORKER_EXIT_WAIT_SECONDS if only a request flagged the worker. If it still runs
         after that, the worker stays registered, because only a registered worker can be unloaded
         later. The flag is cleared, so the next request does not wait for a worker that was only
         flagged. If the sentinel is ready, the next request waits again."""
@@ -1235,7 +1237,7 @@ class WorkerManager:
             timeout = ORPHAN_EXIT_WAIT_SECONDS if _is_process_ending(proc) else DEAD_WORKER_EXIT_WAIT_SECONDS
             if not _wait_for_exit(lambda: self.is_process_alive(proc), timeout):
                 logger.error(
-                    f"Worker of model {model_name} (pid {proc.pid}) closed a pipe to the server "
+                    f"Worker of model {model_name} (pid {proc.pid}) closed a connection to the server "
                     f"but is still running after {timeout} s: keeping it loaded."
                 )
                 worker.pipe_closed_without_result = False
@@ -2071,7 +2073,8 @@ class Worker:
         self.worker_model_info = WorkerModelInfo(model_name=model_name, base_domain_id=base_domain_id, loaded_by=loaded_by)
         self.process = None
         self.task_queue = Queue()
-        # Set by TrackedConnection, also if the process still runs. Cleared by _drop_dead_worker_locked
+        # Set by TrackedConnection, and for llama-server by _llama_server_failure (server.py), also if
+        # the process still runs. Cleared by _drop_dead_worker_locked
         self.pipe_closed_without_result = False
         # Loaded by the first request that needs it (WorkerManager.tokenizer)
         self.tokenizer = None
