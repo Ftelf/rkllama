@@ -1374,6 +1374,10 @@ def generate_ollama():
     # (server/routes.go, GenerateHandler)
     enable_thinking = _thinking_setting(data, model_name, _request_think(data))
     _refuse_rknn_model(data.get("model"), model_name, "generate")
+    # Also for a request that only loads the model. No .rkllm model has the capability `insert`
+    # (Ollama server/images.go, CheckCapabilities)
+    if data.get('suffix') and is_rkllm_model(model_name):
+        raise ApiError(400, f"{model_name} does not support insert", type="invalid_request_error", param="suffix")
 
     options = _model_options(model_name, options)
 
@@ -1805,7 +1809,8 @@ def _prompt_text(data):
 
 def _text_field(fields, name, param):
     """The text in ``fields[name]``, "" if it is missing or null. Raises ApiError 400 for any other value
-    (Ollama api/types.go, GenerateRequest and Message; openai/openai.go, ResponseFormat)."""
+    (Ollama api/types.go, GenerateRequest and Message; openai/openai.go, CompletionRequest and
+    ResponseFormat)."""
     text = fields.get(name)
     if text is None:
         return ""
@@ -1913,6 +1918,7 @@ class Exchange:
 
 def _generate_to_rkllm(data, model_name):
     _prompt_text(data)
+    _text_field(data, "suffix", "suffix")
     _text_field(data, "system", "system")
     _check_images(data, "images")
     stream = _request_stream(data, default=True)
@@ -1947,10 +1953,12 @@ def _completions_to_rkllm(data, model_name):
     # Only one text, as in Ollama (openai/openai.go, CompletionRequest, which has no keep_alive). OpenAI
     # also takes a list of texts and token ids (openapi.yaml, CreateCompletionRequest)
     _prompt_text(data)
+    suffix = _text_field(data, "suffix", "suffix")
     stream = _request_stream(data, default=False)
     include_usage = _include_usage(data)
     _check_token_limits(data, "max_tokens")
     data = openai_to_ollama_generate_request(data)
+    data['suffix'] = suffix
     return Exchange(data, stream=stream,
                     answer=lambda answer: openai_answer(answer, stream, is_chat=False, include_usage=include_usage))
 
