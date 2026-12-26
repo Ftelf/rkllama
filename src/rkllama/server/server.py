@@ -2085,7 +2085,7 @@ def forward_request_to_llama_cpp_worker(request):
     exchange = route.llama_server(data, model_name)
 
     if not rkllama.config.get_path("llamacpp"):
-        logger.error("llama-server bin directory not exists defined")
+        logger.error("The folder of llama-server is not set. Start rkllama_server with the flag --llamacpp <folder>")
         raise ApiError(500, "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server")
 
     if exchange.unload:

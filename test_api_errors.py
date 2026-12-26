@@ -757,7 +757,8 @@ def test_a_gguf_model_without_llamacpp_is_500_api_error(server, manager, monkeyp
                      "Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server")
     assert (manager.begin_calls, manager.end_calls) == (0, 0)
     [record] = [r for r in caplog.records if r.name == "rkllama.server"]
-    assert (record.getMessage(), record.exc_info) == ("llama-server bin directory not exists defined", None)
+    assert "--llamacpp" in record.getMessage()
+    assert record.exc_info is None
 
 
 def test_a_gguf_worker_gone_is_500_raised_once_and_released_once(server, manager, caplog):
