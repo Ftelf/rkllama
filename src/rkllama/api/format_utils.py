@@ -292,7 +292,7 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
             ollama_payload.setdefault("options", {})[ollama_key] = openai_payload[openai_key]
 
     # Of these fields, chat_ollama reads only tools
-    for passthrough_key in ["tools", "tool_choice", "functions", "function_call", "response_format", "n"]:
+    for passthrough_key in ["tools", "tool_choice", "functions", "function_call", "n"]:
         if passthrough_key in openai_payload:
             ollama_payload[passthrough_key] = openai_payload[passthrough_key]
 
