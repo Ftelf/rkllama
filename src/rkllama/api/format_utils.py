@@ -1631,13 +1631,24 @@ class OpenAIToOllamaStreamConverter:
 
         return results
 
+
+def _content_with_images(text, images):
+    """The content of a /v1 message: the text, or with images a list of parts."""
+    if not images:
+        return text
+    parts = [{"type": "text", "text": text}] if text else []
+    for image in images:
+        url = image if image.startswith("data:") else "data:image/jpeg;base64," + image
+        parts.append({"type": "image_url", "image_url": {"url": url}})
+    return parts
+
+
 def ollama_to_openai_chat(req):
     """An /api/chat request in the shape of /v1/chat/completions. A field or an option that is not
     mapped here is dropped silently, and so is a JSON schema in format.
 
-    A tool call without an id gets a new one. A tool result without a tool_call_id gets the id of the
-    first open call that no result directly after it names. This can still be the wrong call. The
-    tool_name is not read."""
+    A missing id of a tool call or of a tool result stays missing (Ollama llm/llama_server.go,
+    llamaServerChatMessage). Some chat templates then fail the request."""
     req = copy.deepcopy(req)
 
     openai_req = {
@@ -1650,7 +1661,7 @@ def ollama_to_openai_chat(req):
     if req.get("tools"):
         openai_req["tools"] = req["tools"]
 
-    options = req.get("options", {})
+    options = req.get("options") or {}
 
     mappings = {
         "temperature": "temperature",
@@ -1681,69 +1692,32 @@ def ollama_to_openai_chat(req):
             "content": req["system"]
         })
 
-    pending_tool_call_ids = []
-
-    request_messages = req.get("messages", [])
-
-    for position, msg in enumerate(request_messages):
+    for msg in req.get("messages", []):
 
         role = msg.get("role", "user")
-
-        if role == "tool":
-
-            tool_call_id = msg.get("tool_call_id")
-
-            if not tool_call_id:
-                open_ids = list(pending_tool_call_ids)
-                for later in request_messages[position + 1:]:
-                    if later.get("role") != "tool":
-                        break
-                    if later.get("tool_call_id") in open_ids:
-                        open_ids.remove(later["tool_call_id"])
-                tool_call_id = open_ids[0] if open_ids else None
-
-            if tool_call_id in pending_tool_call_ids:
-                pending_tool_call_ids.remove(tool_call_id)
-
-            if tool_call_id:
-
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tool_call_id,
-                    "content": msg.get("content", "")
-                })
-
-            else:
-
-                # No tool call is left for this result, and a tool message needs a tool_call_id (OpenAI
-                # openapi.yaml, ChatCompletionRequestToolMessage)
-                messages.append({
-                    "role": "user",
-                    "content":
-                        "Tool result:\n\n" +
-                        msg.get("content", "")
-                })
-
-            continue
+        text = msg.get("content") or ""
+        images = msg.get("images")
 
         converted = {
             "role": role
         }
 
+        if msg.get("tool_call_id"):
+            converted["tool_call_id"] = msg["tool_call_id"]
+
+        if msg.get("tool_name"):
+            converted["name"] = msg["tool_name"]
+
         if msg.get("tool_calls"):
 
             openai_tool_calls = []
 
-            for idx, tc in enumerate(msg["tool_calls"]):
+            for tc in msg["tool_calls"]:
 
                 fn = tc.get("function", {})
 
-                tool_call_id = tc.get("id") or f"call_{idx}"
-
-                pending_tool_call_ids.append(tool_call_id)
-
                 openai_tool_calls.append({
-                    "id": tool_call_id,
+                    **({"id": tc["id"]} if tc.get("id") else {}),
                     "type": "function",
                     "function": {
                         "name": fn.get("name"),
@@ -1755,48 +1729,7 @@ def ollama_to_openai_chat(req):
 
             converted["tool_calls"] = openai_tool_calls
 
-            converted["content"] = msg.get("content")
-
-            messages.append(converted)
-            continue
-
-        if msg.get("images"):
-
-            content = []
-
-            text = msg.get("content")
-
-            if text:
-                content.append({
-                    "type": "text",
-                    "text": text
-                })
-
-            for image in msg["images"]:
-
-                if image.startswith("data:"):
-                    url = image
-                else:
-                    url = (
-                        "data:image/jpeg;base64,"
-                        + image
-                    )
-
-                content.append({
-                    "type": "image_url",
-                    "image_url": {
-                        "url": url
-                    }
-                })
-
-            converted["content"] = content
-
-        else:
-
-            converted["content"] = msg.get(
-                "content",
-                ""
-            )
+        converted["content"] = _content_with_images(text, images)
 
         messages.append(converted)
 
