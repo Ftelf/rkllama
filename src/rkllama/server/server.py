@@ -296,7 +296,7 @@ def unload_model(model_name):
 
 def _delete_model(model_name):
     model_path = _model_dir(model_name)
-    if not os.path.exists(model_path):
+    if not os.path.lexists(model_path):
         raise ApiError(404, f"Model directory for '{model_name}' not found", type="not_found_error")
 
     if DEBUG_MODE:
@@ -306,7 +306,10 @@ def _delete_model(model_name):
     if DEBUG_MODE:
         logger.debug(f"Deleting model directory: {model_path}")
     try:
-        shutil.rmtree(model_path)
+        if os.path.islink(model_path):
+            os.unlink(model_path)
+        else:
+            shutil.rmtree(model_path)
     except Exception as e:
         logger.exception(f"Failed to delete model '{model_name}'")
         raise ApiError(500, "Failed to delete model; details are in the rkllama server log") from e
