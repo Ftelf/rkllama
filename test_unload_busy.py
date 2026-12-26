@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from test_model_loading import env, _loaded
+from test_model_loading import env, _loaded, _use_fake_workers
 
 
 @pytest.fixture
@@ -292,6 +292,152 @@ def test_stop_all_for_the_api_waits_for_running_requests(env, stops):
 
 
 @pytest.fixture
+def slow_load(env, stops, monkeypatch):
+    """A load of model "a" that stops at two gates: in the loader before add_worker, and during the start
+    of the process. Set result to False for a load that fails."""
+    load = types.SimpleNamespace(**{name: threading.Event() for name in
+                                    ("in_loader", "leave_loader", "in_process", "leave_process")}, result=True)
+    _use_fake_workers(env, monkeypatch, [])
+
+    def create_worker_process(self, *args, **kwargs):
+        load.in_process.set()
+        assert load.leave_process.wait(10)
+        return load.result
+
+    def loader(model_name, options):
+        load.in_loader.set()
+        assert load.leave_loader.wait(10)
+        return None if env.manager.add_worker(model_name, "a.rkllm", "dir") else "load failed"
+
+    monkeypatch.setattr(env.worker_mod.Worker, "create_worker_process", create_worker_process)
+    env.manager.set_model_loader(loader)
+    yield load
+    load.leave_loader.set()
+    load.leave_process.set()
+
+
+def _assert_waits(thread, outcome, what):
+    thread.join(0.2)
+    assert thread.is_alive(), f"the unload did not wait for {what}: {outcome}"
+
+
+@pytest.mark.parametrize("unload", [
+    lambda manager: manager.unload_when_idle("a", timeout=30),
+    lambda manager: manager.stop_all(reason="api"),
+], ids=["one-model", "all-models"])
+def test_an_unload_during_a_load_waits_for_the_load_and_its_request(env, stops, slow_load, unload):
+    request, answer = _in_thread(lambda: env.manager.load_and_begin_request("a"))
+    assert slow_load.in_loader.wait(5)
+    thread, outcome = _in_thread(lambda: unload(env.manager))
+
+    _assert_waits(thread, outcome, "a load that did not reach add_worker yet")
+    slow_load.leave_loader.set()
+    assert slow_load.in_process.wait(5)
+    _assert_waits(thread, outcome, "the start of the process")
+    slow_load.leave_process.set()
+    request.join(5)
+    assert answer == {"result": None}
+    _assert_waits(thread, outcome, "the request that caused the load")
+    assert stops == []
+
+    env.manager.end_request("a")
+    thread.join(5)
+
+    assert not thread.is_alive() and "error" not in outcome, outcome
+    assert stops == [("a", "api")]
+    assert env.manager.workers == {}
+
+
+@pytest.mark.parametrize("loads", [True, False], ids=["load-succeeds", "load-fails"])
+def test_an_unload_waits_for_a_load_without_a_request(env, stops, slow_load, caplog, loads):
+    caplog.set_level(logging.WARNING, logger="rkllama.worker")
+    slow_load.result = loads
+    load, _ = _in_thread(lambda: env.manager.add_worker("a", "a.rkllm", "dir"))
+    assert slow_load.in_process.wait(5)
+    thread, outcome = _in_thread(lambda: env.manager.unload_when_idle("a", timeout=30))
+    _assert_waits(thread, outcome, "the load")
+
+    slow_load.leave_process.set()
+    load.join(5)
+    thread.join(5)
+
+    assert not thread.is_alive() and "error" not in outcome, outcome
+    assert stops == ([("a", "api")] if loads else [])
+    assert env.manager.workers == {}
+    assert "still loads" not in caplog.text, "the unload did not wait up to its limit"
+
+
+def test_an_unload_waits_for_the_second_load_when_the_first_one_fails(env, stops, slow_load):
+    slow_load.result = False
+    first, first_outcome = _in_thread(lambda: env.manager.add_worker("a", "a.rkllm", "dir"))
+    assert slow_load.in_process.wait(5)
+    second, answer = _in_thread(lambda: env.manager.load_and_begin_request("a"))
+    assert slow_load.in_loader.wait(5)
+    thread, outcome = _in_thread(lambda: env.manager.unload_when_idle("a", timeout=30))
+
+    slow_load.leave_process.set()
+    first.join(5)
+    assert first_outcome == {"result": False}
+    _assert_waits(thread, outcome, "the second load")
+
+    slow_load.result = True
+    slow_load.leave_loader.set()
+    second.join(5)
+    assert answer == {"result": None}
+    env.manager.end_request("a")
+    thread.join(5)
+
+    assert not thread.is_alive() and "error" not in outcome, outcome
+    assert stops == [("a", "api")]
+
+
+def test_an_unload_ends_when_the_load_of_a_request_fails(env, stops, slow_load):
+    slow_load.result = False
+    request, answer = _in_thread(lambda: env.manager.load_and_begin_request("a"))
+    assert slow_load.in_loader.wait(5)
+    thread, outcome = _in_thread(lambda: env.manager.unload_when_idle("a", timeout=30))
+    _assert_waits(thread, outcome, "the load")
+
+    slow_load.leave_loader.set()
+    slow_load.leave_process.set()
+    request.join(5)
+    thread.join(5)
+
+    assert answer == {"result": "load failed"}
+    assert not thread.is_alive() and "error" not in outcome, outcome
+    assert stops == []
+
+
+def test_an_unload_past_its_limit_warns_and_stops_the_model_after_the_load(env, stops, slow_load, monkeypatch):
+    warned = threading.Event()
+    warnings = []
+
+    def warning(message, *args):
+        warnings.append(message % args)
+        warned.set()
+
+    monkeypatch.setattr(env.worker_mod.logger, "warning", warning)
+    monkeypatch.setattr(env.manager, "_domain_wait_timeout", lambda: 0.2)
+    load, _ = _in_thread(lambda: env.manager.add_worker("a", "a.rkllm", "dir"))
+    assert slow_load.in_process.wait(5)
+
+    thread, outcome = _in_thread(lambda: env.manager.unload_when_idle("a"))
+    assert warned.wait(5), "the unload waited longer than its limit"
+    assert warnings == ["Model a still loads after 0.2 seconds, the limit of the wait (unload reason: api). "
+                        "An 'Unloading model' line follows only if it is stopped."]
+    _assert_waits(thread, outcome, "the end of the load")
+    assert stops == []
+
+    slow_load.leave_process.set()
+    load.join(5)
+    thread.join(5)
+
+    assert not thread.is_alive() and "error" not in outcome, outcome
+    assert stops == [("a", "api")]
+    assert env.manager.workers == {}
+
+
+@pytest.fixture
 def timed_stops(env, monkeypatch):
     recorded = []
     monkeypatch.setattr(env.manager, "_shut_down_worker",
@@ -553,6 +699,27 @@ def route_server(monkeypatch, tmp_path):
     (models / "m").mkdir(parents=True)
     monkeypatch.setattr(rkllama.config, "get_path", lambda key: str(models) if key == "models" else str(tmp_path / key))
     return types.SimpleNamespace(server=server, manager=manager, models=models)
+
+
+def test_a_delete_during_a_load_removes_the_directory_after_the_unload(env, slow_load, monkeypatch, tmp_path):
+    server = _load_server(monkeypatch, tmp_path, env.manager)
+    model_dir = tmp_path / "a"   # get_path("models") is tmp_path here
+    model_dir.mkdir()
+    dir_at_stop = []
+    monkeypatch.setattr(env.manager, "_shut_down_worker", lambda *args: dir_at_stop.append(model_dir.exists()))
+    load, _ = _in_thread(lambda: env.manager.add_worker("a", "a.rkllm", "dir"))
+    assert slow_load.in_process.wait(5)
+
+    thread, outcome = _in_thread(lambda: server._delete_model("a"))
+    _assert_waits(thread, outcome, "the load")
+    assert model_dir.exists()
+    slow_load.leave_process.set()
+    load.join(5)
+    thread.join(5)
+
+    assert outcome["result"][1] == 200
+    assert dir_at_stop == [True]
+    assert not model_dir.exists() and env.manager.workers == {}
 
 
 @pytest.mark.parametrize("route, path, body", [

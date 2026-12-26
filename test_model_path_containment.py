@@ -17,6 +17,9 @@ class ManagerSpy(FakeManager):
         self.loaded_checks.append(model_name)
         return False
 
+    def unload_when_idle(self, model_name, reason):
+        self.loaded_checks.append(model_name)
+
 
 @pytest.fixture
 def manager():
@@ -277,7 +280,6 @@ def test_the_error_answer_of_a_management_route(server, monkeypatch, tmp_path, m
 @pytest.mark.parametrize("route, path", [("rm_model", "/rm"), ("delete_model_ollama", "/api/delete")])
 def test_a_delete_unloads_a_loaded_model_before_it_deletes_the_files(server, monkeypatch, manager, tree, route, path):
     events = []
-    monkeypatch.setattr(manager, "exists_model_loaded", lambda name: name == "good")
     manager.unload_when_idle = lambda name, reason: events.append((name, (tree / "models" / "good").exists()))
     response, status = _call(server, monkeypatch, route, path, {"model": "good"})
     assert (status, json.loads(response.response)) == (200, {"message": "The model has been successfully deleted!"})

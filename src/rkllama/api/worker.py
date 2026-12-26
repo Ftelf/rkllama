@@ -1014,7 +1014,7 @@ class WorkerManager:
         # self.workers while its process still holds NPU memory. The lock is re-entrant, because a
         # load unloads other models to make room.
         #
-        # _workers_cond guards self.workers and self._busy. It is not held while a process starts or
+        # _workers_cond guards self.workers, self._busy and self._loading. It is not held while a process starts or
         # stops. To mark a loaded model busy takes only this lock, so it does not wait for the load
         # or unload of another model. Loads that wait for an NPU domain and unloads that wait
         # for an idle model sleep on it, without _load_lock.
@@ -1028,6 +1028,11 @@ class WorkerManager:
         # do not unload a busy model. An API unload waits for it, up to a limit (unload_when_idle).
         # Shutdown and the removal of dead workers do not look at it.
         self._busy = {}
+
+        # Model name of each running load, once per call, so a name can be in it twice. An API unload
+        # waits for these loads. self._busy cannot show a load: /load_model sets no busy mark, and a
+        # busy mark can outlive the worker.
+        self._loading = []
 
         self._model_loader = None
 
@@ -1296,26 +1301,36 @@ class WorkerManager:
             options (dict): Only the .rkllm worker reads them
             loaded_by (str): The client that caused the load"""
         deadline = time.monotonic() + self._domain_wait_timeout()
-        while True:
-            with self._load_lock:
-                with self._workers_cond:
-                    if model_name in self.workers:
-                        return True
-                if is_rkllm_model(model_name) or is_gguf_model(model_name):
-                    base_domain_ids, generation = self._make_room_for(model_name)
-                else:
-                    # All RKNN models share domain 0
-                    base_domain_ids, generation = [0], None
-                if base_domain_ids:
-                    return self._create_worker(model_name, base_domain_ids, model_path, model_dir, options, loaded_by)
-            # Wait without the load lock, so unloads, the removal of dead workers and loads of RKNN
-            # models can run
-            self._wait_for_free_domain(model_name, generation, deadline)
+        with self._workers_cond:
+            self._loading.append(model_name)
+        try:
+            while True:
+                with self._load_lock:
+                    with self._workers_cond:
+                        if model_name in self.workers:
+                            return True
+                    if is_rkllm_model(model_name) or is_gguf_model(model_name):
+                        base_domain_ids, generation = self._make_room_for(model_name)
+                    else:
+                        # All RKNN models share domain 0
+                        base_domain_ids, generation = [0], None
+                    if base_domain_ids:
+                        return self._create_worker(model_name, base_domain_ids, model_path, model_dir, options, loaded_by)
+                # Wait without the load lock, so unloads, the removal of dead workers and loads of RKNN
+                # models can run
+                self._wait_for_free_domain(model_name, generation, deadline)
+        finally:
+            self._end_loading(model_name)
+
+    def _end_loading(self, model_name) -> None:
+        with self._workers_cond:
+            self._loading.remove(model_name)
+            self._state_changed_locked()
 
     def _state_changed_locked(self) -> None:
         """Wake the loads that wait for an NPU domain and the unloads that wait for an idle model.
-        Call it when a request ended, or when a worker was registered or removed. Caller must hold
-        self._workers_cond."""
+        Call it when a request or a load ended, or when a worker was registered or removed. Caller must
+        hold self._workers_cond."""
         self._state_generation += 1
         self._workers_cond.notify_all()
 
@@ -1348,6 +1363,9 @@ class WorkerManager:
                 self._busy[model_name] = self._busy.get(model_name, 0) + 1
                 return None
             self._busy[model_name] = self._busy.get(model_name, 0) + 1
+            # Also here and not only in add_worker: the removal of a dead worker wakes an unload before
+            # add_worker starts
+            self._loading.append(model_name)
         marked = False
         try:
             reloaded_after_death = False
@@ -1369,6 +1387,7 @@ class WorkerManager:
         finally:
             if not marked:
                 self.end_request(model_name)
+            self._end_loading(model_name)
 
     def end_request(self, model_name) -> None:
         """Undo one begin_request, restart the idle time of the model (Ollama docs/api.md, keep_alive:
@@ -1641,9 +1660,11 @@ class WorkerManager:
             return True
 
     def unload_when_idle(self, model_name, reason="api", timeout=None) -> None:
-        """Unload a model after its running requests end, also those that start during the wait. If it
-        is still busy after `timeout` seconds (default max_seconds_waiting_worker_response), stop it
-        anyway (stop_worker).
+        """Unload a model after its running loads and requests end, also those that start during the
+        wait. If it still loads or is still busy after `timeout` seconds (default
+        max_seconds_waiting_worker_response), stop it anyway (stop_worker). That stop needs
+        self._load_lock, so it waits for a load that holds the lock. A load that still waits for the
+        lock or for an NPU domain has no worker to stop, so its model can be loaded afterwards.
 
         Caller must hold neither lock. The wait does not release self._load_lock, which other loads
         and unloads need. After the wait, this method takes self._load_lock, which must come before
@@ -1654,18 +1675,25 @@ class WorkerManager:
         deadline = time.monotonic() + timeout
         while True:
             with self._workers_cond:
-                while model_name in self.workers and self.is_busy(model_name):
+                while model_name in self._loading or (model_name in self.workers and self.is_busy(model_name)):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
                     self._workers_cond.wait(timeout=remaining)
-                if model_name not in self.workers:
+                still_loading = model_name in self._loading
+                if model_name not in self.workers and not still_loading:
                     return
                 still_busy = self.is_busy(model_name)
-            if still_busy:
-                logger.warning(
-                    "Model %s still has running requests after %s seconds (unload reason: %s): stopping it anyway.",
-                    clean(model_name), timeout, reason)
+            if still_loading or still_busy:
+                if still_loading:
+                    logger.warning(
+                        "Model %s still loads after %s seconds, the limit of the wait (unload reason: %s). "
+                        "An 'Unloading model' line follows only if it is stopped.",
+                        clean(model_name), timeout, reason)
+                else:
+                    logger.warning(
+                        "Model %s still has running requests after %s seconds (unload reason: %s): stopping it anyway.",
+                        clean(model_name), timeout, reason)
                 self.stop_worker(model_name, reason=reason)
                 return
             # False if a request started or the model was unloaded since the wait: look again
@@ -1746,8 +1774,8 @@ class WorkerManager:
             pass
 
     def stop_all(self, reason="shutdown"):
-        """Unload all models. For the reason "api", wait for the running requests of each model before
-        its stop (unload_when_idle). All these waits share one deadline,
+        """Unload all models. For the reason "api", also the models that still load, and wait for the
+        running loads and requests of each model before its stop (unload_when_idle). All these waits share one deadline,
         max_seconds_waiting_worker_response after the call. The stops also use up this time, but a
         stop can run past the deadline.
 
@@ -1756,7 +1784,9 @@ class WorkerManager:
         load holds self._load_lock until its end."""
         if reason == "api":
             deadline = time.monotonic() + self._domain_wait_timeout()
-            for model_name in list(self.workers.keys()):
+            with self._workers_cond:
+                model_names = list(dict.fromkeys([*self.workers, *self._loading]))
+            for model_name in model_names:
                 self.unload_when_idle(model_name, reason=reason, timeout=max(0.0, deadline - time.monotonic()))
             return
         for model_name in list(self.workers.keys()):

@@ -285,7 +285,7 @@ def load_model(model_name, huggingface_path=None, From=None, request_options=Non
 variables.worker_manager_rkllm.set_model_loader(lambda model_name, options: load_model(model_name, request_options=options)[1])
 
 def unload_model(model_name):
-    """Unload a model after its running requests end, or after a time limit
+    """Unload a model after its running loads and requests end, or after a time limit
     (WorkerManager.unload_when_idle). Caller must hold no busy mark on this model, because the wait
     includes it."""
     variables.worker_manager_rkllm.unload_when_idle(model_name, reason="api")
@@ -296,10 +296,9 @@ def _delete_model(model_name):
     if not os.path.exists(model_path):
         raise ApiError(404, f"Model directory for '{model_name}' not found", type="not_found_error")
 
-    if variables.worker_manager_rkllm.exists_model_loaded(model_name):
-        if DEBUG_MODE:
-            logger.debug(f"Unloading model '{model_name}' before deletion")
-        unload_model(model_name)
+    if DEBUG_MODE:
+        logger.debug(f"Unloading model '{model_name}' before deletion, if it is loaded or loading")
+    unload_model(model_name)
 
     if DEBUG_MODE:
         logger.debug(f"Deleting model directory: {model_path}")
