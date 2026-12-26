@@ -20,6 +20,11 @@ from queue import Empty
 
 
 PR_SET_PDEATHSIG = 1
+PR_SET_NAME = 15
+
+# The kernel cuts a name after 15 bytes
+SERVER_PROCESS_NAME = "rkllama_server"
+WORKER_PROCESS_NAME = "rkllama-worker"
 
 # Limit of the wait for a process that is certain to end: a killed orphan, or a worker that already
 # closed its sentinel. For a worker, the wait holds _load_lock, so it also delays the loads and unloads
@@ -56,27 +61,36 @@ def _set_parent_death_signal():
     return
 
 
+def _set_process_name(name):
+    """Set the name that ps and psutil show for this process. A forked child keeps the command line of
+    its server, so only the name tells them apart. Call it in the main thread: the kernel sets the name
+    of the calling thread, and the name of the main thread is the name of the process."""
+    if sys.platform == "linux":
+        ctypes.CDLL(None).prctl(PR_SET_NAME, name.encode(), 0, 0, 0)
+
+
 def _kill_orphaned_workers():
     """Kill the workers that a server left behind when it ended without a shutdown (SIGKILL,
     crash). They keep their NPU memory and the listening socket that they inherited. The caller
     runs before the server binds, so this function waits until they are gone, at most
     ORPHAN_EXIT_WAIT_SECONDS.
 
-    The match is each process with parent PID 1 and ``rkllama_server`` in its command line. It
-    does not check that the process is a worker or that its server is gone, and it does not find
-    the ``llama-server`` of a .gguf model."""
-    my_pid = os.getpid()
+    The match is each process with parent PID 1 and the name WORKER_PROCESS_NAME. In a container, the
+    server itself can be process 1. Its living workers match too, so nothing is killed then. The
+    ``llama-server`` of a .gguf model does not match."""
+    processes = list(psutil.process_iter(["pid", "ppid", "name", "status", "cmdline"]))
+    if any(proc.info["pid"] == 1 and proc.info["name"] == SERVER_PROCESS_NAME for proc in processes):
+        return
     killed = []
-    for proc in psutil.process_iter(["pid", "ppid", "cmdline"]):
+    for proc in processes:
         try:
             info = proc.info
-            if info["pid"] == my_pid:
+            # A kill does not end a zombie, and a process 1 that does not reap its children keeps it
+            if info["ppid"] != 1 or info["status"] == psutil.STATUS_ZOMBIE:
                 continue
-            if info["ppid"] != 1:
+            if info["name"] != WORKER_PROCESS_NAME:
                 continue
             cmd = info.get("cmdline") or []
-            if not any("rkllama_server" in (a or "") for a in cmd):
-                continue
             logger.warning(
                 "Killing orphaned rkllama worker pid=%s (cmd=%s)",
                 info["pid"], " ".join(cmd[:3]),
@@ -225,7 +239,8 @@ def _reopen_inherited_streams():
 
 
 def _reset_inherited_signal_handlers():
-    """Replace the SIGTERM and SIGINT handlers that a worker inherits from WorkerManager.
+    """Replace the SIGTERM and SIGINT handlers that a worker inherits from WorkerManager, and give the
+    worker its process name, which _kill_orphaned_workers looks for.
 
     The inherited handler shuts down a server, and Python runs it only after a native call, for
     example a model load, returns. The parent sends SIGTERM to a child after a failed model load or
@@ -237,6 +252,7 @@ def _reset_inherited_signal_handlers():
         return
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    _set_process_name(WORKER_PROCESS_NAME)
 
 
 def _safe_send(conn, value, context):
@@ -1054,6 +1070,7 @@ class WorkerManager:
 
         self._model_loader = None
 
+        _set_process_name(SERVER_PROCESS_NAME)
         _kill_orphaned_workers()
 
         atexit.register(self.stop_all)
