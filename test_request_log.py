@@ -307,7 +307,7 @@ def test_embed_with_a_dead_worker_ends_as_worker_dead(sm, caplog):
     assert raised.value.message == sm.WORKER_CLOSED_MESSAGE
     assert isinstance(raised.value.__cause__, EOFError)
     _, end = one_start_and_one_end(caplog)
-    assert end["outcome"] == "worker dead", request_lines(caplog)
+    assert (end["outcome"], end["tokens"]) == ("worker dead", "0"), request_lines(caplog)
     assert manager.ended == 1
 
 

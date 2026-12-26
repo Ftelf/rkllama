@@ -269,10 +269,15 @@ def embed_too_long_message(n_tokens, fit, context_length):
             f"truncate on to cut its end.")
 
 
+def embed_no_room_message(context_length):
+    return (f"The model's context length of {context_length} tokens has no room for the input, because the "
+            f"prompt template of the runtime gets {EMBED_TEMPLATE_MARGIN} tokens. Load the model with a larger num_ctx.")
+
+
 def fit_embed_input(text, tokenizer, context_length, truncate):
     """Fit one embedding input to the context length (Ollama docs/api.md, "Generate Embeddings",
     ``truncate``). Returns (text, None), or (None, error message) if the input is too long and
-    ``truncate`` is false.
+    ``truncate`` is false, or if not even one token fits (server/routes.go, EmbedHandler).
 
     A cut input is decoded to text again, so the runtime adds its prompt template as for an uncut
     input. Without a tokenizer or a context length, the text is returned with no check. If the
@@ -281,8 +286,10 @@ def fit_embed_input(text, tokenizer, context_length, truncate):
         return text, None
     ids = tokenizer.encode(text, add_special_tokens=False)
     fit = context_length - EMBED_TEMPLATE_MARGIN
-    if len(ids) <= fit:
+    if len(ids) <= max(fit, 0):
         return text, None
+    if fit < 1:
+        return None, embed_no_room_message(context_length)
     if not truncate:
         return None, embed_too_long_message(len(ids), fit, context_length)
     logger.info(f"Truncating an embedding input from {len(ids)} to {fit} tokens to fit the context length of {context_length}")
@@ -1395,8 +1402,8 @@ class EmbedEndpointHandler(EndpointHandler):
         """Returns (response, 200) with one vector for each text. ``input_text`` is one text or a list
         of texts, which run one after the other. If one text fails, the whole request fails: the
         vectors so far are dropped, and the later texts do not run. A text that is too long with
-        ``truncate`` off, a worker error, a worker timeout, a vector with NaN or Inf and ``dimensions``
-        above the length of the vector raise ApiError.
+        ``truncate`` off, a context without room for a text, a worker error, a worker timeout, a vector
+        with NaN or Inf and ``dimensions`` above the length of the vector raise ApiError.
 
         ``normalize`` scales each vector to an L2 norm of 1. ``dimensions`` above 0 and below the length
         of the vector cuts each vector to its first ``dimensions`` values and scales the result again
@@ -1442,6 +1449,9 @@ class EmbedEndpointHandler(EndpointHandler):
         all_inputs = fitted_inputs
 
         total_tokens=0
+        # Set here and after each text, so the end line of a request that fails has the tokens of the
+        # embedded texts
+        trace.tokens = 0
 
         for input in all_inputs:
             
@@ -1459,9 +1469,6 @@ class EmbedEndpointHandler(EndpointHandler):
             else:
                 parent_pipe.request_abort()
                 trace.set_outcome(TIMED_OUT)
-                # The input tokens of the texts before this one. If the first text timed out, the end
-                # line shows 0 and not "-" (not known)
-                trace.tokens = total_tokens
                 logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                 parent_pipe.close()
                 raise worker_timeout_error(model_name, timeout)
@@ -1473,6 +1480,9 @@ class EmbedEndpointHandler(EndpointHandler):
                 trace.set_outcome(ERROR)
                 logger.error(f"Embedding failed for model {model_name}: {worker_error}")
                 raise ApiError(500, worker_error)
+
+            total_tokens= total_tokens + last_embeddings["num_tokens"]
+            trace.tokens = total_tokens
 
             embedding = last_embeddings["embedding"].tolist()
             # The comparison is false for NaN too
@@ -1495,10 +1505,7 @@ class EmbedEndpointHandler(EndpointHandler):
                 embedding = scaled_to_unit(embedding[:dimensions])
 
             all_embeddings.append(embedding)
-        
-            total_tokens= total_tokens + last_embeddings["num_tokens"]
-            
-        trace.tokens = total_tokens
+
         trace.set_outcome(FINISHED)
 
         metrics = cls.calculate_durations(start_time, prompt_eval_time)

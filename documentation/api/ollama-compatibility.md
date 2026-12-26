@@ -303,7 +303,7 @@ Two more fields change the vectors of an rkllm model:
 | `/v1/embeddings` | Applied | Applied |
 
 - `dimensions` is the number of values in each vector. rkllama keeps the first values and scales the shorter vector to an L2 norm of 1 again. A missing field, `null`, `0` or a negative number gives the full vector.
-- `dimensions` that is not an integer answers **HTTP 400** `dimensions must be an integer` before the model loads, also without text. A number above the length of the vector answers **HTTP 400** `dimensions <d> exceeds embedding length <n>`. rkllama knows the length only after the first vector, so this error comes after the model loads. rkllama then does not embed the other texts.
+- `dimensions` that is not an integer answers **HTTP 400** `dimensions must be an integer` before the model loads, also without text. An integer outside the signed 64-bit range answers **HTTP 400** `dimensions must fit into 64 bits`, also before the model loads. A number above the length of the vector answers **HTTP 400** `dimensions <d> exceeds embedding length <n>`. rkllama knows the length only after the first vector, so this error comes after the model loads. rkllama then does not embed the other texts.
 - `encoding_format` is `"float"` or `"base64"`, in any letter case. `"float"` gives a list of numbers. A missing field, `null` and `""` do the same. `"base64"` gives one base64 string for each vector, with the values as little-endian 32-bit floats.
 - Any other `encoding_format` answers **HTTP 400** before the model loads. See "Errors on /v1".
 
@@ -311,14 +311,16 @@ rkllama differs from Ollama in these points:
 
 - Ollama refuses `dimensions` that a model was not trained for, if the model lists its sizes. rkllama has no such check and accepts each number up to the length of the vector. A size that the model was not trained for can give worse results.
 - Ollama does not check the vector of `/api/embeddings` for NaN or Inf. rkllama answers **HTTP 500**, because these values are not valid JSON.
-- For `dimensions` of the wrong type on `/api/embed` and `/v1/embeddings`, and for `encoding_format` of the wrong type on `/v1/embeddings`, both answer **HTTP 400**, but the message is different.
+- For `dimensions` of the wrong type or outside 64 bits on `/api/embed` and `/v1/embeddings`, for `truncate` of the wrong type on `/api/embed`, and for `encoding_format` of the wrong type on `/v1/embeddings`, both answer **HTTP 400**, but the message is different.
 
 ## Embedding input longer than the context
 
 For an `.rkllm` model, `/api/embed`, `/api/embeddings` and `/v1/embeddings` follow Ollama's `truncate` rule (default `true`): an input longer than the model's context is cut at its end to fit, and `"truncate": false` answers an error instead. On `/api/embeddings` and `/v1/embeddings`, the `truncate` field is an extension of rkllama. Ollama does not read it there.
 
+- `truncate` is a boolean. A missing field and `null` mean `true`. Any other value, for example `"false"` or `0`, answers **HTTP 400** `truncate must be a boolean` before the model loads, on all three routes.
 - An input is counted with the model's HuggingFace tokenizer. It fits when it has at most the context length minus 64 tokens: the RKLLM runtime adds its prompt template around the text, and those tokens count against the context too. An input that fits is sent unchanged.
 - A longer input with `truncate` on is cut to its first (context length - 64) tokens. Each entry of a list `input` is cut on its own.
+- If the context length is 64 tokens or less, no token of an input fits. The answer is **HTTP 400** `The model's context length of <c> tokens has no room for the input, ...`, also with `truncate` on, and nothing is embedded. Load the model with a larger `num_ctx`. An empty text is still embedded.
 - With `"truncate": false`: **HTTP 400** `{"error": "The input has <n> tokens, more than the <fit> tokens that fit the model's context length of <c> tokens ..."}`, or on `/v1/embeddings` an OpenAI error object with `"type": "invalid_request_error"`, `"param": "input"`, `"code": null`. With a list `input`, one such entry fails the whole request and nothing is embedded.
 - `/v1/embeddings` has no `truncate` field in the OpenAI API; rkllama applies Ollama's default there too, as for any request without the field.
 - An input the runtime still rejects, or any other run without a vector: **HTTP 500** with the reason (`{"error": ...}`, or an OpenAI error object with `"type": "api_error"`). Never a vector of another input, and never a partial list.
@@ -460,7 +462,8 @@ An error that ends a chat, completion or embedding request before its answer sta
 | An image could not be generated (`/v1/images/generations`; message `The image generation of model '<model>' failed. Check the rkllama server log.`) | 500 | `api_error` | `null` | `null` |
 | Worker timeout (see "Worker timeouts"; also the RKNN audio routes and `/v1/images/generations`) | 504 | `api_error` | `null` | `"timeout"` |
 | The client closed its connection before a non-stream chat or completion answer of an rkllm model was complete (see "A client that disconnects before the answer is complete"; nobody reads this answer) | 499 | `api_error` | `null` | `null` |
-| Embedding input too long with `"truncate": false` | 400 | `invalid_request_error` | `"input"` | `null` |
+| Embedding input too long with `"truncate": false`, or a context length of 64 tokens or less, which has no room for an input (nothing is embedded; see "Embedding input longer than the context") | 400 | `invalid_request_error` | `"input"` | `null` |
+| A `truncate` that is not a boolean or `null` (`/v1/embeddings`, rkllm models; message `truncate must be a boolean`; the model is not loaded; see "Embedding input longer than the context") | 400 | `invalid_request_error` | `"truncate"` | `null` |
 | Embedding failed, or the worker closed its connection (message then: `The model worker closed the connection without a result. Check the rkllama server log.`) | 500 | `api_error` | `null` | `null` |
 | Body that is not valid JSON, empty, or JSON that is not an object (`null`, `[]`, `"x"`) (all three routes and the RKNN routes `/v1/images/generations` and `/v1/audio/speech`; message `Request body must be a JSON object`) | 400 | `invalid_request_error` | `null` | `null` |
 | No, `null`, empty (`""`) or non-string `model` (all three routes; message `Missing model name`; see below the table) | 400 | `invalid_request_error` | `"model"` | `null` |
@@ -468,7 +471,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | No `input`, `null` or `[]` (`/v1/embeddings`, rkllm models; message `invalid input`; the model is not loaded; `""` is embedded as one empty text) | 400 | `invalid_request_error` | `"input"` | `null` |
 | An `input` that is not a text or a list of texts, for example token ids (`/v1/embeddings`, rkllm models; message `invalid input type`; the model is not loaded; see "Token ids as input") | 400 | `invalid_request_error` | `"input"` | `null` |
 | An `encoding_format` that is not `"float"` or `"base64"` (`/v1/embeddings`, rkllm models; message `Invalid value for 'encoding_format' = <v>. Supported values: ['float', 'base64'].`, or `encoding_format must be a string`; the model is not loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `"encoding_format"` | `null` |
-| `dimensions` that is not an integer (`/v1/embeddings`, rkllm models; message `dimensions must be an integer`; the model is not loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `"dimensions"` | `null` |
+| `dimensions` that is not an integer of 64 bits (`/v1/embeddings`, rkllm models; message `dimensions must be an integer` or `dimensions must fit into 64 bits`; the model is not loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `"dimensions"` | `null` |
 | `dimensions` above the length of the vector (`/v1/embeddings`, rkllm models; message `dimensions <d> exceeds embedding length <n>`; the model is loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `"dimensions"` | `null` |
 | A vector with NaN or Inf (`/v1/embeddings`, rkllm models; message `embedding contains NaN or Inf values`; the model is loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `null` | `null` |
 | A `prompt` that is not a text or `null`, for example token ids or any list, also `[]` (`/v1/completions`, rkllm models; message `prompt must be a string`; the model is not loaded; see "Token ids as input") | 400 | `invalid_request_error` | `"prompt"` | `null` |
