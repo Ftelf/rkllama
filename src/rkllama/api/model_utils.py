@@ -579,6 +579,7 @@ def get_encoder_model_path(model_name: str) -> Union[str, None]:
 
 def wait_for_service(
     process,
+    output,
     url,
     timeout=5,
     interval=2,
@@ -592,8 +593,8 @@ def wait_for_service(
       killed.
 
     Args:
-        process (Popen): Its stdout must be a text pipe that also gets stderr, because the memory error
-            goes to stderr
+        process (Popen): Its stdout must also get stderr, because the memory error goes to stderr
+        output (LlamaServerOutput): The started thread that reads the stdout of the process
         timeout: Seconds for one request, not for the whole wait"""
     for name, value in {
         "timeout": timeout,
@@ -610,17 +611,13 @@ def wait_for_service(
             
             if process.poll() is not None:
 
-                stdout, _ = process.communicate()
+                output.join(timeout=5)
 
-                process.kill()
-                process.wait(timeout=5)
-
-                # Text of rk-llama.cpp, ggml/src/ggml-rknpu2/ggml-rknpu2.cpp, assign_domain_memory
-                if "RKNPU ERROR: Out of memory in allowed IOMMU domains" in stdout: 
+                if output.has_memory_error:
                 	logger.error(f"Detected memory exception in llama-server process")
                 	return False, True
                 else:
-                    logger.error(f"Unexpected exception in llama-server process: {stdout}")
+                    logger.error(f"Unexpected exception in llama-server process: {''.join(output.last_lines)}")
                     return False, False  
 
             response = requests.get(url, timeout=timeout)
@@ -631,9 +628,9 @@ def wait_for_service(
             pass
 
         if time.time() - start_time >= max_wait:
-            logger.error(f"Timeout waiting for llama-server process to start....")
-            
             process.kill()
+            output.join(timeout=5)
+            logger.error(f"Timeout waiting for llama-server process to start: {''.join(output.last_lines)}")
             process.wait(timeout=5)
 
             return False, False

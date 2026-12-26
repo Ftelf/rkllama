@@ -709,6 +709,30 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 child_conn.close()
 
 
+class LlamaServerOutput(threading.Thread):
+    """Reads the output of a llama-server until the process ends. llama-server hangs, with no error,
+    when the pipe is full."""
+
+    # Text of rk-llama.cpp, ggml/src/ggml-rknpu2/ggml-rknpu2.cpp, assign_domain_memory
+    MEMORY_ERROR = "RKNPU ERROR: Out of memory in allowed IOMMU domains"
+
+    def __init__(self, stream):
+        super().__init__(name="llama-server-output", daemon=True)
+        self.stream = stream
+        # A flag, because more lines than last_lines keeps can follow the error
+        self.has_memory_error = False
+        self.last_lines = []
+
+    def run(self):
+        with self.stream:
+            for line in self.stream:
+                # Only DEBUG, because the line can contain text of a request
+                logger.debug("llama-server: %s", line.rstrip("\n"))
+                if self.MEMORY_ERROR in line:
+                    self.has_memory_error = True
+                self.last_lines = [*self.last_lines[-49:], line]
+
+
 def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port, base_domain_id):
     """Start llama-server for a .gguf model and wait until it answers. Returns its Popen object,
     or -1 if the weights do not fit the NPU domains. Raises if it does not start for another reason.
@@ -779,13 +803,16 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
             stderr=subprocess.STDOUT,
             env=rk_llama_cpp_env,
             text=True,
+            errors="replace",
         )
+        output = LlamaServerOutput(server_process.stdout)
+        output.start()
 
         logger.debug(f"Waiting to warmup subprocess Popen for llama-server...")
         time.sleep(3)
         
         logger.debug(f"Waiting for model {gguf_model_path} Up and running...")
-        initialized, need_more_iommu_domains = wait_for_service(server_process, f"http://localhost:{port}/v1/models", max_wait = int(rkllama.config.get('model', 'max_seconds_waiting_worker_response')))
+        initialized, need_more_iommu_domains = wait_for_service(server_process, output, f"http://localhost:{port}/v1/models", max_wait = int(rkllama.config.get('model', 'max_seconds_waiting_worker_response')))
         if not initialized:
             if need_more_iommu_domains:
                 logger.info(f"Failed to run llama-server for model {model_name} for iommu domains {base_domain_id}. Memory insufficient.")
