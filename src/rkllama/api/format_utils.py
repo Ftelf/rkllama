@@ -288,8 +288,9 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
         "logit_bias": "logit_bias",
     }
 
+    # Null is left out, so it does not replace the other one of the two token limits
     for openai_key, ollama_key in supported_option_mappings.items():
-        if openai_key in openai_payload:
+        if openai_payload.get(openai_key) is not None:
             ollama_payload.setdefault("options", {})[ollama_key] = openai_payload[openai_key]
 
     # Of these fields, chat_ollama reads only tools

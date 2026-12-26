@@ -17,7 +17,7 @@ from rkllama.api.format_utils import strtobool, _strict_json_loads, openai_to_ol
 from rkllama.api.model_utils import (
     extract_model_details, 
     get_huggingface_model_info,
-    read_modelfile, get_property_modelfile, get_model_full_options, modelfile_context_length, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, leaves_model_dir, rkllm_file,
+    read_modelfile, get_property_modelfile, check_number_options, get_model_full_options, modelfile_context_length, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, leaves_model_dir, rkllm_file,
     unparsed_modelfile_lines, get_rknn_onnx_files_from_model
 )
 from rkllama.api.worker import WorkerManager
@@ -1216,6 +1216,36 @@ def _include_usage(data):
     return bool(include_usage)
 
 
+def _request_options(data):
+    """The `options` of a request, {} if they are missing or null. Raises ApiError 400 if they are not an
+    object (Ollama api/types.go: Options is a map)."""
+    options = data.get('options')
+    if options is None:
+        return {}
+    if not isinstance(options, dict):
+        raise ApiError(400, "options must be an object", type="invalid_request_error", param="options")
+    return options
+
+
+def _model_options(model_name, options):
+    """The options of the model with those of the request on top. An option of the request with a wrong
+    type answers 500 on /api, as in Ollama (server/routes.go, scheduleRunner and scheduleError). On /v1
+    it answers 400, because the fields there have a type (Ollama openai/openai.go,
+    ChatCompletionRequest)."""
+    options = check_number_options(options, 400 if protocol_of(request.path) == OPENAI else 500)
+    return get_model_full_options(model_name, rkllama.config.get_path("models"), options)
+
+
+def _check_token_limits(data, *fields):
+    """Raise ApiError 400 for a token limit of a /v1 request that is not a 64-bit integer or null, also
+    for 12.0 (Ollama openai/openai.go, ChatCompletionRequest: MaxTokens is an *int). The converters
+    rename the field, so a later check cannot name it."""
+    for field in fields:
+        value = data.get(field)
+        if value is not None and (type(value) is not int or not -2 ** 63 <= value < 2 ** 63):
+            raise ApiError(400, f'option "{field}" must be of type integer', type="invalid_request_error", param=field)
+
+
 def _has_no_prompt(data):
     return data.get('prompt') in (None, "")
 
@@ -1276,7 +1306,7 @@ def generate_ollama():
     images = data.get('images', None)
     
     format_spec = data.get('format')
-    options = data.get('options', {})
+    options = _request_options(data)
 
     if DEBUG_MODE:
         logger.debug(f"API generate request data: {data}")
@@ -1292,7 +1322,7 @@ def generate_ollama():
     # (server/routes.go, GenerateHandler)
     enable_thinking = _thinking_setting(data, model_name, _request_think(data))
 
-    options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
+    options = _model_options(model_name, options)
 
     if not system and not raw:
         system = _default_system(model_name) or system
@@ -1331,7 +1361,7 @@ def chat_ollama():
     tools = data.get('tools', None)
 
     format_spec = data.get('format')
-    options = data.get('options', {})
+    options = _request_options(data)
 
     if DEBUG_MODE:
         logger.debug(f"API Ollama chat request data: {data}")
@@ -1343,7 +1373,7 @@ def chat_ollama():
     # (server/routes.go, ChatHandler)
     enable_thinking = _thinking_setting(data, model_name, _request_think(data))
 
-    options = get_model_full_options(model_name, rkllama.config.get_path("models"), options) 
+    options = _model_options(model_name, options)
 
     from rkllama.api.server_utils import ChatEndpointHandler
     # Only a load (Ollama server/routes.go, ChatHandler)
@@ -1433,7 +1463,7 @@ def embeddings_ollama():
     exchange = ROUTES[request.path].rkllm(data, model_name)
     data = exchange.body
 
-    options = get_model_full_options(model_name, rkllama.config.get_path("models"), data.get('options', {}))
+    options = _model_options(model_name, _request_options(data))
 
     from rkllama.api.server_utils import EmbedEndpointHandler
     return EmbedEndpointHandler.handle_request(
@@ -1786,6 +1816,7 @@ def _completions_to_rkllm(data, model_name):
     # also takes a list of texts and token ids (openapi.yaml, CreateCompletionRequest)
     _prompt_text(data)
     include_usage = _include_usage(data)
+    _check_token_limits(data, "max_tokens")
     data = openai_to_ollama_generate_request(data)
     stream = data.get('stream', True)
     return Exchange(data, stream=stream,
@@ -1827,6 +1858,7 @@ def _chat_completions_to_rkllm(data, model_name):
     _parse_tool_call_arguments(messages)
     think = _think_from_reasoning(data)
     include_usage = _include_usage(data)
+    _check_token_limits(data, "max_tokens", "max_completion_tokens")
     data = openai_to_ollama_chat_request(data)
     if think is not None:
         data['think'] = think

@@ -1,9 +1,11 @@
+import math
 import os
 import re
 import logging
 import requests
 from pathlib import Path
 import rkllama.config
+from rkllama.api.errors import ApiError
 import time
 import configparser
 
@@ -320,11 +322,56 @@ def context_length_from_options(options) -> int:
     return int(float((options or {}).get("num_ctx", rkllama.config.get("model", "default_num_ctx"))))
 
 
+# The options with a number that rkllama reads, with the type names of Ollama (api/types.go, Options).
+# Ollama does not have max_new_tokens and the mirostat options
+NUMBER_OPTIONS = {
+    "num_ctx": "integer",
+    "num_predict": "integer",
+    "max_new_tokens": "integer",
+    "top_k": "integer",
+    "mirostat": "integer",
+    "temperature": "float32",
+    "top_p": "float32",
+    "repeat_penalty": "float32",
+    "frequency_penalty": "float32",
+    "presence_penalty": "float32",
+    "mirostat_tau": "float32",
+    "mirostat_eta": "float32",
+}
+
+
+def check_number_options(options: dict, status: int) -> dict:
+    """The options of a request, with a float of an integer option cut to an integer (Ollama
+    api/types.go, Options.FromMap). Null counts as not sent. An option that is not in NUMBER_OPTIONS is
+    not checked.
+
+    Raises ApiError with ``status`` for a value that is not a number, also for a number as text, and
+    with 400 for a number that is too large for a float64: Ollama cannot decode that JSON."""
+    checked = dict(options)
+    for option, value in options.items():
+        name = option.lower().strip()
+        if value is None or name not in NUMBER_OPTIONS:
+            continue
+        kind = NUMBER_OPTIONS[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ApiError(status, f'option "{name}" must be of type {kind}', type="invalid_request_error", param=name)
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:
+            finite = False
+        if not finite:
+            raise ApiError(400, f'option "{name}" must be a finite number', type="invalid_request_error", param=name)
+        if kind == "integer":
+            checked[option] = int(value)
+    return checked
+
+
 def get_model_full_options(model_name: str, models_path: str = "models", request_options: dict = None) -> dict:
     """The configured defaults, overridden by the Modelfile and then by the request. An empty value
     overrides nothing.
 
-    The keys are lower case. The values from the Modelfile and the request are unchecked strings. Each
+    The keys are lower case. The values from the Modelfile and the request are strings, and those of
+    the Modelfile are unchecked. check_number_options checks the options of a request. Each
     Modelfile key with a value becomes an option, also FROM. num_predict of the request
     becomes max_new_tokens, the name in the RKLLM runtime. A NUM_PREDICT line keeps its name
     and has no effect."""
