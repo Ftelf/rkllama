@@ -45,7 +45,7 @@ def test_a_stream_with_include_usage_has_one_usage_chunk_at_its_end(ask, path, o
     *chunks, last = stream(ask, path, stream_options={"include_usage": True})
     assert [chunk["choices"][0]["finish_reason"] for chunk in chunks] == [None, None, "stop"]
     assert [(chunk.get("usage"), "timings" in chunk) for chunk in chunks] == [(others, False)] * 3
-    assert last == {**{key: chunks[0][key] for key in ("id", "object", "created", "model")},
+    assert last == {**{key: chunks[0][key] for key in ("id", "object", "created", "model", "system_fingerprint")},
                     "choices": [], "usage": USAGE, "timings": TIMINGS}
 
 

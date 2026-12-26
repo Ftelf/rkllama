@@ -460,6 +460,23 @@ Two points are different from Ollama:
 
 For an `.rkllm` model, the end line of the request in the server log says `token limit` exactly when the answer says `length` (see `documentation/request-log.md`).
 
+## Chunks of a stream on /v1
+
+For an `.rkllm` model, a stream on `/v1/chat/completions` has the order of Ollama (`middleware/openai.go`, `ChatWriter`; `openai/openai.go`, `ToStreamChunks`, `FinishChunk`):
+
+1. The chunks with the thinking, the text and the tool calls. Only the first chunk has a `role`. Their `finish_reason` is `null`. An answer without text, thinking and tool calls has one such chunk, with an empty `content`.
+2. One chunk with an empty `delta` (`{}`) and the `finish_reason`.
+3. The usage chunk, if the request asks for it.
+4. `data: [DONE]`.
+
+A stream that ends with an error has no finish chunk. After the error comes only `data: [DONE]`.
+
+On `/v1/completions`, the `finish_reason` is in the last chunk with a `text`, as in Ollama (`ToCompleteChunk`). That `text` can be empty.
+
+Each answer and each chunk on both routes has `"system_fingerprint": "fp_ollama"`, as in Ollama. An error does not have it.
+
+For a `.gguf` model, llama-server decides. The exception is a `/v1/completions` request without `prompt`, which rkllama answers itself.
+
 ## Usage on /v1/chat/completions and /v1/completions
 
 For an `.rkllm` model, the usage follows Ollama (`openai/openai.go`, `Usage`, `ToTimings`; `middleware/openai.go`, `ChatWriter`, `CompleteWriter`):
@@ -577,7 +594,7 @@ As Ollama v0.40.21 for a model without thinking metadata (`api/types.go`, `Valid
 - `/v1/chat/completions`: `reasoning.effort` or, without a `reasoning` object, `reasoning_effort` sets the thinking. `"none"` turns it off. `"minimal"`, `"low"`, `"medium"`, `"high"`, `"max"`, `"xhigh"` and `"ultra"` turn it on. An empty or missing value uses the default. A `reasoning` object wins over `reasoning_effort`, even with an empty `effort`. Any other value answers 400, and so does a `reasoning` that is not an object or an effort that is not a string (also a `reasoning_effort` next to a `reasoning` object). Ollama rejects those last two at JSON decoding with a different message (Go's decoder text); rkllama answers its invalid reasoning value message. `think` and `enable_thinking` are ignored on `/v1`, as in Ollama.
 - `/v1/completions`: the request has no thinking field, so the default always applies. A model that can think thinks unless its Modelfile sets `ENABLE_THINKING` to a false value (for example `False`), and that line is the only way to turn thinking off on this route. The thinking is left out of the answer `text`, as Ollama does (`openai/openai.go`, `ToCompleteChunk` and `ToCompletion` read only `response`). The thinking still counts against `max_tokens`.
 - Output on `/api/chat` and `/api/generate`: with thinking on, the answer is split as Ollama's think-tag parser splits it (`thinking/parser.go`, `server/routes.go`, `ChatHandler` and `GenerateHandler`). The thinking is in `message.thinking` (chat) or `thinking` (generate) and `content` or `response` holds only the answer. The field is left out when empty (`api/types.go`, `Message.Thinking` and `GenerateResponse.Thinking`). The tags of a thinking that started are not sent, and they are case-sensitive. If the rendered prompt, without its trailing whitespace, ends with `<think>`, the answer starts as thinking. Otherwise the model has to write `<think>` before any other text (whitespace aside). If it writes other text first, the whole answer is content, kept as it is, later tags included. The whitespace after `<think>` and after `</think>` is dropped. Text that may still become a tag, such as a `</th` at the end of a token, is held back until the next token settles it. Text still held when the answer ends, such as a cut `</thi`, is dropped, as in Ollama. A tool-call answer keeps its thinking in `message.thinking`, and calls are searched only in the answer. `/api/generate` sends a chunk for every token, also for one the parser holds back (empty `response`), as Ollama does, and `/api/chat` sends no chunk for it. With thinking off nothing changes: the text, tags included, is the content. Measured on the board (rk-sbox `api-e2e-tools`, issue #228): with thinking on, Granite 4.2 and Qwen3.5 send their thinking in `thinking`, and no `content` holds a tag. Not checked: whether the tags arrive as whole tokens. The parser handles both.
-- Output on `/v1/chat/completions`: the thinking is `reasoning` in `message` and in each streamed `delta` (`openai/openai.go`, `Message.Reasoning`, `Delta.Reasoning`). A streamed chunk with both thinking and an answer or a tool call goes out as two chunks, the reasoning first (`ToStreamChunks`). The finish reason stays on the last chunk.
+- Output on `/v1/chat/completions`: the thinking is `reasoning` in `message` and in each streamed `delta` (`openai/openai.go`, `Message.Reasoning`, `Delta.Reasoning`). A streamed chunk with both thinking and an answer or a tool call goes out as two chunks, the reasoning first (`ToStreamChunks`). The finish reason comes later, in a chunk of its own (see "Chunks of a stream on /v1").
 - Input: an assistant message sent back with `thinking` reaches the chat template as `reasoning_content`, the field templates such as Qwen3.5's read (`chat_template.jinja`). A message with its own non-empty `reasoning_content` keeps it. On `/v1/chat/completions`, the `reasoning` of a message becomes its `thinking`, as in Ollama. It must be a string or `null`. Any other type answers 400 before the model loads, for a message of any role. Ollama rejects such a value too, when it decodes the JSON (`openai/openai.go`, `Message.Reasoning`), but with a different message. A `thinking` key sent to `/v1` is not used.
 - Unlike Ollama, a request with both an invalid `think` string and a missing model answers 400, not 404: the `think` check runs before the model lookup. A `think` that is a number, object or array answers 400 in both, but Ollama's message for it is not in the pinned spec.
 

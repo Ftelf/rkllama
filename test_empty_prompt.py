@@ -261,7 +261,7 @@ def test_v1_completions_without_a_prompt_loads_and_never_unloads(ask, body, keep
     answer = json.loads(text)
     assert (answer.pop("id")[:5], type(answer.pop("created"))) == ("cmpl-", int)
     assert (status, answer) == (200, {
-        "object": "text_completion", "model": MODEL, "choices": V1_CHOICES,
+        "object": "text_completion", "model": MODEL, "system_fingerprint": "fp_ollama", "choices": V1_CHOICES,
         "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}})
     assert (ask.manager.events, ask.manager.busy) == (LOADED, 0)
 
@@ -273,7 +273,8 @@ def test_v1_completions_stream_without_a_prompt_is_one_chunk_and_done(ask, body)
     assert (status, done, end) == (200, "data: [DONE]", "")
     chunk = json.loads(chunk.removeprefix("data: "))
     assert (chunk.pop("id")[:5], type(chunk.pop("created"))) == ("cmpl-", int)
-    assert chunk == {"object": "text_completion", "model": MODEL, "choices": V1_CHOICES}
+    assert chunk == {"object": "text_completion", "model": MODEL, "system_fingerprint": "fp_ollama",
+                     "choices": V1_CHOICES}
     assert (ask.manager.events, ask.manager.busy) == (LOADED, 0)
 
 
