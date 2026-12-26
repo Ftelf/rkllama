@@ -766,7 +766,7 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
             for var in configuration["ENV"].keys():
                 var = var.upper()
                 var_value = configuration["ENV"][var]
-                if var not in ["RKNPU_DOMAINS"]:
+                if var not in ["RKNPU_DOMAINS", "LLAMA_ARG_ALIAS"]:
                     logger.debug(f"Setting custom environment var to llama.cpp {var} with value {var_value}")
                     rk_llama_cpp_env[var] = var_value
 
@@ -776,7 +776,9 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
         cmd = ["taskset" ,"--cpu-list", cpu , os.path.join(rkllama.config.get_path("llamacpp"), "llama-server"), 
               "--model" , gguf_model_path, 
               "--port" , str(port), 
-              "--threads" , "4"]
+              "--threads" , "4",
+              # The ``model`` of the /v1 chat and completion answers (rk-llama.cpp, tools/server/server-context.cpp, oaicompat_model)
+              "--alias" , model_name]
         
         if configuration is not None and "ARGS" in configuration.keys():
             for arg in configuration["ARGS"].keys():
@@ -786,7 +788,7 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
                     logger.debug(f"Adding -- to the start of the argument '{arg}'")
                     arg = f"--{arg}"
 
-                if arg not in ["--port", "--model", "--cpu-list"]:
+                if arg not in ["--port", "--model", "--cpu-list", "--alias"]:
 
                     if arg in ["--mmproj","--log-file","--model-draft", "--spec-draft-model"] and not arg_value.startswith("/"):
                         logger.debug(f"Adding model directory to argument '{arg}' because currently relative path specified '{arg_value}'")

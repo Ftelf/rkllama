@@ -97,7 +97,7 @@ def test_a_gguf_answer_has_no_reason_tool_calls(fu, finish_reason, reason):
     ({"tool_calls": [CALL]}, "tool_calls", "stop"), ({"content": "x"}, "stop", "stop"), ({"content": "x"}, "length", "length"),
 ])
 def test_a_gguf_stream_has_one_done_line_with_a_reason(fu, delta, finish_reason, reason):
-    converter = fu.OpenAIToOllamaStreamConverter()
+    converter = fu.OpenAIToOllamaStreamConverter("m")
     lines = [json.dumps({"model": "m", "choices": [choice]}) for choice in (
         {"delta": delta, "finish_reason": None}, {"delta": {}, "finish_reason": finish_reason})]
     chunks = [chunk for line in lines + ["[DONE]"] for chunk in converter.process_line(f"data: {line}")]
@@ -106,7 +106,7 @@ def test_a_gguf_stream_has_one_done_line_with_a_reason(fu, delta, finish_reason,
 
 
 def test_a_gguf_stream_that_ends_without_a_finish_reason_claims_none(fu):
-    converter = fu.OpenAIToOllamaStreamConverter()
+    converter = fu.OpenAIToOllamaStreamConverter("m")
     line = json.dumps({"model": "m", "choices": [{"delta": {"content": "x"}, "finish_reason": None}]})
     *_, done = [chunk for text in (line, "[DONE]") for chunk in converter.process_line(f"data: {text}")]
     assert done["done"] is True and "done_reason" not in done

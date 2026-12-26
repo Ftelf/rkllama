@@ -35,7 +35,7 @@ def test_reasoning_key_precedence_matches_stream_converter(fu):
     assert out["message"]["thinking"] == "r"
 
     line = "data: " + json.dumps({"model": "m", "choices": [{"index": 0, "delta": fields}]})
-    chunks = fu.OpenAIToOllamaStreamConverter().process_line(line)
+    chunks = fu.OpenAIToOllamaStreamConverter("m").process_line(line)
     thinking = [c["message"]["thinking"] for c in chunks if "thinking" in c.get("message", {})]
     assert thinking == ["rc"]
 
