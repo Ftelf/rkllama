@@ -140,7 +140,7 @@ def _kill_child_processes():
     return alive
 
 from datetime import datetime, timedelta
-from.model_utils import context_length_from_options, get_model_size, get_encoder_model_path, get_property_modelfile, is_rkllm_model, is_gguf_model, get_rknn_onnx_files_from_model
+from.model_utils import context_length_from_options, get_model_size, get_encoder_model_path, get_property_modelfile, is_rkllm_model, is_gguf_model, get_rknn_onnx_files_from_model, GGUF_FILE_ARGS
 from .classes import *
 from .callback import *
 from .request_log import clean
@@ -790,7 +790,7 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
 
                 if arg not in ["--port", "--model", "--cpu-list", "--alias"]:
 
-                    if arg in ["--mmproj","--log-file","--model-draft", "--spec-draft-model"] and not arg_value.startswith("/"):
+                    if arg in ["--log-file", *GGUF_FILE_ARGS] and not arg_value.startswith("/"):
                         logger.debug(f"Adding model directory to argument '{arg}' because currently relative path specified '{arg_value}'")
                         arg_value = os.path.join(gguf_model_dir, arg_value)
 
@@ -1072,8 +1072,8 @@ class TrackedConnection:
 
 
 class ModelSlotsBusy(RuntimeError):
-    """No NPU domain for an .rkllm or .gguf model became free in time, because each loaded model of
-    these types has running requests."""
+    """A load must wait for running requests, and they did not end in time: each loaded .rkllm or .gguf
+    model has some and no NPU domain is free, or the model itself has some and must be reloaded."""
 
 
 class WorkerManager:
@@ -1424,13 +1424,16 @@ class WorkerManager:
         self._model_loader = loader
 
     def load_and_begin_request(self, model_name, options=None, request_id=None):
-        """Mark a model busy for one request, and load it first if it is not loaded or if its process
-        died. Returns None if the caller must call end_request, or an error message if the model is
-        not marked busy. Raises ModelSlotsBusy like add_worker.
+        """Mark a model busy for one request, and load it first if it is not loaded, if its process
+        died or if its process does not fit the model folder (_unload_if_type_changed). Returns None if
+        the caller must call end_request, or an error message if the model is not marked busy. Raises
+        ModelSlotsBusy like add_worker and _unload_if_type_changed.
 
         The busy mark comes before the load, so a parallel load of another model cannot unload the
-        new model before this request uses it. For a loaded model, this call takes only
-        self._workers_cond, so it does not wait for the load or unload of another model."""
+        new model before this request uses it. For a loaded model whose process fits the folder, this
+        call takes only self._workers_cond, so it does not wait for the load or unload of another
+        model."""
+        self._unload_if_type_changed(model_name)
         with self._workers_cond:
             worker = self.workers.get(model_name)
             dead = worker is not None and self._is_worker_dead(worker)
@@ -1464,6 +1467,34 @@ class WorkerManager:
             if not marked:
                 self.end_request(model_name)
             self._end_loading(model_name)
+
+    def _unload_if_type_changed(self, model_name) -> None:
+        """Unload a model after its running requests end, if it runs in llama-server but its folder has
+        no .gguf model any more, or if it runs in an .rkllm worker but its folder has a .gguf model.
+        Raises ModelSlotsBusy, and the model stays loaded, if the requests do not end in
+        max_seconds_waiting_worker_response. Caller must hold neither lock and have no running request
+        of its own on this model, because the wait includes it."""
+        worker = self.workers.get(model_name)
+        if (worker is None or isinstance(worker.process, subprocess.Popen) == is_gguf_model(model_name)
+                or self._is_rknn_worker(worker.worker_model_info)):
+            return
+        deadline = time.monotonic() + self._domain_wait_timeout()
+        logged = False
+        while not self._stop_if_idle(model_name, reason="file type", expected=worker):
+            with self._workers_cond:
+                # A parallel request already unloaded it
+                if self.workers.get(model_name) is not worker:
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ModelSlotsBusy(
+                        f"Cannot load the new file of model '{model_name}': the old file still has running "
+                        f"requests, waited {self._domain_wait_timeout()} seconds. Try again later.")
+                if self.is_busy(model_name):
+                    if not logged:
+                        logger.info(f"The file type of model {model_name} changed: a request waits for the running requests before the reload")
+                        logged = True
+                    self._workers_cond.wait(timeout=remaining)
 
     def end_request(self, model_name) -> None:
         """Undo one begin_request, restart the idle time of the model (Ollama docs/api.md, keep_alive:

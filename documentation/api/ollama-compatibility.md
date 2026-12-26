@@ -134,7 +134,7 @@ The answer has the shape of Ollama (`docs/api.md`, "Pull a Model"): one JSON obj
 - An error during the download is a last line `{"error": "..."}`. With `"stream": false` it is an **HTTP 500**.
 - After an error or a disconnect of the client, an existing model with the same name is unchanged. A new pull starts from the beginning, but Ollama continues a cancelled pull.
 - With `"stream": false`, a disconnect also stops the download (**HTTP 499**).
-- A successful pull replaces a file with the same name and writes a new Modelfile with the defaults of the configuration. Other files of the model directory stay. A model directory with two `.gguf` files loads only one of them, so delete the old model first if the new file has another name.
+- A successful pull replaces a file with the same name and writes a new Modelfile with the defaults of the configuration. Other files of the model directory stay. A model directory with two `.gguf` files loads only one of them, so delete the old model first if the new file has another name. If the pull puts an `.rkllm` file into the directory of a `.gguf` model, the `.rkllm` file wins. If the model is loaded, the next request waits for its running requests, unloads it and loads the `.rkllm` file.
 
 ### List Models
 
@@ -455,7 +455,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 
 | Error | Status | `type` | `param` | `code` |
 |---|---|---|---|---|
-| No model slot freed up in time (also `.gguf`) | 503 | `api_error` | `null` | `null` |
+| No model slot freed up in time (also `.gguf`), or the file type of a loaded model changed and its running requests did not end in time | 503 | `api_error` | `null` | `null` |
 | No such model: the models directory has no directory with this name (also the RKNN routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`; message `Model '<name>' not found`; nothing is loaded or unloaded) | 404 | `not_found_error` | `null` | `null` |
 | The model directory and its subdirectories have no `.rkllm`, `.gguf`, `.rknn` or `.onnx` file (also the RKNN audio routes `/v1/audio/speech`, `/v1/audio/transcriptions` and, for a Whisper model, `/v1/audio/translations`; message `Model file not found in '<name>' directory`; nothing is loaded) | 404 | `not_found_error` | `null` | `null` |
 | The model directory exists, but the model failed to load (also `.gguf` and the RKNN audio routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`) | 500 | `api_error` | `null` | `null` |

@@ -535,6 +535,7 @@ def test_a_flagged_llama_server_is_replaced_after_its_exit_or_kept(env, monkeypa
     """llama-server is a subprocess.Popen, which has no sentinel and whose wait() raises at its limit.
     The 1.5 s are longer than the join after the wait, which could hide a missing wait."""
     monkeypatch.setattr(env.worker_mod, "DEAD_WORKER_EXIT_WAIT_SECONDS", limit)
+    monkeypatch.setattr(env.worker_mod, "is_gguf_model", lambda name: True)
     process = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({seconds})"])
     worker = _fake_worker("m", process)
     worker.pipe_closed_without_result = True
