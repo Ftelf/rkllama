@@ -328,7 +328,7 @@ If the download failed, send the request again. If `tokenizer.json` is missing, 
 
 ## Model file described by the model endpoints
 
-`/api/tags`, `/api/ps` and `/api/show` describe the file that rkllama loads: for an `.rkllm` model the `FROM=` file of the Modelfile, for a `.gguf` model the first `.gguf` file by name, in the model folder before its subfolders. A file with `mmproj` in its name does not count, and neither do the projector and the draft model that `config.ini` names (see "GGUF models on NPU" in the README). `details.format` is `"rkllm"` or `"gguf"`, and `"rknn"` for an RKNN model in `/api/ps`. If `FROM=` names no `.rkllm` file in the model folder or a subfolder of it, they describe the first `.rkllm` file by name. In `/api/ps`, `size` is the size of all model files in the folder.
+`/api/tags`, `/api/ps` and `/api/show` describe the file that rkllama loads: for an `.rkllm` model the `FROM=` file of the Modelfile, for a `.gguf` model the first `.gguf` file by name, in the model folder before its subfolders. A file with `mmproj` in its name does not count, and neither do the projector and the draft model that `config.ini` names (see "GGUF models on NPU" in the README). `details.format` is `"rkllm"` or `"gguf"`, and `"rknn"` for an RKNN model in `/api/ps`. If `FROM=` names no `.rkllm` file in the model folder or a subfolder of it, they describe the first `.rkllm` file by name. In `/api/ps`, `size` is the size of all model files in the folder. In `/api/tags` and `/api/show`, `modified_at` is the modification time of the described file, as an RFC 3339 time with the UTC offset of the server.
 
 ## Context length reported by the model endpoints
 

@@ -637,6 +637,10 @@ class EndpointHandler:
         return f"{short_hash}_{message_count}"
     
 
+def _utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
 def _set_id_and_index(tool_calls):
     """Gives each call of an answer an ``id`` and its ``function.index`` in place (Ollama
     server/routes.go, toolCallId, and tools/tools.go, Parser). ``function`` can hold an index that the
@@ -654,7 +658,7 @@ class ChatEndpointHandler(EndpointHandler):
         is empty (Ollama api/types.go, Message.Thinking, omitempty)."""
         chunk = {
             "model": model_name,
-            "created_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "created_at": _utc_now(),
             "message": {
                 "role": "assistant",
                 "content": token if not is_final else ""
@@ -694,7 +698,7 @@ class ChatEndpointHandler(EndpointHandler):
         if it is empty (Ollama api/types.go, Message.Thinking, omitempty)."""
         response = {
             "model": model_name,
-            "created_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "created_at": _utc_now(),
             "message": {
                 "role": "assistant",
                 "content": complete_text if not (format_data and "cleaned_json" in format_data) 
@@ -1074,7 +1078,7 @@ class GenerateEndpointHandler(EndpointHandler):
         omitempty)."""
         chunk = {
             "model": model_name,
-            "created_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "created_at": _utc_now(),
             "response": token if not is_final else "",
             "done": is_final
         }
@@ -1102,7 +1106,7 @@ class GenerateEndpointHandler(EndpointHandler):
         omitempty)."""
         response = {
             "model": model_name,
-            "created_at": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "created_at": _utc_now(),
             "response": complete_text,
             **({"thinking": thinking} if thinking else {}),
             "done_reason": metrics.get("done_reason", "stop"),

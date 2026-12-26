@@ -19,6 +19,7 @@ import pytest
 
 from test_embed_over_context import WordTokenizer
 from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server
+from test_ps_context_length import summer_offset  # noqa: F401  (fixture)
 from test_request_log import EmbeddingManager, ScriptedManager, one_start_and_one_end
 from test_tool_calls import _server_utils
 
@@ -27,8 +28,9 @@ MODEL = "qwen-test"
 
 class FixedNow:
     @staticmethod
-    def now():
-        return datetime.datetime(2026, 1, 2, 3, 4, 5, 678901)
+    def now(tz=None):
+        moment = datetime.datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=datetime.timezone.utc)
+        return moment.astimezone(tz) if tz else moment.astimezone().replace(tzinfo=None)
 
 
 class RecordedResponse:
@@ -63,7 +65,7 @@ def _route(monkeypatch, tmp_path, worker, client_gone=False):
     sm = _server_utils(monkeypatch, [])
     fu = sys.modules["rkllama.api.format_utils"]     # the real one, until _load_server stubs it
     sys.modules["rkllama.api.variables"].worker_manager_rkllm = worker
-    monkeypatch.setattr(sm, "datetime", types.SimpleNamespace(datetime=FixedNow))
+    monkeypatch.setattr(sm, "datetime", types.SimpleNamespace(datetime=FixedNow, timezone=datetime.timezone))
     monkeypatch.setattr(sm.time, "time", lambda: 1700000000.0)
     ids = itertools.count()
     monkeypatch.setattr(fu.uuid, "uuid4", lambda: uuid.UUID(int=next(ids)))
@@ -244,6 +246,17 @@ def test_route_answers_as_on_main(monkeypatch, tmp_path, caplog, endpoint, api, 
         assert wrapped == [], "only a /v1 stream goes through stream_with_context"
     start, _ = one_start_and_one_end(caplog)
     assert (start["endpoint"], start["api"], start["model"]) == (endpoint, api, MODEL)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
+@pytest.mark.parametrize("endpoint", ["chat", "generate"])
+def test_created_at_is_utc_on_a_server_in_another_time_zone(monkeypatch, tmp_path, summer_offset, endpoint, stream):
+    server, _ = _route(monkeypatch, tmp_path, ScriptedManager(["a", "b"], "finished"))
+    function, path, _ = ROUTES[endpoint]
+    monkeypatch.setattr(server, "request", FakeRequest(path, _request(endpoint, stream)))
+    _, body, _, _ = _answer(getattr(server, function)())
+    lines = [json.loads(line)["created_at"] for line in body.splitlines()]
+    assert lines == ["2026-01-02T03:04:05.678901Z"] * (3 if stream else 1)
 
 
 @pytest.mark.parametrize("endpoint", ["chat", "generate"])
