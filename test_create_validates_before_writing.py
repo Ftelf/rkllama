@@ -104,16 +104,18 @@ def test_a_create_on_a_full_disk_keeps_the_modelfile(server, monkeypatch, tmp_pa
     (tree / "models" / "good" / "Modelfile").write_text(MODELFILE)
     before = _snapshot_with_content(tmp_path)
     _fill_disk(server, monkeypatch)
-    with pytest.raises(OSError):
+    with pytest.raises(server.ApiError) as info:
         _create(server, monkeypatch, {"model": "good", "modelfile": f"{MODELFILE}\nTOP_K=1"})
+    assert isinstance(info.value.__cause__, OSError)
     assert _snapshot_with_content(tmp_path) == before
 
 
 def test_a_modelfile_that_cannot_be_replaced_leaves_no_temporary_file(server, monkeypatch, tmp_path, tree):
     (tree / "models" / "good" / "Modelfile").mkdir()
     before = _snapshot(tmp_path)
-    with pytest.raises(OSError):
+    with pytest.raises(server.ApiError) as info:
         _create(server, monkeypatch, {"model": "good", "modelfile": MODELFILE})
+    assert isinstance(info.value.__cause__, OSError)
     assert _snapshot(tmp_path) == before
 
 
@@ -123,8 +125,9 @@ def test_a_failed_replace_is_the_error_if_the_temporary_file_is_gone(server, mon
         raise PermissionError(target)
 
     monkeypatch.setattr(server.os, "replace", replace)
-    with pytest.raises(PermissionError):
+    with pytest.raises(server.ApiError) as info:
         _create(server, monkeypatch, {"model": "good", "modelfile": MODELFILE})
+    assert isinstance(info.value.__cause__, PermissionError)
 
 
 def test_two_writes_for_one_model_use_different_temporary_files(server, tmp_path):
