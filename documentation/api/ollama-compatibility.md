@@ -495,7 +495,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | Any other error before the answer starts (also the RKNN routes; message: `Internal server error; details are in the rkllama server log`) | 500 | `api_error` | `null` | `null` |
 | `.gguf` model, but the server was started without `--llamacpp` (message `Missing llama-server. Must set with the flag --llamacpp when start the rkllama_server`) | 500 | `api_error` | `null` | `null` |
 | `.gguf` model unloaded right after it was loaded for this request | 500 | `api_error` | `null` | `null` |
-| `.gguf` model: the request to its llama-server failed, for example no connection (also a stream that has not started; message: `Internal server error; details are in the rkllama server log`) | 500 | `api_error` | `null` | `null` |
+| `.gguf` model: the request to its llama-server failed, for example no connection (also a stream that has not started; message: `Internal server error; details are in the rkllama server log`. If llama-server crashed, the next request loads the model again. If the process needs more than 3 s to exit, that request can fail in the same way) | 500 | `api_error` | `null` | `null` |
 | `.gguf` model: llama-server answered an HTTP error (also for a stream; message: the message of llama-server) | the status of llama-server | 400: `invalid_request_error`, 404: `not_found_error`, any other: `api_error` | `null` | `null` |
 | `/v1/models/<id>`: no such model (message `Model '<name>' not found`) | 404 | `not_found_error` | `null` | `null` |
 

@@ -2087,11 +2087,15 @@ def _is_timeout(error):
         isinstance(cause, ProtocolError) and any(isinstance(arg, socket.timeout) for arg in cause.args))
 
 
-def _llama_server_failure(error, model_name):
-    """The ApiError for an exception while rkllama asks llama-server or reads its answer."""
+def _llama_server_failure(error, model_name, worker):
+    """The ApiError for an exception while rkllama asks llama-server or reads its answer. A refused or
+    broken connection also flags ``worker``, the Worker object that this request used, so that the next
+    request waits for the exit of a crashed llama-server and loads the model again."""
     if _is_timeout(error):
         from rkllama.api.server_utils import worker_timeout_error
         return worker_timeout_error(model_name, int(rkllama.config.get("model", "max_seconds_waiting_worker_response")))
+    if isinstance(error, (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)):
+        worker.pipe_closed_without_result = True
     return ApiError(500, INTERNAL_ERROR_MESSAGE)
 
 
@@ -2204,7 +2208,7 @@ def forward_request_to_llama_cpp_worker(request):
                 yield error_frame(str(e))
             except Exception as e:
                 logger.exception(f"The llama-server stream of model '{model_name}' failed")
-                yield error_frame(_llama_server_failure(e, model_name).message)
+                yield error_frame(_llama_server_failure(e, model_name, worker).message)
             finally:
                 variables.worker_manager_rkllm.end_request(model_name)
 
@@ -2216,7 +2220,7 @@ def forward_request_to_llama_cpp_worker(request):
         raise
     except Exception as e:
         logger.exception(f"Error routing to llama-server for model '{model_name}': {e}")
-        raise _llama_server_failure(e, model_name) from e
+        raise _llama_server_failure(e, model_name, worker) from e
     finally:
         if not released_by_stream:
             variables.worker_manager_rkllm.end_request(model_name)

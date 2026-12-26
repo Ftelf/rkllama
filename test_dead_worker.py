@@ -4,6 +4,8 @@ import atexit
 import multiprocessing
 import multiprocessing.connection
 import signal
+import subprocess
+import sys
 import threading
 import time
 import types
@@ -526,6 +528,38 @@ def test_flagged_worker_still_running_after_the_limit_is_kept(env, monkeypatch, 
     errors = [r.getMessage() for r in caplog.records if r.name == "rkllama.worker" and r.levelname == "ERROR"]
     assert len(errors) == 1 and "m" in errors[0] and "pid 4242" in errors[0] and "after 0.2 s" in errors[0], errors
     assert running.pipe_closed_without_result is False, "the next request would wait for the running worker again"
+
+
+@pytest.mark.parametrize("seconds, limit", [(1.5, 10), (60, 0.2)], ids=["exits", "runs-on"])
+def test_a_flagged_llama_server_is_replaced_after_its_exit_or_kept(env, monkeypatch, seconds, limit):
+    """llama-server is a subprocess.Popen, which has no sentinel and whose wait() raises at its limit.
+    The 1.5 s are longer than the join after the wait, which could hide a missing wait."""
+    monkeypatch.setattr(env.worker_mod, "DEAD_WORKER_EXIT_WAIT_SECONDS", limit)
+    process = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({seconds})"])
+    worker = _fake_worker("m", process)
+    worker.pipe_closed_without_result = True
+    returncodes = []
+
+    def loader(model_name, options):
+        returncodes.append(process.returncode)
+        return _registering_loader(env, [])(model_name, options)
+
+    env.manager.set_model_loader(loader)
+    env.manager.workers["m"] = worker
+    try:
+        assert env.manager.load_and_begin_request("m") is None
+
+        assert env.manager._busy == {"m": 1}
+        if seconds < limit:
+            assert returncodes == [0], "the model was not loaded once, after the exit of the old process"
+            assert env.manager.workers["m"] is not worker
+        else:
+            assert returncodes == []
+            assert env.manager.workers["m"] is worker
+            assert worker.pipe_closed_without_result is False
+    finally:
+        process.kill()
+        process.wait()
 
 
 def test_flag_on_the_old_worker_does_not_touch_its_replacement(env, caplog):
