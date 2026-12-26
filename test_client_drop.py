@@ -211,9 +211,9 @@ def test_clear_cache_never_runs_during_a_run(env):
     env.worker_thread.join(READ_TIMEOUT)
 
     calls = env.runtime.clear_cache_calls
-    # The stop of the dropped run, and the cache clear behind each of the two inferences
-    assert len(calls) == 3, calls
-    assert calls == [0, 0, 0], f"clear_cache ran during a run: active runs per call {calls}"
+    # The stop of the dropped run, and the cache clear before and behind each of the two inferences
+    assert len(calls) == 5, calls
+    assert calls == [0] * 5, f"clear_cache ran during a run: active runs per call {calls}"
 
 
 def test_abort_path_waits_for_the_run_to_end(env):
@@ -232,7 +232,7 @@ def test_abort_path_waits_for_the_run_to_end(env):
     runtime = env.runtime
     assert runtime.abort_calls == [1], runtime.abort_calls
     assert runtime.max_active == 1, f"{runtime.max_active} runs at once on one runtime handle"
-    assert runtime.clear_cache_calls == [0, 0, 0], f"clear_cache ran during a run: {runtime.clear_cache_calls}"
+    assert runtime.clear_cache_calls == [0] * 5, f"clear_cache ran during a run: {runtime.clear_cache_calls}"
 
 
 class _ConnFailingOnSecondSend:
@@ -274,7 +274,7 @@ def test_exception_in_the_run_loop_does_not_leave_a_run_behind(env):
     assert runtime.runs[0]["aborted"], runtime.runs
     assert runtime.abort_calls == [1], runtime.abort_calls
     assert runtime.max_active == 1, f"{runtime.max_active} runs at once on one runtime handle"
-    assert runtime.clear_cache_calls == [0, 0, 0], f"clear_cache ran during a run: {runtime.clear_cache_calls}"
+    assert runtime.clear_cache_calls == [0] * 5, f"clear_cache ran during a run: {runtime.clear_cache_calls}"
 
 
 def test_finished_requests_are_not_stopped(env):
@@ -289,7 +289,7 @@ def test_finished_requests_are_not_stopped(env):
     _assert_complete_answer(env, second_answer, "b", SHORT_RUN)
     runtime = env.runtime
     assert runtime.abort_calls == [], runtime.abort_calls
-    assert runtime.clear_cache_calls == [0, 0], runtime.clear_cache_calls
+    assert runtime.clear_cache_calls == [0] * 4, runtime.clear_cache_calls
     assert [r["aborted"] for r in runtime.runs] == [False, False], runtime.runs
 
 
@@ -319,18 +319,18 @@ def test_client_gone_at_the_final_drain_stops_without_aborting_an_ended_run(env,
     assert runtime.abort_calls == [], f"abort() on an ended run: {runtime.abort_calls}"
     _assert_one_stop_line(caplog, aborted=False)
     assert runtime.max_active == 1, runtime.max_active
-    # The stop of the dropped run, and the cache clear behind each of the two inferences
-    assert runtime.clear_cache_calls == [0, 0, 0], runtime.clear_cache_calls
+    # The stop of the dropped run, and the cache clear before and behind each of the two inferences
+    assert runtime.clear_cache_calls == [0] * 5, runtime.clear_cache_calls
     problems = [r.getMessage() for r in caplog.records if r.name == "rkllama.worker" and r.levelno >= logging.WARNING]
     assert problems == [], problems
 
 
 def test_a_failing_stop_sequence_does_not_break_the_next_request(env, caplog):
-    env.runtime.clear_cache_failures = 1  # the first call is the one of the stop
     first = _inference(env, LONG_RUN, "a")
     live = _inference(env, SHORT_RUN, "b")
     _start_worker(env)
     assert _recv(first) == "a0,"
+    env.runtime.clear_cache_failures = 1  # the run is active, so the next call is the one of the stop
     first.send(env.worker_mod.WORKER_TASK_ABORT_REQUEST)
     first_answer = _read_answer(env, first)
     second_answer = _read_answer(env, live)

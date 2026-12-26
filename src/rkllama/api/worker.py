@@ -327,7 +327,6 @@ def _reset_after_embedding(model_rkllm, name, prompt_tokens, last_embeddings):
     model_rkllm.run(RKLLMInferMode.RKLLM_INFER_GET_LAST_HIDDEN_LAYER, RKLLMInputType.RKLLM_INPUT_TOKEN,
                     (reset_tokens, None), None)
     del last_embeddings[embeddings_before:]
-    model_rkllm.clear_cache()
     logger.info(f"Reset run of model {name} after an embedding of the same length: "
                 f"{len(reset_tokens)} tokens, {int((time.monotonic() - started) * 1000)} ms")
 
@@ -516,6 +515,12 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 if last_embeddings:
                     logger.warning(f"Dropped {len(last_embeddings)} embedding vector(s) that an earlier run of model {name} left behind")
                     last_embeddings.clear()
+                # A run can reuse the KV cache of the run before it. An embedding queues no CLEAR_CACHE task, and
+                # that of an earlier inference can still wait behind this task. RKLLM.run loads the prompt cache
+                # file after this clear
+                clear_result = model_rkllm.clear_cache()
+                if clear_result:
+                    logger.warning(f"KV cache of model {name} not cleared before an inference (rkllm_clear_kv_cache returned {clear_result}): the answer can depend on earlier requests")
                 thread_model = threading.Thread(target=model_rkllm.run, args=(inference_mode, model_input_type, model_input, options))
                 thread_model.start()
                 
