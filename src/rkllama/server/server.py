@@ -1475,6 +1475,7 @@ def embeddings_ollama():
         input_text=data['input'],
         truncate=data.get('truncate', True),
         dimensions=data['dimensions'],
+        normalize=data['normalize'],
         keep_alive=data.get('keep_alive', False),
         options=options,
         api=protocol_of(request.path),
@@ -1872,7 +1873,7 @@ def _chat_completions_to_rkllm(data, model_name):
 
 
 def _embed_to_rkllm(data, model_name):
-    return Exchange(dict(data, dimensions=_embed_dimensions(data), input=_embed_text(data)))
+    return Exchange(dict(data, dimensions=_embed_dimensions(data), normalize=True, input=_embed_text(data)))
 
 
 def _legacy_embed_to_rkllm(data, model_name):
@@ -1882,8 +1883,9 @@ def _legacy_embed_to_rkllm(data, model_name):
         embeddings = json.loads(response.get_data())["embeddings"]
         return jsonify({"embedding": embeddings[0] if embeddings else []}), code
 
-    # /api/embeddings has no dimensions field (Ollama api/types.go, EmbeddingRequest)
-    return Exchange(dict(data, dimensions=0, input=_prompt_text(data)), answer=answer)
+    # /api/embeddings has no dimensions field (Ollama api/types.go, EmbeddingRequest) and does not scale
+    # the vector (server/routes.go, EmbeddingsHandler)
+    return Exchange(dict(data, dimensions=0, normalize=False, input=_prompt_text(data)), answer=answer)
 
 
 def _embeddings_to_rkllm(data, model_name):
@@ -1901,7 +1903,7 @@ def _embeddings_to_rkllm(data, model_name):
         response, code = result
         return handle_ollama_embedding_response(response, encoding_format), code
 
-    return Exchange(dict(data, dimensions=dimensions, input=text), answer=answer)
+    return Exchange(dict(data, dimensions=dimensions, normalize=True, input=text), answer=answer)
 
 
 # llama-server takes the fields of OpenAI
