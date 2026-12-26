@@ -16,6 +16,7 @@ from rkllama.api.rkllm import *
 import rkllama.api.variables as variables
 from rkllama.api.debug_utils import check_response_format
 from rkllama.api.format_utils import strtobool, _strict_json_loads, openai_to_ollama_chat_request, openai_to_ollama_generate_request, ollama_to_openai_chat, openai_to_ollama_response, OpenAIToOllamaStreamConverter, ToolCallArgumentsError, openai_answer, handle_ollama_embedding_response, ollama_chat_to_generate, ollama_empty_answer, openai_embeddings_to_ollama
+from rkllama.api.json_schema import check_schema
 from rkllama.api.model_utils import (
     extract_model_details, 
     get_huggingface_model_info,
@@ -1179,6 +1180,28 @@ def _thinking_capability(model_name):
     return THINKING_TEMPLATE_MARKER in template
 
 
+def _request_format(data):
+    """The `format` of a request in Ollama's format: "json", a JSON schema, or None. Raises ApiError with
+    the status of Ollama: 500 for a value that it refuses itself (llm/llama_server.go,
+    llamaServerChatResponseFormat), and 400 for a schema with a wrong structure. Only a request that runs
+    the model is checked, not one that loads or unloads it (server/routes.go, GenerateHandler and
+    ChatHandler)."""
+    value = data.get('format')
+    if value is None or value == "":
+        return None
+    if value == "json":
+        return value
+    if not isinstance(value, dict):
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        raise ApiError(500, f'invalid format: {_quote(text)}; expected "json" or a valid JSON Schema object',
+                       param="response_format")
+    try:
+        check_schema(value)
+    except ValueError as e:
+        raise ApiError(400, str(e), type="invalid_request_error", param="response_format") from e
+    return value
+
+
 def _thinking_setting(data, model_name, enable_thinking):
     """The `enable_thinking` value for the handler: the value of the request, else ENABLE_THINKING of
     the Modelfile (a setting of rkllama), else True only for a model that can think. Raises ApiError
@@ -1357,7 +1380,6 @@ def generate_ollama():
     system = data.get('system', '')
     images = data.get('images', None)
     
-    format_spec = data.get('format')
     options = _request_options(data)
 
     if DEBUG_MODE:
@@ -1380,6 +1402,7 @@ def generate_ollama():
         raise ApiError(400, f"{model_name} does not support insert", type="invalid_request_error", param="suffix")
 
     options = _model_options(model_name, options)
+    format_spec = _request_format(data) if prompt else None
 
     if not system and not raw:
         system = _default_system(model_name) or system
@@ -1417,7 +1440,6 @@ def chat_ollama():
     system = data.get('system', '')
     tools = data.get('tools', None)
 
-    format_spec = data.get('format')
     options = _request_options(data)
 
     if DEBUG_MODE:
@@ -1438,6 +1460,7 @@ def chat_ollama():
     if _has_no_messages(data):
         return ChatEndpointHandler.handle_request(model_name=model_name, messages=None, options=options,
                                                   api=protocol_of(request.path), convert=exchange.answer)
+    format_spec = _request_format(data)
 
     # A system message replaces the default only if it is the first message, but then also if it is
     # empty (Ollama server/routes.go, chatMessagesForRequest). The `system` field of the request is

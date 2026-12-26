@@ -58,8 +58,8 @@ def cut(part, text):
 
 
 @pytest.mark.parametrize("text, format_spec", [
-    (NESTED, "json"), (NESTED, {"type": "json"}), (NESTED, NESTED_SCHEMA),
-    (LIST, "JSON"), (LIST, {"type": "array", "items": OBJECT}),
+    (NESTED, "json"), (NESTED, NESTED_SCHEMA),
+    (LIST, "json"), (LIST, {"type": "array", "items": OBJECT}),
     ("{}", "json"), ("{}", OBJECT), ("[]", "json"),
     ('{"name": "A", "age": 3}', _object_with(name="string")),
     ('{"n":5.0,\n "city":"Plzeň"}\n', _object_with(n="integer", city="string")),

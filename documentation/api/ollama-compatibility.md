@@ -89,6 +89,40 @@ The answer is one JSON object, also with `"stream": true`. `done_reason` is `loa
 
 The log has a line at INFO if rkllama removed text around the JSON, and if the answer does not fit `format`. The lines do not contain text of the answer.
 
+For an `.rkllm` model, rkllama checks `format` on the three routes before the model loads:
+
+- `null` and `""` set no format. Any other value that is not `"json"` or an object, for example `"JSON"`, `5` or `[]`, answers **HTTP 500** `invalid format: "<value>"; expected "json" or a valid JSON Schema object`, as in Ollama (`llm/llama_server.go`, `llamaServerChatResponseFormat`).
+- A JSON schema with a wrong structure answers **HTTP 400**, for example `JSON schema error at #/properties/a/type: Input should be 'object', 'array', 'string', 'integer', 'number', 'boolean', 'null', '' or None`. The path shows the place in the schema. If there are more errors, the message names one of them.
+- A request that only loads or unloads the model does not read `format`.
+
+Ollama converts a schema to a grammar, a set of rules that forces the output of the model. It refuses a schema that it cannot convert with HTTP 400. rkllama has no grammar. It checks only the structure of the schema, and refuses these values:
+
+- A `type` that is not `object`, `array`, `string`, `integer`, `number`, `boolean`, `null`, `""`, the JSON value `null` or a list of them. The list must not be empty.
+- A `properties`, `$defs` or `definitions` that is not an object.
+- An `enum`, `anyOf`, `oneOf` or `allOf` that is not a list or is empty.
+- In `properties`, `items`, `prefixItems`, `anyOf`, `oneOf`, `allOf`, `additionalProperties`, `$defs` and `definitions`: a schema that is not an object or `true`. `true` allows each value. `additionalProperties` can also be `false`, and `items` and `prefixItems` can also be a list of schemas.
+- A `minItems`, `maxItems`, `minLength` or `maxLength` that is not a whole number, or is below 0. `5.0` is a whole number too.
+- A `minimum` or `maximum` that is not a number, and a `pattern` or `format` that is not a text.
+- A `$ref` that is not a text with `#/` at the start.
+- A schema with more than about 250 levels. The text is then `Recursion error - cyclic reference detected`, also without a cycle.
+
+All other keywords can have any value. A `required` that is not a list has no effect, and of a list only the texts count.
+
+Known differences from Ollama v0.40.21:
+
+- The text of the 400 is that of rkllama. Ollama answers with the text of llama.cpp.
+- rkllama accepts these schemas, and Ollama refuses them:
+  - a `$ref` that points to nothing or only to itself, or that has an escaped name such as `a~1b` or `a%20b`, which llama.cpp does not decode, and a wrong schema behind a `$ref` that is not in `$defs` or `definitions`
+  - a model that contains itself through an `allOf` with a `$ref`. pydantic v1 writes this for a field with a description
+  - a very large length, for example a `minLength` of 2001 or a `maxLength` of 2147483648
+  - on `/api/chat`, an `integer` with a `maximum` of 9223372036854775807 and either no `minimum` or a `minimum` of -9223372036854775808. pydantic writes this for a field with these limits
+  - a property name with `]`, with a backslash at the end or with more than 128 characters, beside an `additionalProperties` that is `true` or a schema
+  - more than 128 levels
+  - an `exclusiveMinimum` that is not a number, for an `integer` without a `minimum`. The same applies to `exclusiveMaximum` and `maximum`
+  - a `pattern` between `^` and `$` that is not a valid regular expression, for example `^[a$`
+- rkllama refuses a wrong value also in a keyword that Ollama does not read because of another keyword. For example, Ollama accepts a wrong `type` beside `const`, and a wrong `properties` beside `"type": "string"`. Ollama also accepts a wrong schema in `$defs` that no `$ref` uses, a `$defs` that is not an object, and a list inside the list of `type`.
+- rkllama accepts a length such as `5.0` for each model. Ollama accepts it only for a model that uses the chat template of llama-server.
+
 For a `.gguf` model, `"format": "json"` works on both routes, but rkllama ignores a JSON schema. See "Generate and embed with .gguf models".
 
 `/v1/chat/completions` has the field `response_format` for this. For an `.rkllm` model, rkllama changes it to `format`, as Ollama does (`openai/openai.go`, `FromChatRequest`):
@@ -97,6 +131,7 @@ For a `.gguf` model, `"format": "json"` works on both routes, but rkllama ignore
 - `{"type": "json_schema", "json_schema": {"schema": {...}}}` is the same as this schema in `format`. The model is not forced to keep to the schema, also with `"strict": true`. rkllama does not read `strict` and `name`.
 - Any other `type`, for example `text`, a missing `type`, `null`, and a `json_schema` without a `schema` ask for no format. The letter case of `type` and spaces around it do not matter.
 - A `response_format` or a `json_schema` that is not an object or `null`, and a `type` that is not a text or `null`, answer **HTTP 400** before the model loads. See "Errors on /v1".
+- For `schema`, the rules above for the value of `format` apply, with the same two statuses.
 - `format` has no effect on this route. `/v1/completions` reads neither `format` nor `response_format`.
 
 For a `.gguf` model, rkllama sends `response_format` to llama-server without a change.
@@ -114,7 +149,7 @@ curl -X POST http://localhost:8080/api/generate -d '{
 ```
 
 - The prompt gets no chat template, no default system prompt of the Modelfile and no instruction for `format`.
-- `format` has an effect only without a stream: rkllama searches the finished answer for JSON. See "Ask for JSON".
+- A wrong `format` answers an error with and without a stream. A right one has an effect only without a stream: rkllama searches the finished answer for JSON. See "Ask for JSON".
 - If the tokenizer of the model has a BOS token (the token that starts a text) and adds it by default, rkllama puts it in front. A prompt that already starts with it gets no second one. rkllama does not add it to a prompt with `images`.
 - A request with `images` must have one `<image>` in the prompt for each image, because rkllama does not add it.
 - For an `.rkllm` model, `raw` with a non-empty `system`, `template` or `context` answers **HTTP 400** `raw mode does not support template, system, or context`, before the model loads.
@@ -509,7 +544,7 @@ rkllama does not delete the saved files. They stay until the model is deleted, a
 
 ## Errors on /v1
 
-An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), an image, speech, transcription or translation request (RKNN models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message. Requests without their main field are an exception. For an rkllm model, `/v1/embeddings` answers 400 if `input` is missing, `null` or `[]`, but `/api/embed` and `/api/embeddings` answer 200 without text (see "Fields of the embed routes"). `/v1/chat/completions` without `messages` answers 400 too, but `/api/chat` answers 200. For an rkllm model, a missing or `null` `content` in a message without `tool_calls` answers 400 only on `/v1/chat/completions`, and a list as `content` answers 400 only on `/api/chat` (see "Fields of a chat message"). A field that only some routes read is an exception too. For an rkllm model, a bad `encoding_format` answers 400 only on `/v1/embeddings`. Bad `dimensions` answer 400 on `/v1/embeddings` and `/api/embed`. The other embed routes ignore the field. For an rkllm model, a vector with NaN or Inf answers 400 on `/v1/embeddings` and `/api/embed`, but 500 on `/api/embeddings`. For an rkllm model, a message `reasoning` that is not a string or `null` answers 400 only on `/v1/chat/completions`. `/api/chat` does not check it. For an rkllm model, a bad `response_format` answers 400 only on `/v1/chat/completions`. The other chat, completion and embedding routes ignore the field. Bad `stream_options` answer 400 only on `/v1/chat/completions` and `/v1/completions`. The `/api` routes ignore the field. A bad `keep_alive` answers 400 only on `/api/chat` and `/api/generate`. The `/v1` routes ignore the field. For an rkllm model, a number option of a wrong type answers 500 on `/api` and 400 on `/v1` (see "Number options of a request"). For a `.gguf` model, llama-server decides the status of these requests on `/v1`, except for bad `stream_options` in a `/v1/completions` request without `prompt`. The `type` follows from the status, as in Ollama's `openai.NewError` (`openai/openai.go`): 400 is `invalid_request_error`, 404 is `not_found_error`, and any other status is `api_error`. An error answer of llama-server keeps its status and its message. Its other fields go only to the server log (see "Errors of llama-server (.gguf models)"):
+An error that ends a chat, completion or embedding request before its answer starts (rkllm and `.gguf` models), an image, speech, transcription or translation request (RKNN models), or a `/v1/models/<id>` lookup, has the same HTTP status on both APIs. `/api/*` answers Ollama's `{"error": "<message>"}`. `/v1/*` answers an OpenAI error object, `{"error": {"message": "<message>", "type": ..., "param": ..., "code": ...}}`, with the same message. Requests without their main field are an exception. For an rkllm model, `/v1/embeddings` answers 400 if `input` is missing, `null` or `[]`, but `/api/embed` and `/api/embeddings` answer 200 without text (see "Fields of the embed routes"). `/v1/chat/completions` without `messages` answers 400 too, but `/api/chat` answers 200. For an rkllm model, a missing or `null` `content` in a message without `tool_calls` answers 400 only on `/v1/chat/completions`, and a list as `content` answers 400 only on `/api/chat` (see "Fields of a chat message"). A field that only some routes read is an exception too. For an rkllm model, a bad `encoding_format` answers 400 only on `/v1/embeddings`. Bad `dimensions` answer 400 on `/v1/embeddings` and `/api/embed`. The other embed routes ignore the field. For an rkllm model, a vector with NaN or Inf answers 400 on `/v1/embeddings` and `/api/embed`, but 500 on `/api/embeddings`. For an rkllm model, a message `reasoning` that is not a string or `null` answers 400 only on `/v1/chat/completions`. `/api/chat` does not check it. For an rkllm model, a bad `response_format` answers 400 or 500 only on `/v1/chat/completions`. The other chat, completion and embedding routes ignore the field. Bad `stream_options` answer 400 only on `/v1/chat/completions` and `/v1/completions`. The `/api` routes ignore the field. A bad `keep_alive` answers 400 only on `/api/chat` and `/api/generate`. The `/v1` routes ignore the field. For an rkllm model, a number option of a wrong type answers 500 on `/api` and 400 on `/v1` (see "Number options of a request"). For a `.gguf` model, llama-server decides the status of these requests on `/v1`, except for bad `stream_options` in a `/v1/completions` request without `prompt`. The `type` follows from the status, as in Ollama's `openai.NewError` (`openai/openai.go`): 400 is `invalid_request_error`, 404 is `not_found_error`, and any other status is `api_error`. An error answer of llama-server keeps its status and its message. Its other fields go only to the server log (see "Errors of llama-server (.gguf models)"):
 
 | Error | Status | `type` | `param` | `code` |
 |---|---|---|---|---|
@@ -549,6 +584,8 @@ An error that ends a chat, completion or embedding request before its answer sta
 | A `stream` that is not a boolean or `null` (`/v1/chat/completions`, `/v1/completions`, rkllm models, and `.gguf` models on `/v1/completions` without `prompt`; message `stream must be a boolean`; the model is not loaded) | 400 | `invalid_request_error` | `"stream"` | `null` |
 | A `stream_options` that is not an object or `null`, or an `include_usage` in it that is not a boolean or `null` (`/v1/chat/completions`, `/v1/completions`, rkllm models, and `.gguf` models on `/v1/completions` without `prompt`; message `stream_options must be an object` or `include_usage must be a boolean`; the model is not loaded; see "Usage on /v1/chat/completions and /v1/completions") | 400 | `invalid_request_error` | `"stream_options"` | `null` |
 | A `response_format` that is not an object or `null`, or a `type` in it that is not a text or `null`, or a `json_schema` in it that is not an object or `null` (`/v1/chat/completions`, rkllm models; message `response_format must be an object`, `type must be a string` or `json_schema must be an object`; the model is not loaded; see "Ask for JSON") | 400 | `invalid_request_error` | `"response_format"` | `null` |
+| A `json_schema.schema` with a wrong structure, for example with an unknown `type` or a `properties` that is not an object (`/v1/chat/completions`, rkllm models; message with the place, for example `JSON schema error at #/properties: Input should be a valid dictionary`; the model is not loaded; see "Ask for JSON") | 400 | `invalid_request_error` | `"response_format"` | `null` |
+| A `json_schema.schema` that is not an object, `"json"`, `""` or `null` (`/v1/chat/completions`, rkllm models; message `invalid format: "<value>"; expected "json" or a valid JSON Schema object`; the model is not loaded; see "Ask for JSON") | 500 | `api_error` | `"response_format"` | `null` |
 | A `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `max_tokens` or (only `/v1/chat/completions`) `max_completion_tokens` of a wrong type (`/v1/chat/completions`, `/v1/completions`, rkllm models; message `option "<name>" must be of type integer` or `float32`), or a number that is too large (message `option "<name>" must be a finite number`, or the first message for the two token limits); the model is not loaded; see "Number options of a request" | 400 | `invalid_request_error` | the name of the field | `null` |
 | An `options` that is not an object or `null` (message `options must be an object`), or a number option in it that is wrong (messages as in the row above) (`/v1/embeddings`, rkllm models; the model is not loaded; see "Number options of a request") | 400 | `invalid_request_error` | `"options"` or the name of the option | `null` |
 | A `reasoning_effort` or `reasoning.effort` that Ollama does not map (`/v1/chat/completions`, rkllm models; also a `reasoning` that is not an object or an effort that is not a string, where Ollama's message is Go's decoder text; message `invalid reasoning value: <v> (must be "minimal", "low", "medium", "high", "xhigh", "ultra", "max", or "none")`, where `<v>` is the value as JSON, so a string is in double quotes; see "Thinking") | 400 | `invalid_request_error` | `null` | `null` |

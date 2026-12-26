@@ -81,6 +81,14 @@ def create_pydantic_model(format_spec: Dict) -> Optional[type]:
         logger.error(f"Error creating Pydantic model from schema: {str(e)}")
         return None
 
+def _object_fields(schema):
+    """The `properties` and the names in `required` of an object schema that check_schema accepted. A property
+    can be `true`, which allows each value. `required` can have any type: only the texts of a list count, as in
+    llama.cpp (common/json-schema.cpp, build_object)."""
+    properties, required = schema.get('properties', {}), schema.get('required')
+    return ({name: {} if details is True else details for name, details in properties.items()},
+            [name for name in required if isinstance(name, str)] if isinstance(required, list) else [])
+
 def create_format_instruction(format_spec):
     if not format_spec:
         return ""
@@ -90,11 +98,8 @@ def create_format_instruction(format_spec):
     if isinstance(format_spec, dict):
         format_type = format_spec.get('type', '')
         
-        if format_type == 'json':
-            instruction += "You must respond with a valid JSON. Return only the JSON with no explanation text before or after it."
-        
-        elif format_type == 'object':
-            properties = format_spec.get('properties', {})
+        if format_type == 'object':
+            properties, required = _object_fields(format_spec)
             example = {}
             
             for prop, details in properties.items():
@@ -112,7 +117,6 @@ def create_format_instruction(format_spec):
                 elif prop_type == 'object':
                     example[prop] = {}
             
-            required = format_spec.get('required', [])
             if required:
                 required_str = ", ".join(required)
                 instruction += f"You must respond with a valid JSON object with exactly these required fields: {required_str}.\n\n"
@@ -124,11 +128,10 @@ def create_format_instruction(format_spec):
             instruction += "Return ONLY the JSON object, with no explanations, comments or text before or after the JSON.\n"
             instruction += "Never use '_' prefix in your field names."
     
-    elif isinstance(format_spec, str):
-        if format_spec.lower() == 'json':
-            instruction += "You must respond with valid JSON. Return ONLY the JSON with no explanation or text before or after it.\n"
-            instruction += "Format your entire response as a JSON object containing all the relevant information from your answer.\n"
-            instruction += "Ensure the JSON is properly formatted and valid."
+    elif format_spec == 'json':
+        instruction += "You must respond with valid JSON. Return ONLY the JSON with no explanation or text before or after it.\n"
+        instruction += "Format your entire response as a JSON object containing all the relevant information from your answer.\n"
+        instruction += "Ensure the JSON is properly formatted and valid."
     
     return instruction
 
@@ -224,17 +227,12 @@ def validate_format_response(text, format_spec):
     if json_text is None:
         return False, None, "Could not extract valid JSON from response", None
     
-    if format_spec == 'json' or (isinstance(format_spec, str) and format_spec.lower() == 'json') or \
-       (isinstance(format_spec, dict) and format_spec.get('type') == 'json'):
-        return True, parsed_data, None, json_text
-    
     if isinstance(format_spec, dict) and format_spec.get('type') == 'object':
         if not isinstance(parsed_data, dict):
             return False, None, "The JSON is not an object", None
 
-        properties = format_spec.get('properties', {})
-        required = format_spec.get('required', [])
-        
+        properties, required = _object_fields(format_spec)
+
         missing_fields = []
         for field in required:
             if field not in parsed_data:
