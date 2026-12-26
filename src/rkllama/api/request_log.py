@@ -46,8 +46,8 @@ def hit_token_limit(options, token_count):
     The worker reports no finish reason, so the token count decides. The runtime counts
     max_new_tokens - 1 tokens for a cut answer (measured on RK3588 with RKLLM runtime 1.3.1:
     limits of 6, 8, 12 and 16 gave 5, 7, 11 and 15). An answer that ends by itself on exactly
-    that count also gives True. With a limit of 0 or less the runtime uses the limit of the
-    model load (rkllm.h, RKLLMInferParam), which is not known here, so the result is False."""
+    that count also gives True. A limit of 0 or less gives False. The chat and generate handlers
+    replace it by the free context (EndpointHandler.limit_to_free_context)."""
     try:
         limit = int((options or {}).get("max_new_tokens"))
         return limit > 0 and int(token_count) >= limit - 1

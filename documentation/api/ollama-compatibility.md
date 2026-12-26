@@ -377,15 +377,21 @@ The values of a Modelfile are always text, so quotes are allowed there. For the 
 
 `done_reason` on `/api` and `finish_reason` on `/v1` follow Ollama (`server/routes.go`; `openai/openai.go`, `ToChatCompletion`, `FinishChunk`):
 
-- `length`: the token limit cut the answer (`num_predict` on `/api`, `max_tokens` on `/v1`). For an `.rkllm` model without a limit in the request, the limit is `MAX_NEW_TOKENS` of the Modelfile, else `default_max_new_tokens` of the configuration. This also holds for an answer with a tool call.
+- `length`: the token limit cut the answer (`num_predict` on `/api`, `max_tokens` on `/v1`). For an `.rkllm` model without a limit in the request, the limit is `NUM_PREDICT` of the Modelfile, else `MAX_NEW_TOKENS` of the Modelfile (a name of rkllama), else `default_max_new_tokens` of the configuration. The order of the two lines does not matter. This also holds for an answer with a tool call.
 - `stop`: any other complete answer, also after a tool call on `/api/chat`.
 - `tool_calls`: only on `/v1/chat/completions`, for an answer with a tool call that the limit did not cut.
 - `load` and `unload`: see "Load or unload a model".
 
-The RKLLM runtime does not report why an answer ended, so rkllama compares the token count with the limit. This has two effects for an `.rkllm` model:
+The RKLLM runtime does not report why an answer ended, so rkllama compares the token count with the limit. This has these effects for an `.rkllm` model:
 
 - The runtime counts one token less than the limit when it cuts an answer. An answer that ends by itself on exactly that count also says `length`.
-- With a limit of 0 or less, rkllama does not know the limit of the runtime. A cut answer then says `stop`.
+- A negative limit means no limit, as in Ollama. A limit of 0 does the same, see below. rkllama then uses the free context: the context length of the loaded model minus the tokens of the prompt. A limit above the free context also becomes the free context. An answer that reaches it says `length`.
+- For a request with images, rkllama does not know the token count of the prompt. The largest limit is then the whole context length, so an answer that fills the context can say `stop`.
+
+Two points are different from Ollama:
+
+- rkllama cannot shift the context and go on. An answer always ends when the context is full.
+- A limit of 0 always means no limit, because the RKLLM runtime has no limit of 0. In Ollama, the result depends on the way to llama-server (`llm/llama_server.go`). If Ollama renders the prompt itself, as for `/api/generate`, it leaves out the 0, so there is no limit. If llama-server renders a chat, Ollama sends the 0, and llama-server then generates no text.
 
 For an `.rkllm` model, the end line of the request in the server log says `token limit` exactly when the answer says `length` (see `documentation/request-log.md`).
 
