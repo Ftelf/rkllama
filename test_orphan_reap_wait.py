@@ -1,5 +1,7 @@
 """The fakes write into one event list, so the tests can check the order of the kills, the wait and the
 log lines."""
+import multiprocessing
+import sys
 import types
 
 import psutil
@@ -9,9 +11,10 @@ from test_worker_pipe_guard import _install_fakes, _load_worker_module
 
 
 class _FakeProc:
-    def __init__(self, events, pid, ppid, cmdline, kill_raises=None):
+    def __init__(self, events, pid, ppid, cmdline, kill_raises=None, name="rkllama-worker",
+                 status=psutil.STATUS_SLEEPING):
         self.pid = pid
-        self.info = {"pid": pid, "ppid": ppid, "cmdline": cmdline}
+        self.info = {"pid": pid, "ppid": ppid, "name": name, "status": status, "cmdline": cmdline}
         self._events = events
         self._kill_raises = kill_raises
 
@@ -69,6 +72,15 @@ def _orphan_cmd():
     return ["/venv/bin/python", "/venv/bin/rkllama_server", "--models", "/m"]
 
 
+def _module_cmd():
+    return ["/venv/bin/python", "-m", "rkllama.server.server", "--models", "/m"]
+
+
+def _killed(env):
+    env.worker_mod._kill_orphaned_workers()
+    return [e[1] for e in env.events if e[0] == "kill"]
+
+
 def _warnings_after_wait(events):
     # The "Killing orphaned" warnings before the wait are expected
     wait_idx = next(i for i, e in enumerate(events) if e[0] == "wait")
@@ -78,7 +90,7 @@ def _warnings_after_wait(events):
 def test_only_orphans_are_killed_and_waited_for_with_the_bound(env):
     a = env.proc(101, 1, _orphan_cmd())
     b = env.proc(102, 1, _orphan_cmd())
-    other = env.proc(103, 1, ["/usr/bin/python3", "something_else.py"])
+    other = env.proc(103, 1, ["/usr/bin/python3", "something_else.py"], name="python3")
     child = env.proc(104, 555, _orphan_cmd())
     env.procs = [a, other, b, child]
 
@@ -126,8 +138,9 @@ def test_process_alive_after_the_bound_gives_one_warning(env):
 
 def test_no_orphan_no_wait_and_no_log(env):
     env.procs = [
-        env.proc(103, 1, ["/usr/bin/python3", "something_else.py"]),
+        env.proc(103, 1, ["/usr/bin/python3", "something_else.py"], name="python3"),
         env.proc(104, 555, _orphan_cmd()),
+        env.proc(105, 1, None, status=psutil.STATUS_ZOMBIE),
     ]
 
     env.worker_mod._kill_orphaned_workers()
@@ -162,3 +175,64 @@ def test_an_orphan_that_may_not_be_killed_is_named_and_the_others_are_still_reap
     assert "101" in warning
     assert env.wait_calls[0][0] == [b]
     assert ("info", "Reaped 1 orphaned worker(s) from previous run") in env.events
+
+
+@pytest.mark.parametrize("cmd", [_orphan_cmd(), _module_cmd()])
+def test_the_name_and_not_the_command_line_tells_a_worker_from_a_server(env, cmd):
+    env.procs = [
+        env.proc(1, 0, ["/sbin/init"], name="systemd"),
+        env.proc(101, 1, cmd, name="rkllama_server"),
+        env.proc(102, 101, cmd),
+        env.proc(103, 1, cmd),
+        env.proc(104, 1, cmd, name=None),
+    ]
+
+    assert _killed(env) == [103]
+
+
+@pytest.mark.parametrize("cmd", [_orphan_cmd(), _module_cmd()])
+def test_nothing_is_killed_if_process_1_is_a_server(env, cmd):
+    env.procs = [env.proc(1, 0, cmd, name="rkllama_server"), env.proc(7, 1, cmd)]
+
+    assert _killed(env) == []
+
+
+def test_each_kind_of_process_gets_its_name(env, monkeypatch):
+    """test_forked_worker_streams.py checks that each child function calls
+    _reset_inherited_signal_handlers."""
+    worker_mod = env.worker_mod
+    names = []
+    monkeypatch.setattr(worker_mod, "_set_process_name", names.append)
+    monkeypatch.setattr(worker_mod, "atexit", types.SimpleNamespace(register=lambda function: None))
+    monkeypatch.setattr(worker_mod.signal, "signal", lambda signum, handler: None)
+    monkeypatch.setattr(worker_mod.WorkerManager, "start_models_monitor", lambda self: None)
+
+    worker_mod.WorkerManager()
+    assert names == ["rkllama_server"]
+
+    monkeypatch.setattr(worker_mod, "parent_process", lambda: object())
+    worker_mod._reset_inherited_signal_handlers()
+    assert names == ["rkllama_server", "rkllama-worker"]
+
+
+def _report_own_names(worker_mod, conn):
+    names = []
+    for name in (worker_mod.SERVER_PROCESS_NAME, worker_mod.WORKER_PROCESS_NAME):
+        worker_mod._set_process_name(name)
+        names.append(psutil.Process().name())
+    conn.send(names)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="prctl exists only on Linux")
+def test_psutil_reads_the_names_that_the_kernel_keeps():
+    _install_fakes()
+    ctx = multiprocessing.get_context("fork")
+    reader, writer = ctx.Pipe(duplex=False)
+    child = ctx.Process(target=_report_own_names, args=(_load_worker_module(), writer), daemon=True)
+    child.start()
+    try:
+        assert reader.poll(20), "no answer of the child"
+        assert reader.recv() == ["rkllama_server", "rkllama-worker"]
+    finally:
+        child.kill()
+        child.join(10)
