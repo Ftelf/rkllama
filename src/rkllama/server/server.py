@@ -23,7 +23,7 @@ from rkllama.api.model_utils import (
     read_modelfile, get_property_modelfile, check_number_options, get_model_full_options, modelfile_context_length, modelfile_value_error, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, leaves_model_dir, rkllm_file,
     unparsed_modelfile_lines, get_rknn_onnx_files_from_model
 )
-from rkllama.api.worker import WorkerManager
+from rkllama.api.worker import ModelSlotsBusy, WorkerManager
 from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI, INTERNAL_ERROR_MESSAGE
 
 import rkllama.config
@@ -329,6 +329,21 @@ def handle_api_error(e):
 
 app.register_error_handler(ApiError, handle_api_error)
 
+
+def _unexpected_error_is_500(route):
+    """Answer 500 with a fixed text for an exception that is not an ApiError, and log its traceback."""
+    @functools.wraps(route)
+    def wrapper(*args, **kwargs):
+        try:
+            return route(*args, **kwargs)
+        except ApiError:
+            raise
+        except Exception as e:
+            logger.exception(f"Error in {route.__name__}")
+            raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
+    return wrapper
+
+
 @app.route('/models', methods=['GET'])
 def list_models():
     models_dir = rkllama.config.get_path("models")
@@ -485,6 +500,7 @@ def pull_model():
     return Response(generate_progress(), content_type='text/plain')
 
 @app.route('/load_model', methods=['POST'])
+@_unexpected_error_is_500
 def load_model_route():
     
     data = _json_object_body()
@@ -508,10 +524,13 @@ def load_model_route():
     if variables.worker_manager_rkllm.exists_model_loaded(model_name):    
         return jsonify({"error": "A model is already loaded. Nothing to do."}), 200
 
-    if "from" in data or "huggingface_path" in data:
-        _, error = load_model(model_name, From=data["from"], huggingface_path=data["huggingface_path"])
-    else:
-        _, error = load_model(model_name)
+    try:
+        if "from" in data or "huggingface_path" in data:
+            _, error = load_model(model_name, From=data["from"], huggingface_path=data["huggingface_path"])
+        else:
+            _, error = load_model(model_name)
+    except ModelSlotsBusy as e:
+        raise ApiError(503, str(e)) from e
 
     if error:
         raise ApiError(400, error, type="invalid_request_error")
@@ -550,6 +569,7 @@ def _model_format(file_path):
 
 @app.route('/current_models', methods=['GET'])
 @app.route('/api/ps', methods=['GET'])
+@_unexpected_error_is_500
 def get_current_models():
     
     models_running = []
@@ -619,11 +639,13 @@ def _openai_models():
 
 
 @app.route('/v1/models', methods=['GET'])
+@_unexpected_error_is_500
 def list_openai_models():
     return jsonify({"object": "list", "data": _openai_models()}), 200
 
 
 @app.route('/v1/models/<model_name>', methods=['GET'])
+@_unexpected_error_is_500
 def list_openai_model(model_name):
     for model in _openai_models():
         if model["id"] == model_name:
@@ -633,6 +655,7 @@ def list_openai_model(model_name):
 
 
 @app.route('/api/tags', methods=['GET'])
+@_unexpected_error_is_500
 def list_ollama_models():
     models_dir = rkllama.config.get_path("models")
     
@@ -662,6 +685,7 @@ def list_ollama_models():
     return jsonify({"models": models}), 200
 
 @app.route('/api/show', methods=['POST'])
+@_unexpected_error_is_500
 def show_model_info():
 
     data = _json_object_body()
@@ -961,6 +985,7 @@ _UNSUPPORTED_CREATE_FIELDS = ("from", "files", "template", "system", "parameters
 
 
 @app.route('/api/create', methods=['POST'])
+@_unexpected_error_is_500
 def create_model():
     data = _json_object_body()
     model_name = _model_or_name(data)
@@ -1001,6 +1026,7 @@ def create_model():
     return jsonify({"status": "success", "model": model_name}), 200
 
 @app.route('/api/pull', methods=['POST'])
+@_unexpected_error_is_500
 def pull_model_ollama():
     data = _json_object_body()
     path = _model_or_name(data)
@@ -1041,6 +1067,7 @@ def pull_model_ollama():
     return Response(generate_lines(), content_type='application/x-ndjson')
 
 @app.route('/api/delete', methods=['DELETE'])
+@_unexpected_error_is_500
 def delete_model_ollama():
     data = _json_object_body()
     model_name = _model_or_name(data)
@@ -1349,25 +1376,16 @@ def _unload_answer(model_name, empty_answer):
 def _json_object_body():
     """The request body as a dict. Raises ApiError 400 if it is not a JSON object (Ollama
     docs/api/errors.mdx, "Status codes")."""
-    # silent, because _unexpected_error_is_500 answers 500 for an exception of get_json
-    data = request.get_json(force=True, silent=True)
+    try:
+        data = request.get_json(force=True, silent=True)
+    except Exception as e:
+        # silent covers invalid JSON, but not a body that the client cut off (ClientDisconnected of Werkzeug)
+        if getattr(e, "code", None) != 400:
+            raise
+        data = None
     if not isinstance(data, dict):
         raise ApiError(400, "Request body must be a JSON object", type="invalid_request_error")
     return data
-
-
-def _unexpected_error_is_500(route):
-    """Answer 500 with a fixed text for an exception that is not an ApiError, and log its traceback."""
-    @functools.wraps(route)
-    def wrapper(*args, **kwargs):
-        try:
-            return route(*args, **kwargs)
-        except ApiError:
-            raise
-        except Exception as e:
-            logger.exception(f"Error in {route.__name__}")
-            raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
-    return wrapper
 
 
 @app.route('/api/generate', methods=['POST'])

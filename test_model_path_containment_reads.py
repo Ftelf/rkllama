@@ -123,8 +123,9 @@ def test_show_rejects_a_name_outside_the_models_dir(server, monkeypatch, tree, s
 @pytest.mark.parametrize("name", ["good", "ns/good"])
 def test_show_still_looks_up_a_valid_name_in_the_models_dir(server, monkeypatch, tree, spies, name):
     spies["find_model_file"].raises = StopHere()
-    with pytest.raises(StopHere):
+    with pytest.raises(server.ApiError) as info:
         _call(server, monkeypatch, "show_model_info", ShowRequest({"model": name}))
+    assert isinstance(info.value.__cause__, StopHere)
     assert spies["find_model_file"].calls == [("good",)]
 
 

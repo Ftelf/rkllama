@@ -143,8 +143,7 @@ def test_a_valid_pair_replaces_the_modelfile_and_loads(server, monkeypatch, tree
 def test_a_load_with_a_pair_on_a_full_disk_keeps_the_modelfile(server, monkeypatch, tmp_path, modelfile, added):
     before = _snapshot_with_content(tmp_path)
     _fill_disk(server, monkeypatch)
-    with pytest.raises(OSError):
-        _load(server, monkeypatch, {"model_name": "good", **PAIR})
+    assert _load(server, monkeypatch, {"model_name": "good", **PAIR}) == (500, {"error": server.INTERNAL_ERROR_MESSAGE})
     assert _snapshot_with_content(tmp_path) == before
     assert added == []
 

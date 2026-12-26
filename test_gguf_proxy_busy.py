@@ -194,7 +194,8 @@ def _load_server(monkeypatch, tmp_path, manager):
                  get_rknn_onnx_files_from_model=model_utils.get_rknn_onnx_files_from_model,
                  check_number_options=model_utils.check_number_options,
                  modelfile_value_error=model_utils.modelfile_value_error)
-    _stub_module(monkeypatch, "rkllama.api.worker", WorkerManager=lambda: manager)
+    _stub_module(monkeypatch, "rkllama.api.worker", WorkerManager=lambda: manager,
+                 ModelSlotsBusy=type("ModelSlotsBusy", (RuntimeError,), {}))
 
     def load_and_begin_request_or_error(model_name, options=None, request_id=None):
         error = variables.worker_manager_rkllm.load_and_begin_request(model_name, options, request_id=request_id)

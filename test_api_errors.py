@@ -406,8 +406,7 @@ def test_a_named_model_still_reaches_the_gguf_lookup_and_the_handler(server, mon
 
 class RawBodyRequest:
     """Copies Werkzeug's get_json(force=True). Invalid JSON, also an empty body, raises, or gives None
-    with silent=True. `_unexpected_error_is_500` turns an exception into a 500. Valid JSON
-    comes back as parsed, also if it is not an object."""
+    with silent=True. Valid JSON comes back as parsed, also if it is not an object."""
 
     def __init__(self, path, raw):
         self.path = path
