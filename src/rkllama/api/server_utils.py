@@ -181,8 +181,8 @@ _prefill_drop = contextvars.ContextVar("prefill_drop", default=None)
 
 
 def prompt_tokens_of(final_prompt, images):
-    """The token count of a chat or generate prompt, for note_prefill_drop. None for a request with
-    images, because its final_prompt is a text and not a list of tokens."""
+    """The token count of a chat or generate prompt. None for a request with images, because its
+    final_prompt is a text and not a list of tokens."""
     return None if images else len(final_prompt)
 
 
@@ -454,6 +454,23 @@ class EndpointHandler:
         return prompt_too_long_message(len(prompt_tokens), max_context)
 
     @staticmethod
+    def limit_to_free_context(options, prompt_tokens, loaded_context_length=None):
+        """``options`` with a max_new_tokens that is at most the context length minus the tokens of the
+        prompt. A negative value means no limit and gives the same value (Ollama llm/llama_server.go,
+        noShiftNumPredict). 0 does the same, because the runtime has no limit of 0: for 0 or less it
+        uses the limit of the model load (rkllm.h, RKLLMInferParam). For this reason, the result is at
+        least 1, also for a prompt that fills the context.
+
+        ``prompt_tokens`` is None for a request with images (prompt_tokens_of), and then the limit is
+        the whole context. For ``loaded_context_length`` see prompt_context_error."""
+        options = dict(options or {})
+        context_length = loaded_context_length if loaded_context_length is not None else context_length_from_options(options)
+        free = max(context_length - (prompt_tokens or 0), 1)
+        limit = int(options.get("max_new_tokens", rkllama.config.get("model", "default_max_new_tokens")))
+        options["max_new_tokens"] = min(limit, free) if limit > 0 else free
+        return options
+
+    @staticmethod
     def receive_worker_message(parent_pipe):
         """The next message of the worker. If the worker died or closed the pipe without a final
         message, returns an error report (worker_error_message) and does not raise."""
@@ -716,6 +733,9 @@ class ChatEndpointHandler(EndpointHandler):
             # compares its length with the context length
             _ , prompt_cache_file , final_prompt = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images)
             prompt_text = final_prompt
+
+        options = cls.limit_to_free_context(options, prompt_tokens_of(final_prompt, images),
+                                            variables.worker_manager_rkllm.loaded_context_length(model_name))
         
         if stream:
             ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
@@ -1116,6 +1136,9 @@ class GenerateEndpointHandler(EndpointHandler):
             else:
                 _ , _, final_prompt = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
             prompt_text = final_prompt
+
+        options = cls.limit_to_free_context(options, prompt_tokens_of(final_prompt, images),
+                                            variables.worker_manager_rkllm.loaded_context_length(model_name))
             
         # No prompt cache file (None), because a generate request is not a turn of a chat
         if stream:

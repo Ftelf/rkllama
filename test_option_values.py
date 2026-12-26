@@ -10,7 +10,8 @@ import pytest
 from test_api_errors import _model_route_spied, assert_api_error, manager, server  # noqa: F401
 from test_context_length import _model_utils
 from test_gguf_proxy_busy import _real_model_utils
-from test_rkllm_domain_id import _real_rkllm_module
+from test_request_log import ScriptedManager, chat, generate, one_start_and_one_end, sm  # noqa: F401
+from test_rkllm_domain_id import _load_model, _real_rkllm_module
 
 CHAT = {"messages": [{"role": "user", "content": "q"}]}
 ROUTES = {"/api/chat": ("chat_ollama", "ChatEndpointHandler", CHAT),
@@ -124,8 +125,7 @@ def test_null_and_unknown_options_change_no_number(server, monkeypatch, options)
 
 
 def test_a_number_in_quotes_in_the_modelfile_is_accepted(server, monkeypatch, tmp_path):
-    (tmp_path / "m").mkdir()
-    (tmp_path / "m" / "Modelfile").write_text('TOP_K="7"\nTEMPERATURE=0.25\n')
+    _model_with_modelfile(tmp_path, 'TOP_K="7"\nTEMPERATURE=0.25\n')
     sampling, _ = _runtime_values(monkeypatch, _options(server, monkeypatch, "/api/chat", {}))
     assert (sampling.top_k, sampling.temperature) == (7, 0.25)
 
@@ -152,3 +152,58 @@ def test_a_null_token_limit_does_not_replace_the_other_one(server, monkeypatch, 
     options = _options(server, monkeypatch, "/v1/chat/completions",
                        {"max_tokens": max_tokens, "max_completion_tokens": max_completion_tokens})
     assert _runtime_values(monkeypatch, options)[1] == limit
+
+
+def _model_with_modelfile(tmp_path, text):
+    (tmp_path / "m").mkdir()
+    (tmp_path / "m" / "Modelfile").write_text(text)
+
+
+@pytest.mark.parametrize("modelfile, request_options, expected", [
+    ("NUM_PREDICT=5", {}, "5"),
+    ("NUM_PREDICT=-1", {}, "-1"),
+    ("NUM_PREDICT=5\nMAX_NEW_TOKENS=9", {}, "5"),
+    ("MAX_NEW_TOKENS=9\nNUM_PREDICT=5", {}, "5"),
+    ("NUM_PREDICT=\nMAX_NEW_TOKENS=9", {}, "9"),
+    ("NUM_PREDICT=5", {"num_predict": 7}, "7"),
+])
+def test_num_predict_of_the_modelfile_sets_the_limit(tmp_path, modelfile, request_options, expected):
+    _model_with_modelfile(tmp_path, modelfile)
+    options = _model_utils().get_model_full_options("m", str(tmp_path), request_options)
+    assert options["max_new_tokens"] == expected
+
+
+@pytest.mark.parametrize("value", ["-1", "0", "5"])
+def test_the_load_gets_a_positive_limit(monkeypatch, tmp_path, value):
+    param = _load_model(monkeypatch, tmp_path, {"max_new_tokens": value, "num_ctx": "512"})
+    assert param.max_new_tokens == (5 if value == "5" else 512)
+
+
+@pytest.mark.parametrize("value, prompt_tokens, limit", [
+    ("-1", 12, 500), ("-2", 12, 500), ("0", 12, 500), ("1", 12, 1), ("500", 12, 500), ("501", 12, 500),
+    ("-1", 512, 1), ("-1", None, 512), ("600", None, 512)])
+def test_the_limit_of_a_run_fits_the_free_context(sm, value, prompt_tokens, limit):
+    options = {"max_new_tokens": value, "num_ctx": "4096", "top_k": "7"}
+    limited = sm.EndpointHandler.limit_to_free_context(options, prompt_tokens, 512)
+    assert limited == {**options, "max_new_tokens": limit}
+
+
+@pytest.mark.parametrize("handler", [chat, generate])
+@pytest.mark.parametrize("images", [None, ["x"]], ids=["text", "images"])
+def test_an_answer_without_a_limit_ends_at_the_free_context_with_length(sm, caplog, handler, images):
+    """The stubbed prompt has 3 tokens, and the worker reports 5 answer tokens (a cut at a limit of 6)."""
+    sent = []
+
+    class Manager(ScriptedManager):
+        def inference(self, model_name, prompt, prompt_cache_file, options, request_id=None):
+            sent.append(options["max_new_tokens"])
+            return super().inference(model_name, prompt, prompt_cache_file, options, request_id)
+
+        def multimodal(self, model_name, prompt, images, prompt_cache_file, options, request_id=None):
+            return self.inference(model_name, prompt, prompt_cache_file, options, request_id)
+
+    context_length = 6 if images else 9
+    response, status = handler(sm, Manager(["a"], "finished", context_length=context_length), False,
+                               options={"max_new_tokens": "-1"}, images=images)
+    assert (status, sent, json.loads(response.get_data())["done_reason"]) == (200, [6], "length")
+    assert one_start_and_one_end(caplog)[1]["outcome"] == "token limit"

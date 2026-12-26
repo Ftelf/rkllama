@@ -372,9 +372,9 @@ def get_model_full_options(model_name: str, models_path: str = "models", request
 
     The keys are lower case. The values from the Modelfile and the request are strings, and those of
     the Modelfile are unchecked. check_number_options checks the options of a request. Each
-    Modelfile key with a value becomes an option, also FROM. num_predict of the request
-    becomes max_new_tokens, the name in the RKLLM runtime. A NUM_PREDICT line keeps its name
-    and has no effect."""
+    Modelfile key with a value becomes an option, also FROM. num_predict becomes max_new_tokens,
+    the name in the RKLLM runtime. A NUM_PREDICT line wins over a MAX_NEW_TOKENS line at each place,
+    because it is the name of Ollama (docs/modelfile.mdx)."""
     default_options = {
         "temperature": rkllama.config.get("model", "default_temperature"),
         "num_ctx": rkllama.config.get("model", "default_num_ctx"),
@@ -393,9 +393,10 @@ def get_model_full_options(model_name: str, models_path: str = "models", request
     
     if os.path.exists(modelfile) and os.path.isfile(modelfile):
        with open(modelfile, 'r') as file:
-            for key, value in read_modelfile(file.read()).items():
-                if value:
-                    default_options[key.lower()] = value
+            lines = {key.lower(): value for key, value in read_modelfile(file.read()).items() if value}
+       if "num_predict" in lines:
+            lines["max_new_tokens"] = lines.pop("num_predict")
+       default_options.update(lines)
     
     if request_options and isinstance(request_options, dict):
         for option, value in request_options.items():
