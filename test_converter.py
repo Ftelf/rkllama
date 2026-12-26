@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from test_gguf_proxy_busy import _real_model_utils
+from test_context_length import _model_utils
 
 SCRIPT = Path(__file__).parent / "converter" / "convert.py"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -216,7 +216,7 @@ def test_one_command_makes_a_model_folder(converter):
         "Modelfile", f"{NAME}.rkllm", "conversion.json", "tokenizer/config.json",
         "tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json", "tokenizer/vocab.txt"]
     modelfile = (converter.output / "Modelfile").read_text()
-    assert _real_model_utils().read_modelfile(modelfile) == {
+    assert _model_utils().read_modelfile(modelfile) == {
         "FROM": f"{NAME}.rkllm", "HUGGINGFACE_PATH": "owner/Tiny-0.6B", "NUM_CTX": "4096"}
     assert list((converter.work / "build").iterdir()) == [], "an interrupted copy can look like a finished model"
 
