@@ -21,6 +21,7 @@ curl -X POST http://localhost:8080/api/chat \
   -H "Content-Type: application/json" \
   -d '{
     "model": "qwen2.5:3b",
+    "stream": false,
     "messages": [
       {"role": "user", "content": "What is the weather in Paris?"}
     ],
@@ -502,7 +503,8 @@ def call_with_tools(prompt, tools):
     response = requests.post('http://localhost:8080/api/chat', json={
         'model': 'qwen2.5:3b',
         'messages': [{'role': 'user', 'content': prompt}],
-        'tools': tools
+        'tools': tools,
+        'stream': False
     })
     
     data = response.json()
@@ -541,7 +543,8 @@ async function callWithTools(prompt, tools) {
         const response = await axios.post('http://localhost:8080/api/chat', {
             model: 'qwen2.5:3b',
             messages: [{role: 'user', content: prompt}],
-            tools: tools
+            tools: tools,
+            stream: false
         });
         
         if (response.data.message?.tool_calls) {
