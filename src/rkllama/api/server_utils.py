@@ -415,6 +415,7 @@ def _with_loaded_model(endpoint):
             except ApiError:
                 trace.end(ERROR)
                 raise
+            trace.loaded = time.monotonic()
             prefill_drop = {}
             context = _prefill_drop.set(prefill_drop)
             try:
@@ -586,25 +587,12 @@ class EndpointHandler:
 
 
     @staticmethod
-    def calculate_durations(start_time, prompt_eval_time, current_time=None):
-        """Durations in nanoseconds. ``load`` is a fixed value and not a measurement. The chat and
-        generate handlers replace ``prompt_eval`` and ``eval`` with the times of the worker."""
-        if not current_time:
-            current_time = time.time()
-            
-        total_duration = current_time - start_time
-        
-        if prompt_eval_time is None:
-            prompt_eval_time = start_time + (total_duration * 0.1)
-            
-        prompt_eval_duration = prompt_eval_time - start_time
-        eval_duration = current_time - prompt_eval_time
-        
+    def calculate_durations(trace):
+        """Durations in nanoseconds. Both start before the load of the model (Ollama server/routes.go,
+        GenerateHandler, checkpointStart)."""
         return {
-            "total": int(total_duration * 1_000_000_000),
-            "prompt_eval": int(prompt_eval_duration * 1_000_000_000),
-            "eval": int(eval_duration * 1_000_000_000),
-            "load": int(0.1 * 1_000_000_000)
+            "total": int((time.monotonic() - trace.started) * 1_000_000_000),
+            "load": int((trace.loaded - trace.started) * 1_000_000_000)
         }
 
 
@@ -801,7 +789,6 @@ class ChatEndpointHandler(EndpointHandler):
         
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
-        request_start = time.time()
         first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace, prompt_tokens_of(final_prompt, images))
         if early_response is not None:
             return early_response
@@ -810,9 +797,7 @@ class ChatEndpointHandler(EndpointHandler):
         def generate():
             
             count = 0
-            start_time = request_start
             pending = [first_message]
-            prompt_eval_time = None
             final_sent = False
             prompt_token_count = 0 
             token_count = 0
@@ -885,9 +870,6 @@ class ChatEndpointHandler(EndpointHandler):
                 if not thread_finished:
                     count += 1
                     trace.tokens = count
-                    
-                    if count == 1:
-                        prompt_eval_time = time.time()
 
                     if think_parser is None:
                         # A lone </think> does not count for the hold, and is not searched for calls
@@ -953,7 +935,7 @@ class ChatEndpointHandler(EndpointHandler):
                     elif len(final_response_tokens)  < max_token_to_wait_for_tool_call: 
                         yield from flush(tool_calls=tool_calls)
 
-                    metrics = cls.calculate_durations(start_time, prompt_eval_time)
+                    metrics = cls.calculate_durations(trace)
                     metrics["prompt_tokens"] = prompt_token_count
                     metrics["token_count"] = token_count
                     metrics["prompt_eval"] = prompt_eval 
@@ -975,7 +957,6 @@ class ChatEndpointHandler(EndpointHandler):
         trace = _trace if _trace is not None else NULL_TRACE
         
         start_time = time.time()
-        prompt_eval_time = None
         thread_finished = False
         prompt_token_count = 0 
         token_count = 0
@@ -1029,8 +1010,6 @@ class ChatEndpointHandler(EndpointHandler):
             
             count += 1
             trace.tokens = count
-            if count == 1:
-                prompt_eval_time = time.time()
 
             if think_parser is None:
                 complete_text += token
@@ -1039,7 +1018,7 @@ class ChatEndpointHandler(EndpointHandler):
                 thinking_text += thinking_piece
                 complete_text += answer_piece
         
-        metrics = cls.calculate_durations(start_time, prompt_eval_time)
+        metrics = cls.calculate_durations(trace)
         metrics["prompt_tokens"] = prompt_token_count
         metrics["token_count"] = token_count
         metrics["prompt_eval"] = prompt_eval 
@@ -1207,7 +1186,6 @@ class GenerateEndpointHandler(EndpointHandler):
         
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
-        request_start = time.time()
         first_message, early_response = wait_for_first_message(parent_pipe, model_name, trace, prompt_tokens_of(final_prompt, images))
         if early_response is not None:
             return early_response
@@ -1216,9 +1194,7 @@ class GenerateEndpointHandler(EndpointHandler):
         def generate():
             
             count = 0
-            start_time = request_start
             pending = [first_message]
-            prompt_eval_time = None
             final_sent = False
             prompt_token_count = 0
             token_count = 0
@@ -1268,10 +1244,6 @@ class GenerateEndpointHandler(EndpointHandler):
                     count += 1
                     trace.tokens = count
 
-
-                    if count == 1:
-                        prompt_eval_time = time.time()
-
                     thinking_text = ""
                     if think_parser is not None:
                         # Each token gives a chunk, also if the parser returns no text for it (Ollama
@@ -1285,7 +1257,7 @@ class GenerateEndpointHandler(EndpointHandler):
                 if thread_finished and not final_sent:
                     final_sent = True
                     
-                    metrics = cls.calculate_durations(start_time, prompt_eval_time)
+                    metrics = cls.calculate_durations(trace)
                     metrics["prompt_tokens"] = prompt_token_count
                     metrics["token_count"] = token_count
                     metrics["prompt_eval"] = prompt_eval 
@@ -1307,7 +1279,6 @@ class GenerateEndpointHandler(EndpointHandler):
         trace = _trace if _trace is not None else NULL_TRACE
 
         start_time = time.time()
-        prompt_eval_time = None
         thread_finished = False
         prompt_token_count = 0
         token_count = 0
@@ -1361,8 +1332,6 @@ class GenerateEndpointHandler(EndpointHandler):
             
             count += 1
             trace.tokens = count
-            if count == 1:
-                prompt_eval_time = time.time()
 
             if think_parser is None:
                 complete_text += token
@@ -1371,7 +1340,7 @@ class GenerateEndpointHandler(EndpointHandler):
                 thinking_text += thinking_piece
                 complete_text += answer_piece
         
-        metrics = cls.calculate_durations(start_time, prompt_eval_time)
+        metrics = cls.calculate_durations(trace)
         metrics["prompt_tokens"] = prompt_token_count
         metrics["token_count"] = token_count
         metrics["prompt_eval"] = prompt_eval 
@@ -1438,7 +1407,6 @@ class EmbedEndpointHandler(EndpointHandler):
             return jsonify({"model": model_name, "embeddings": []}), 200
 
         start_time = time.time()
-        prompt_eval_time = None
         
         all_inputs = []
         all_embeddings = []
@@ -1533,7 +1501,7 @@ class EmbedEndpointHandler(EndpointHandler):
 
         trace.set_outcome(FINISHED)
 
-        metrics = cls.calculate_durations(start_time, prompt_eval_time)
+        metrics = cls.calculate_durations(trace)
         metrics["prompt_tokens"] = total_tokens
             
         response = cls.format_complete_response(model_name, all_embeddings, metrics, None)
@@ -1543,7 +1511,7 @@ class EmbedEndpointHandler(EndpointHandler):
 
 class GenerateImageEndpointHandler(EndpointHandler):
     @staticmethod
-    def format_complete_response(image_list, model_name, model_dir, output_format, response_format, metrics, base_url):
+    def format_complete_response(image_list, model_name, model_dir, output_format, response_format, base_url):
         if response_format == "url":
             output_dir = f"{model_dir}/images"
 
@@ -1583,17 +1551,12 @@ class GenerateImageEndpointHandler(EndpointHandler):
     
     @classmethod
     def handle_complete(cls, model_name, prompt, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale, base_url):
-        start_time = time.time()
-        prompt_eval_time = None
-        
         model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
 
         image_list = rknn_task_result(model_name, lambda: variables.worker_manager_rkllm.generate_image(
             model_name, model_dir, prompt, size, num_images, seed, num_inference_steps, guidance_scale))
         
-        metrics = cls.calculate_durations(start_time, prompt_eval_time)
-        
-        response = cls.format_complete_response(image_list, model_name, model_dir, output_format, response_format, metrics, base_url)
+        response = cls.format_complete_response(image_list, model_name, model_dir, output_format, response_format, base_url)
 
         return jsonify(response), 200
     

@@ -86,7 +86,8 @@ class RequestTrace:
         self.outcome = None
         # True for a streamed answer: traced_stream ends the trace, not the return of the handler
         self.owned_by_stream = False
-        self._started = time.monotonic()
+        # Values of time.monotonic(). _with_loaded_model sets ``loaded`` after the load of the model
+        self.started = self.loaded = time.monotonic()
         self._lock = threading.Lock()
         self._ended = False
 
@@ -117,7 +118,7 @@ class RequestTrace:
                 return
             self._ended = True
         logger.info("request %s end outcome=%s duration_ms=%d tokens=%s%s",
-                    self.id, self.outcome or ERROR, (time.monotonic() - self._started) * 1000,
+                    self.id, self.outcome or ERROR, (time.monotonic() - self.started) * 1000,
                     "-" if self.tokens is None else self.tokens, self.speed)
 
 
@@ -126,6 +127,7 @@ class NullTrace:
     tokens = None
     outcome = None
     owned_by_stream = False
+    started = loaded = 0.0
 
     def start(self):
         pass

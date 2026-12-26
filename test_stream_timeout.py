@@ -168,7 +168,7 @@ class SlowFirstAnswerPipe(ScriptedPipe):
 @pytest.mark.parametrize("name", ["chat", "generate"])
 def test_the_total_duration_still_counts_the_wait_for_the_first_token(sm, monkeypatch, name):
     clock = [1_000_000.0]
-    monkeypatch.setattr(sm.time, "time", lambda: clock[0])
+    monkeypatch.setattr(sm.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(SlowFirstAnswerPipe, "clock", clock)
     manager = ScriptedManager(["Hel", "lo"], "finished", (FINISHED, 7, 2, 10, 20), pipe_class=SlowFirstAnswerPipe)
     chunks = read_stream(call(sm, name, manager, False), False)

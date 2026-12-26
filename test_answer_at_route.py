@@ -60,16 +60,20 @@ def _route(monkeypatch, tmp_path, worker, client_gone=False):
     rkllama.api.variables, with a FakeManager. A test in which the route itself uses the manager, for
     example for an unload, must also set server.variables.worker_manager_rkllm.
 
-    time.time() is frozen for the whole process, because server_utils uses the shared ``time`` module.
-    time.monotonic() is not frozen. A test that needs a moving clock patches time.time after this call."""
+    time.time() and time.monotonic() are frozen for the whole process, because server_utils uses the
+    shared ``time`` module. With client_gone, monotonic() moves on by 1 s at each call, so that a wait
+    reaches its time limit. A test that needs a moving clock patches the clock after this call."""
     sm = _server_utils(monkeypatch, [])
     fu = sys.modules["rkllama.api.format_utils"]     # the real one, until _load_server stubs it
     sys.modules["rkllama.api.variables"].worker_manager_rkllm = worker
     monkeypatch.setattr(sm, "datetime", types.SimpleNamespace(datetime=FixedNow, timezone=datetime.timezone))
     monkeypatch.setattr(sm.time, "time", lambda: 1700000000.0)
+    monkeypatch.setattr(sm.time, "monotonic", lambda: 1000.0)
     ids = itertools.count()
     monkeypatch.setattr(fu.uuid, "uuid4", lambda: uuid.UUID(int=next(ids)))
     if client_gone:
+        ticks = itertools.count(1000)
+        monkeypatch.setattr(sm.time, "monotonic", lambda: float(next(ticks)))
         monkeypatch.setattr(sm, "_client_socket", lambda: object())
         monkeypatch.setattr(sm, "_peer_closed", lambda sock: True)
 
@@ -130,7 +134,7 @@ GOLDEN = {
     'chat-ollama-complete': (200, (
         b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", '
         b'"message": {"role": "assistant", "content": "ab"}, "done_reason": "stop", "done": true, '
-        b'"total_duration": 0, "load_duration": 100000000, "prompt_eval_count": 7, '
+        b'"total_duration": 0, "load_duration": 0, "prompt_eval_count": 7, '
         b'"prompt_eval_duration": 10, "eval_count": 5, "eval_duration": 20}'
     ), None),
     'chat-ollama-stream': (200, (
@@ -140,7 +144,7 @@ GOLDEN = {
         b'"message": {"role": "assistant", "content": "b"}, "done": false}\n'
         b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", '
         b'"message": {"role": "assistant", "content": ""}, "done": true, "done_reason": "stop", '
-        b'"total_duration": 0, "load_duration": 100000000, "prompt_eval_count": 7, '
+        b'"total_duration": 0, "load_duration": 0, "prompt_eval_count": 7, '
         b'"prompt_eval_duration": 10, "eval_count": 5, "eval_duration": 20}\n'
     ), {'content_type': 'application/x-ndjson'}),
     'chat-openai-complete': (200, (
@@ -171,7 +175,7 @@ GOLDEN = {
     ), {'mimetype': 'text/event-stream'}),
     'generate-ollama-complete': (200, (
         b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", "response": "ab", '
-        b'"done_reason": "stop", "done": true, "total_duration": 0, "load_duration": 100000000, '
+        b'"done_reason": "stop", "done": true, "total_duration": 0, "load_duration": 0, '
         b'"prompt_eval_count": 7, "prompt_eval_duration": 10, "eval_count": 5, "eval_duration": 20, '
         b'"context": []}'
     ), None),
@@ -181,7 +185,7 @@ GOLDEN = {
         b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", "response": "b", '
         b'"done": false}\n'
         b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", "response": "", '
-        b'"done": true, "done_reason": "stop", "total_duration": 0, "load_duration": 100000000, '
+        b'"done": true, "done_reason": "stop", "total_duration": 0, "load_duration": 0, '
         b'"prompt_eval_count": 7, "prompt_eval_duration": 10, "eval_count": 5, "eval_duration": 20}\n'
     ), {'content_type': 'application/x-ndjson'}),
     'generate-openai-complete': (200, (
@@ -212,7 +216,7 @@ GOLDEN = {
     ), {'mimetype': 'text/event-stream'}),
     'embed-ollama-complete': (200, (
         b'{"model": "qwen-test", "embeddings": [[0.6, 0.8]], "total_duration": 0, '
-        b'"load_duration": 100000000, "prompt_eval_count": 3}'
+        b'"load_duration": 0, "prompt_eval_count": 3}'
     ), None),
     'embed-openai-complete': (200, (
         b'{"object": "list", "data": [{"object": "embedding", "embedding": [0.6, 0.8], "index": 0}], '
