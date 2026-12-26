@@ -69,11 +69,11 @@ def test_an_audio_route_loads_through_the_busy_marked_loader(server, manager, mo
         monkeypatch.setattr(handler, "handle_request", classmethod(
             lambda cls, **kwargs: busy_in_handler.append(manager.busy.get(kwargs["model_name"])) or "handled"))
 
-    _call(server, monkeypatch, route, _rknn_request(path, "good"))
+    _call(server, monkeypatch, route, _rknn_request(path, "audio"))
 
     assert busy_in_handler == [1]
     assert manager.loaded_checks == []
-    assert (manager.begin_calls, manager.end_calls, manager.busy) == (1, 1, {"good": 0})
+    assert (manager.begin_calls, manager.end_calls, manager.busy) == (1, 1, {"audio": 0})
 
 
 @pytest.mark.parametrize("route, path", AUDIO_ROUTES, ids=[p for _, p in AUDIO_ROUTES])
@@ -86,8 +86,8 @@ def test_an_audio_route_releases_the_model_when_the_handler_fails(server, manage
         monkeypatch.setattr(handler, "handle_request", classmethod(failing))
 
     with pytest.raises(server.ApiError, match="failed"):
-        _call(server, monkeypatch, route, _rknn_request(path, "good"))
-    assert (manager.begin_calls, manager.end_calls, manager.busy) == (1, 1, {"good": 0})
+        _call(server, monkeypatch, route, _rknn_request(path, "audio"))
+    assert (manager.begin_calls, manager.end_calls, manager.busy) == (1, 1, {"audio": 0})
 
 
 @pytest.mark.parametrize("route, path", AUDIO_ROUTES, ids=[p for _, p in AUDIO_ROUTES])
@@ -97,8 +97,8 @@ def test_an_audio_route_answers_a_failed_load_as_an_api_error(server, manager, m
     monkeypatch.setattr(manager, "load_and_begin_request", lambda model_name, options=None, request_id=None: "no memory")
 
     with pytest.raises(server.ApiError) as info:
-        _call(server, monkeypatch, route, _rknn_request(path, "good"))
-    assert (info.value.status, info.value.message) == (500, "Failed to load model 'good': no memory")
+        _call(server, monkeypatch, route, _rknn_request(path, "audio"))
+    assert (info.value.status, info.value.message) == (500, "Failed to load model 'audio': no memory")
     assert all(h.calls == [] for h in rknn_handlers.values())
 
 
