@@ -8,6 +8,7 @@ import datetime
 import itertools
 import json
 import logging
+import math
 import struct
 import sys
 import time
@@ -200,11 +201,11 @@ GOLDEN = {
         b'\n'
     ), {'mimetype': 'text/event-stream'}),
     'embed-ollama-complete': (200, (
-        b'{"model": "qwen-test", "embeddings": [[0.1, 0.2]], "total_duration": 0, '
+        b'{"model": "qwen-test", "embeddings": [[0.6, 0.8]], "total_duration": 0, '
         b'"load_duration": 100000000, "prompt_eval_count": 3}'
     ), None),
     'embed-openai-complete': (200, (
-        b'{"object": "list", "data": [{"object": "embedding", "embedding": [0.1, 0.2], "index": 0}], '
+        b'{"object": "list", "data": [{"object": "embedding", "embedding": [0.6, 0.8], "index": 0}], '
         b'"model": "qwen-test", "usage": {"prompt_tokens": 3, "total_tokens": 3}}'
     ), None),
 }
@@ -220,7 +221,7 @@ def _case_id(endpoint, api, stream):
 @pytest.mark.parametrize("endpoint, api, stream", CASES, ids=[_case_id(*case) for case in CASES])
 def test_route_answers_as_on_main(monkeypatch, tmp_path, caplog, endpoint, api, stream):
     caplog.set_level(logging.INFO, logger="rkllama.request")
-    worker = EmbeddingManager([], "finished") if endpoint == "embed" else ScriptedManager(["a", "b"], "finished")
+    worker = EmbedWorker(vector=(3.0, 4.0)) if endpoint == "embed" else ScriptedManager(["a", "b"], "finished")
     server, wrapped = _route(monkeypatch, tmp_path, worker)
     route, api_path, openai_path = ROUTES[endpoint]
     monkeypatch.setattr(server, "request", FakeRequest(openai_path if api == "openai" else api_path,
@@ -453,6 +454,7 @@ def test_every_embed_route_applies_truncate(monkeypatch, tmp_path, path, field, 
 
 
 VECTOR = (4.0, -3.0, 12.0)
+UNIT_VECTOR = (4 / 13, -3 / 13, 12 / 13)
 V1_AND_EMBED = pytest.mark.parametrize("path", ["/api/embed", "/v1/embeddings"], ids=["ollama", "openai"])
 
 
@@ -465,6 +467,11 @@ def _vectors(server, path):
     return body["embeddings"] if path == "/api/embed" else [item["embedding"] for item in body["data"]]
 
 
+def _close(vector, expected):
+    """pytest.approx does not work with the numpy stub of _route."""
+    return len(vector) == len(expected) and all(math.isclose(*pair, abs_tol=1e-6) for pair in zip(vector, expected))
+
+
 def _error_body(path, message, param):
     if path == "/api/embed":
         return {"error": message}
@@ -473,18 +480,19 @@ def _error_body(path, message, param):
 
 @pytest.mark.parametrize("encoding_format", ["base64", "BASE64"])
 def test_v1_embed_base64_is_little_endian_float32(monkeypatch, tmp_path, encoding_format):
-    vector = (0.10000000149011612, -2.5, 3.0)     # each value is exactly a float32
+    vector = (0.5, -0.5, 0.5, -0.5)     # the length is 1, and each value is exactly a float32
     server, _ = _embed(monkeypatch, tmp_path, "/v1/embeddings", {"input": "a", "encoding_format": encoding_format},
                        vector=vector)
     [encoded] = _vectors(server, "/v1/embeddings")
-    assert struct.unpack("<3f", base64.b64decode(encoded, validate=True)) == vector
+    assert struct.unpack("<4f", base64.b64decode(encoded, validate=True)) == vector
 
 
 @pytest.mark.parametrize("encoding_format", [None, "", "float", "Float"], ids=["null", "empty", "float", "mixed-case"])
 def test_v1_embed_float_is_a_list_of_numbers(monkeypatch, tmp_path, encoding_format):
     server, _ = _embed(monkeypatch, tmp_path, "/v1/embeddings", {"input": "a", "encoding_format": encoding_format},
                        vector=VECTOR)
-    assert _vectors(server, "/v1/embeddings") == [list(VECTOR)]
+    [vector] = _vectors(server, "/v1/embeddings")
+    assert _close(vector, UNIT_VECTOR), vector
 
 
 @pytest.mark.parametrize("text", [{"input": "a"}, {}], ids=["text", "no-text"])
@@ -511,19 +519,20 @@ def test_embed_dimensions_that_are_no_integer_are_400_before_the_load(monkeypatc
 
 
 @pytest.mark.parametrize("dimensions, vector, answer", [
-    (None, VECTOR, VECTOR),
-    (0, VECTOR, VECTOR),
-    (-1, VECTOR, VECTOR),
-    (3, VECTOR, VECTOR),
+    (None, VECTOR, UNIT_VECTOR),
+    (0, VECTOR, UNIT_VECTOR),
+    (-1, VECTOR, UNIT_VECTOR),
+    (3, VECTOR, UNIT_VECTOR),
     (2, VECTOR, (0.8, -0.6)),
     (1, VECTOR, (1.0,)),
     (2, (0.0, 0.0, 5.0), (0.0, 0.0)),
-], ids=["null", "zero", "negative", "full-length", "cut", "cut-to-one", "cut-to-zeros"])
+    (0, (0.0, 0.0), (0.0, 0.0)),
+], ids=["null", "zero", "negative", "full-length", "cut", "cut-to-one", "cut-to-zeros", "zeros"])
 @V1_AND_EMBED
-def test_embed_dimensions_cut_the_vector_and_scale_only_a_cut_one(monkeypatch, tmp_path, path, dimensions, vector,
-                                                                  answer):
+def test_embed_scales_every_vector_after_the_cut_of_dimensions(monkeypatch, tmp_path, path, dimensions, vector, answer):
     server, _ = _embed(monkeypatch, tmp_path, path, {"input": "a", "dimensions": dimensions}, vector=vector)
-    assert _vectors(server, path) == [list(answer)]
+    [vector] = _vectors(server, path)
+    assert _close(vector, answer), vector
 
 
 @V1_AND_EMBED
@@ -544,8 +553,8 @@ def test_embed_dimensions_above_the_length_are_400_after_the_first_vector(monkey
 def test_v1_embed_dimensions_and_base64_apply_to_every_vector(monkeypatch, tmp_path):
     server, _ = _embed(monkeypatch, tmp_path, "/v1/embeddings",
                        {"input": ["a", "b"], "dimensions": 2, "encoding_format": "base64"}, vector=VECTOR)
-    expected = base64.b64encode(struct.pack("<2f", 0.8, -0.6)).decode()
-    assert _vectors(server, "/v1/embeddings") == [expected, expected]
+    vectors = [struct.unpack("<2f", base64.b64decode(vector)) for vector in _vectors(server, "/v1/embeddings")]
+    assert len(vectors) == 2 and all(_close(vector, (0.8, -0.6)) for vector in vectors), vectors
 
 
 @pytest.mark.parametrize("path, fields", [
@@ -557,4 +566,21 @@ def test_v1_embed_dimensions_and_base64_apply_to_every_vector(monkeypatch, tmp_p
 def test_a_route_ignores_the_embed_fields_it_does_not_read(monkeypatch, tmp_path, path, fields):
     """Ollama api/types.go: EmbedRequest has no encoding_format, EmbeddingRequest has neither."""
     server, _ = _embed(monkeypatch, tmp_path, path, fields, vector=VECTOR)
-    assert _vectors(server, path) == [list(VECTOR)]
+    [vector] = _vectors(server, path)
+    assert _close(vector, VECTOR if path == "/api/embeddings" else UNIT_VECTOR), vector
+
+
+@pytest.mark.parametrize("path, fields, status", [
+    ("/api/embed", {"input": "a", "normalize": False}, 400),
+    ("/v1/embeddings", {"input": "a", "normalize": False}, 400),
+    ("/api/embeddings", {"prompt": "a", "normalize": True}, 500),
+], ids=["ollama", "openai", "legacy"])
+def test_the_route_sets_the_scaling_and_refuses_nan_and_inf(monkeypatch, tmp_path, path, fields, status):
+    """``normalize`` is not a field of any route, so the value of the client has no effect."""
+    server, worker = _embed(monkeypatch, tmp_path, path, fields, vector=(3.0, 4.0))
+    assert _vectors(server, path) == [[3.0, 4.0] if path == "/api/embeddings" else [0.6, 0.8]]
+    for value in ("nan", "inf", "-inf"):
+        worker.vector = (3.0, float(value))
+        with pytest.raises(server.ApiError) as info:
+            server.embeddings_ollama()
+        assert (info.value.status, info.value.message) == (status, "embedding contains NaN or Inf values")

@@ -289,6 +289,18 @@ def fit_embed_input(text, tokenizer, context_length, truncate):
     return tokenizer.decode(ids[:fit]), None
 
 
+def l2_norm(vector):
+    """NaN or Inf if ``vector`` has such a value."""
+    return sum(value * value for value in vector) ** 0.5
+
+
+def scaled_to_unit(vector):
+    """``vector`` with an L2 norm of 1. Zeros stay zeros (Ollama server/routes.go, normalize, has the same
+    floor 1e-12)."""
+    norm = max(l2_norm(vector), 1e-12)
+    return [value / norm for value in vector]
+
+
 def _tokenizer_file(source, name):
     """The path of a file of ``source``, a folder or a Hugging Face repository (downloaded if needed).
     None if the file is missing, or if it is not cached and the download failed. Some errors raise, for
@@ -1367,29 +1379,29 @@ class EmbedEndpointHandler(EndpointHandler):
     
     @classmethod
     @_with_loaded_model("embed")
-    def handle_request(cls, model_name, input_text, truncate=True, keep_alive=None, options=None, dimensions=0, _trace=None):
+    def handle_request(cls, model_name, input_text, truncate=True, keep_alive=None, options=None, dimensions=0, normalize=False, _trace=None):
         trace = _trace if _trace is not None else NULL_TRACE
 
         if DEBUG_MODE:
             logger.debug(f"EmbedEndpointHandler: processing request for {model_name}")
 
-        ollama_response, code =  cls.handle_complete(model_name, input_text, options, trace, truncate, dimensions)
+        ollama_response, code =  cls.handle_complete(model_name, input_text, options, trace, truncate, dimensions, normalize)
 
         return ollama_response, code
     
     
     @classmethod
-    def handle_complete(cls, model_name, input_text, options, _trace=None, truncate=True, dimensions=0):
+    def handle_complete(cls, model_name, input_text, options, _trace=None, truncate=True, dimensions=0, normalize=False):
         """Returns (response, 200) with one vector for each text. ``input_text`` is one text or a list
         of texts, which run one after the other. If one text fails, the whole request fails: the
         vectors so far are dropped, and the later texts do not run. A text that is too long with
-        ``truncate`` off, a worker error, a worker timeout and ``dimensions`` above the length of the
-        vector raise ApiError.
+        ``truncate`` off, a worker error, a worker timeout, a vector with NaN or Inf and ``dimensions``
+        above the length of the vector raise ApiError.
 
-        ``dimensions`` above 0 and below the length of the vector cuts each vector to its first
-        ``dimensions`` values and scales the result to an L2 norm of 1 (Ollama server/routes.go,
-        EmbedHandler). Any other accepted value keeps the full vector. Unlike EmbedHandler, this method
-        does not scale a full vector and does not check the sizes that the model was trained for."""
+        ``normalize`` scales each vector to an L2 norm of 1. ``dimensions`` above 0 and below the length
+        of the vector cuts each vector to its first ``dimensions`` values and scales the result again
+        (Ollama server/routes.go, EmbedHandler). Any other accepted value keeps the full vector. Unlike
+        EmbedHandler, this method does not check the sizes that the model was trained for."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         # Without text, only load the model (Ollama server/routes.go, EmbedHandler and
@@ -1463,16 +1475,24 @@ class EmbedEndpointHandler(EndpointHandler):
                 raise ApiError(500, worker_error)
 
             embedding = last_embeddings["embedding"].tolist()
+            # The comparison is false for NaN too
+            if not l2_norm(embedding) < float("inf"):
+                not_finite = "embedding contains NaN or Inf values"
+                trace.set_outcome(ERROR)
+                logger.error(f"Embedding failed for model {model_name}: {not_finite}")
+                if normalize:
+                    # The status of EmbedHandler
+                    raise ApiError(400, not_finite, type="invalid_request_error")
+                raise ApiError(500, not_finite)
+            if normalize:
+                embedding = scaled_to_unit(embedding)
             if dimensions > len(embedding):
                 too_many = f"dimensions {dimensions} exceeds embedding length {len(embedding)}"
                 trace.set_outcome(ERROR)
                 logger.error(f"Rejected embedding request for model {model_name}: {too_many}")
                 raise ApiError(400, too_many, type="invalid_request_error", param="dimensions")
             if 0 < dimensions < len(embedding):
-                embedding = embedding[:dimensions]
-                # Ollama server/routes.go, normalize, has the same floor 1e-12
-                norm = max(sum(value * value for value in embedding) ** 0.5, 1e-12)
-                embedding = [value / norm for value in embedding]
+                embedding = scaled_to_unit(embedding[:dimensions])
 
             all_embeddings.append(embedding)
         
