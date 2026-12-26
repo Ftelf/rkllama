@@ -224,3 +224,19 @@ def test_a_command_without_a_server_names_the_command_that_starts_it(client, mon
     out = capsys.readouterr().out
     assert "Server not started" in out
     assert "rkllama_server" in out
+
+
+def test_an_unknown_size_and_quantization_is_shown_as_a_question_mark(client, monkeypatch, capsys):
+    details = {"parameter_size": "", "quantization_level": ""}
+    _record_calls(monkeypatch, client, "get", FakeResponse(body={"models": [{"name": "m", "details": details}]}))
+    _record_calls(monkeypatch, client, "post", FakeResponse(body={
+        "name": "m", "details": details, "parameters": "", "size": 1, "model_info": {"general.size_label": ""}}))
+    client.list_running_models()
+    running = capsys.readouterr().out
+    client.show_model_info("m")
+    shown = capsys.readouterr().out
+    for out, labels in ((running, ("Parameter size", "Quantization")),
+                        (shown, ("Parameter size", "Quantization", "general.size_label"))):
+        lines = client.re.sub(r"\033\[[0-9;]*m", "", out).splitlines()
+        for label in labels:
+            assert [line.strip("│").split() for line in lines if label in line] == [label.split() + ["?"]]

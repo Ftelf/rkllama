@@ -343,7 +343,7 @@ If the download failed, send the request again. If `tokenizer.json` is missing, 
 - `expires_at`, `loaded_at` and `last_call` are RFC 3339 times with the UTC offset of the server. `loaded_at`, `last_call`, `base_domain_id` and `loaded_by` are rkllama fields.
 - `size_vram` always equals `size`. The NPU uses the system memory, so there is no separate value to report. For a `.gguf` model, rkllama does not know which part of the model runs on the NPU.
 - `digest` is always an empty string. The commands `ollama ps` and `ollama list` of Ollama v0.40.21 read its first 12 characters, so they do not work with rkllama while a model is listed.
-- For an RKNN model, `parameter_size` and `quantization_level` are `"Unknown"`.
+- `parameter_size` and `quantization_level` are `""` if rkllama does not know the value, also in `/api/tags` and `/api/show`. It never knows them for an RKNN model.
 
 ## Fields of the embed routes
 
