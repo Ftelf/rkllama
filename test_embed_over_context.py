@@ -8,6 +8,7 @@ import pytest
 from test_client_drop import READ_TIMEOUT, _recv, _start_worker, env  # noqa: F401  (env: fixture)
 from test_embed_timeout import FakeVector, ScriptedEmbeddingManager, sm  # noqa: F401  (sm: fixture)
 from test_request_abort import _reader, _worker_lines
+from test_request_log import one_start_and_one_end
 from test_tool_calls import answer_of, embed_route_answer
 
 CONTEXT = 12
@@ -110,7 +111,8 @@ def test_each_too_long_entry_of_a_list_is_cut_on_its_own(handler):
 
 @pytest.mark.parametrize("openai", [False, True], ids=["ollama", "openai"])
 @pytest.mark.parametrize("failing", [0, 1], ids=["first-entry", "later-entry"])
-def test_a_worker_error_fails_the_whole_request_without_vectors(handler, openai, failing):
+def test_a_worker_error_fails_the_whole_request_without_vectors(handler, caplog, openai, failing):
+    caplog.set_level(logging.INFO, logger="rkllama.request")
     manager = ContextManager(2, errors={failing})
     _, code, body = embed(handler, manager, [words(3, "a"), words(3, "b")], openai=openai)
     assert code == 500
@@ -118,6 +120,28 @@ def test_a_worker_error_fails_the_whole_request_without_vectors(handler, openai,
     message = body["error"]["message"] if openai else body["error"]
     assert "the runtime returned no embedding" in message
     assert manager.sent == [words(3, "a"), words(3, "b")][:failing + 1], "the entries after the failure must not be sent"
+    _, end = one_start_and_one_end(caplog)
+    assert (end["outcome"], end["tokens"]) == ("error", str(3 * failing))
+
+
+@pytest.mark.parametrize("context_length", [MARGIN, MARGIN - 1], ids=["zero-tokens", "below-zero"])
+@pytest.mark.parametrize("truncate", [True, False], ids=["on", "off"])
+def test_a_context_without_room_for_one_token_answers_400_and_sends_nothing(handler, monkeypatch, truncate, context_length):
+    monkeypatch.setattr(ContextManager, "loaded_context_length", lambda self, model_name: context_length)
+    manager = ContextManager(2)
+    _, code, body = embed(handler, manager, ["", "one"], truncate=truncate)
+    assert (code, manager.sent) == (400, [])
+    assert f"context length of {context_length} tokens" in body["error"]
+
+    _, code, _ = embed(handler, manager, [""], truncate=truncate)
+    assert (code, manager.sent) == (200, [""]), "a text without tokens fits"
+
+
+def test_a_context_with_room_for_one_token_cuts_to_it(handler, monkeypatch):
+    monkeypatch.setattr(ContextManager, "loaded_context_length", lambda self, model_name: MARGIN + 1)
+    manager = ContextManager(1)
+    _, code, _ = embed(handler, manager, "one two")
+    assert (code, manager.sent) == (200, ["one"])
 
 
 def test_without_a_tokenizer_the_input_is_sent_unchanged(handler, monkeypatch):

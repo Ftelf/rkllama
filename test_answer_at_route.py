@@ -435,7 +435,7 @@ def test_legacy_embed_reads_the_prompt_and_answers_only_its_vector(monkeypatch, 
 
 @pytest.mark.parametrize("path, field", [("/api/embed", "input"), ("/api/embeddings", "prompt"),
                                          ("/v1/embeddings", "input")], ids=["ollama", "legacy", "openai"])
-@pytest.mark.parametrize("truncate", [{}, {"truncate": False}], ids=["default", "off"])
+@pytest.mark.parametrize("truncate", [{}, {"truncate": None}, {"truncate": False}], ids=["default", "null", "off"])
 def test_every_embed_route_applies_truncate(monkeypatch, tmp_path, path, field, truncate):
     server, worker = _embed(monkeypatch, tmp_path, path, {field: "a b", **truncate}, context_length=3)
     # sys.modules has a stub of server_utils with the real handler classes (_route). The constant is in
@@ -443,7 +443,7 @@ def test_every_embed_route_applies_truncate(monkeypatch, tmp_path, path, field, 
     handler = sys.modules["rkllama.api.server_utils"].EmbedEndpointHandler
     monkeypatch.setitem(handler.handle_complete.__func__.__globals__, "EMBED_TEMPLATE_MARGIN", 2)
     monkeypatch.setattr(handler, "get_tokenizer", staticmethod(lambda model_name: WordTokenizer()))
-    if not truncate:
+    if truncate.get("truncate") is None:
         status, _, _, _ = _answer(server.embeddings_ollama())
         assert (status, worker.texts) == (200, ["a"])
         return
@@ -451,6 +451,16 @@ def test_every_embed_route_applies_truncate(monkeypatch, tmp_path, path, field, 
         server.embeddings_ollama()
     assert (info.value.status, worker.texts) == (400, [])
     assert "2 tokens" in info.value.message
+
+
+@pytest.mark.parametrize("path, field", [("/api/embed", "input"), ("/api/embeddings", "prompt"),
+                                         ("/v1/embeddings", "input")], ids=["ollama", "legacy", "openai"])
+def test_embed_truncate_that_is_no_boolean_is_400_before_the_load(monkeypatch, tmp_path, path, field):
+    server, worker = _embed(monkeypatch, tmp_path, path, {})
+    for truncate in ("false", 0, 1, []):
+        monkeypatch.setattr(server, "request", FakeRequest(path, {"model": MODEL, field: "a", "truncate": truncate}))
+        _assert_400_before_the_load(monkeypatch, server, worker,
+                                    _error_body(path, "truncate must be a boolean", "truncate"), "truncate")
 
 
 VECTOR = (4.0, -3.0, 12.0)
@@ -473,7 +483,7 @@ def _close(vector, expected):
 
 
 def _error_body(path, message, param):
-    if path == "/api/embed":
+    if not path.startswith("/v1/"):
         return {"error": message}
     return {"error": {"message": message, "type": "invalid_request_error", "param": param, "code": None}}
 
@@ -518,16 +528,25 @@ def test_embed_dimensions_that_are_no_integer_are_400_before_the_load(monkeypatc
                                 _error_body(path, "dimensions must be an integer", "dimensions"), "dimensions")
 
 
+@V1_AND_EMBED
+def test_embed_dimensions_outside_64_bits_are_400_before_the_load(monkeypatch, tmp_path, path):
+    server, worker = _embed(monkeypatch, tmp_path, path, {})
+    for dimensions in (2 ** 63, -2 ** 63 - 1):
+        monkeypatch.setattr(server, "request", FakeRequest(path, {"model": MODEL, "input": "a", "dimensions": dimensions}))
+        _assert_400_before_the_load(monkeypatch, server, worker,
+                                    _error_body(path, "dimensions must fit into 64 bits", "dimensions"), "dimensions")
+
+
 @pytest.mark.parametrize("dimensions, vector, answer", [
     (None, VECTOR, UNIT_VECTOR),
     (0, VECTOR, UNIT_VECTOR),
-    (-1, VECTOR, UNIT_VECTOR),
+    (-2 ** 63, VECTOR, UNIT_VECTOR),
     (3, VECTOR, UNIT_VECTOR),
     (2, VECTOR, (0.8, -0.6)),
     (1, VECTOR, (1.0,)),
     (2, (0.0, 0.0, 5.0), (0.0, 0.0)),
     (0, (0.0, 0.0), (0.0, 0.0)),
-], ids=["null", "zero", "negative", "full-length", "cut", "cut-to-one", "cut-to-zeros", "zeros"])
+], ids=["null", "zero", "lowest", "full-length", "cut", "cut-to-one", "cut-to-zeros", "zeros"])
 @V1_AND_EMBED
 def test_embed_scales_every_vector_after_the_cut_of_dimensions(monkeypatch, tmp_path, path, dimensions, vector, answer):
     server, _ = _embed(monkeypatch, tmp_path, path, {"input": "a", "dimensions": dimensions}, vector=vector)
@@ -538,15 +557,16 @@ def test_embed_scales_every_vector_after_the_cut_of_dimensions(monkeypatch, tmp_
 @V1_AND_EMBED
 def test_embed_dimensions_above_the_length_are_400_after_the_first_vector(monkeypatch, tmp_path, caplog, path):
     caplog.set_level(logging.INFO, logger="rkllama.request")
-    server, worker = _embed(monkeypatch, tmp_path, path, {"input": ["a", "b"], "dimensions": 4}, vector=VECTOR)
+    server, worker = _embed(monkeypatch, tmp_path, path, {"input": ["a", "b"], "dimensions": 2 ** 63 - 1},
+                            vector=VECTOR)
     with pytest.raises(server.ApiError) as info:
         server.embeddings_ollama()
     response, status = server.handle_api_error(info.value)
-    message = "dimensions 4 exceeds embedding length 3"
+    message = "dimensions 9223372036854775807 exceeds embedding length 3"
     assert (status, json.loads(response.response)) == (400, _error_body(path, message, "dimensions"))
     assert (worker.texts, worker.ended) == (["a"], 1)
     _, end = one_start_and_one_end(caplog)
-    assert end["outcome"] == "error"
+    assert (end["outcome"], end["tokens"]) == ("error", "3")
     assert [record.levelname for record in caplog.records if message in record.getMessage()] == ["ERROR"]
 
 
@@ -575,12 +595,18 @@ def test_a_route_ignores_the_embed_fields_it_does_not_read(monkeypatch, tmp_path
     ("/v1/embeddings", {"input": "a", "normalize": False}, 400),
     ("/api/embeddings", {"prompt": "a", "normalize": True}, 500),
 ], ids=["ollama", "openai", "legacy"])
-def test_the_route_sets_the_scaling_and_refuses_nan_and_inf(monkeypatch, tmp_path, path, fields, status):
+def test_the_route_sets_the_scaling_and_refuses_nan_and_inf(monkeypatch, tmp_path, caplog, path, fields, status):
     """``normalize`` is not a field of any route, so the value of the client has no effect."""
+    caplog.set_level(logging.INFO, logger="rkllama.request")
     server, worker = _embed(monkeypatch, tmp_path, path, fields, vector=(3.0, 4.0))
     assert _vectors(server, path) == [[3.0, 4.0] if path == "/api/embeddings" else [0.6, 0.8]]
     for value in ("nan", "inf", "-inf"):
         worker.vector = (3.0, float(value))
+        caplog.clear()
         with pytest.raises(server.ApiError) as info:
             server.embeddings_ollama()
-        assert (info.value.status, info.value.message) == (status, "embedding contains NaN or Inf values")
+        response, code = server.handle_api_error(info.value)
+        message = "embedding contains NaN or Inf values"
+        assert (code, json.loads(response.response)) == (status, _error_body(path, message, None))
+        _, end = one_start_and_one_end(caplog)
+        assert (end["outcome"], end["tokens"]) == ("error", "3")

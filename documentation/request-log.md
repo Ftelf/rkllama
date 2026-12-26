@@ -1,6 +1,6 @@
 # Reading the server log: the life of one request
 
-Every request to an RKLLM model (`/api/chat`, `/api/generate`, `/api/embed` and their `/v1` forms) writes one **start** line and one **end** line at INFO level, with the same short random id (8 hex characters):
+Every request to an RKLLM model (`/api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings` and the `/v1` forms) writes one **start** line and one **end** line at INFO level, with the same short random id (8 hex characters):
 
 ```
 rkllama.request - INFO - request 3fa9c21e start endpoint=chat api=ollama model=qwen2.5:3b
@@ -19,7 +19,7 @@ Only categories, numbers and the model name are logged. Prompt text, answer text
 | `aborted` | the worker reported empty stats although this request did not time out. A request's timeout aborts only its own run (issue #37), so this is not expected; an unverified possible cause is a run that reports all-zero stats by itself (e.g. a prompt-cache hit) |
 | `timed out` | no worker message within `max_seconds_waiting_worker_response`. `tokens` is what was read before the timeout: the answer tokens of a generate or chat, or the input tokens of the entries an embed request had already embedded; `0` when nothing was read. The timeout itself is never counted |
 | `worker dead` | the worker process exited or closed the pipe without a result |
-| `error` | anything else: the worker reported an error, the model directory does not exist or has no model file (HTTP 404), the model could not be loaded (HTTP 500/503), the prompt was longer than the context (HTTP 400), `dimensions` of an embed request was above the length of the vector (HTTP 400), an exception in the handler |
+| `error` | anything else: the worker reported an error, the model directory does not exist or has no model file (HTTP 404), the model could not be loaded (HTTP 500/503), the prompt was longer than the context (HTTP 400), an embed request that the context has no room for or that `truncate` does not allow to cut (HTTP 400), `dimensions` of an embed request was above the length of the vector (HTTP 400), a vector with NaN or Inf (HTTP 400, on `/api/embeddings` HTTP 500), an exception in the handler |
 
 After `tokens`, the end line of a chat or generate request has four more fields from the worker's own stats:
 
@@ -30,7 +30,7 @@ After `tokens`, the end line of a chat or generate request has four more fields 
 
 The fields are absent if the worker sent no stats (an error, a timeout, a client that left, an aborted run), if the request only loaded the model, and on embed requests. `duration_ms` is the whole request, with the load of the model and the wait in the queue.
 
-`tokens=-` means the count is really unknown (for example a worker error or a dead worker).
+`tokens=-` means that the count is not known, for example if the model could not be loaded or the worker of a chat request died before the first token. An embed request that fails in or after a run shows the input tokens of the texts that were embedded, `0` if none.
 
 ## Following one id
 

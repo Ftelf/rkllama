@@ -1473,7 +1473,7 @@ def embeddings_ollama():
     return EmbedEndpointHandler.handle_request(
         model_name=model_name,
         input_text=data['input'],
-        truncate=data.get('truncate', True),
+        truncate=data['truncate'],
         dimensions=data['dimensions'],
         normalize=data['normalize'],
         keep_alive=data.get('keep_alive', False),
@@ -1737,13 +1737,26 @@ def _prompt_text(data):
 
 def _embed_dimensions(data):
     """The `dimensions` of an embed request, 0 (the full vector) if it is missing or null. Raises
-    ApiError 400 if it is not an integer (Ollama api/types.go, EmbedRequest)."""
+    ApiError 400 if it is not an integer of 64 bits (Ollama api/types.go, EmbedRequest)."""
     dimensions = data.get("dimensions")
     if dimensions is None:
         return 0
     if type(dimensions) is not int:
         raise ApiError(400, "dimensions must be an integer", type="invalid_request_error", param="dimensions")
+    if not -2 ** 63 <= dimensions < 2 ** 63:
+        raise ApiError(400, "dimensions must fit into 64 bits", type="invalid_request_error", param="dimensions")
     return dimensions
+
+
+def _embed_truncate(data):
+    """The `truncate` of an embed request, True if it is missing or null. Raises ApiError 400 if it is
+    not a boolean (Ollama api/types.go, EmbedRequest)."""
+    truncate = data.get("truncate")
+    if truncate is None:
+        return True
+    if not isinstance(truncate, bool):
+        raise ApiError(400, "truncate must be a boolean", type="invalid_request_error", param="truncate")
+    return truncate
 
 
 def _embed_encoding_format(data):
@@ -1873,7 +1886,8 @@ def _chat_completions_to_rkllm(data, model_name):
 
 
 def _embed_to_rkllm(data, model_name):
-    return Exchange(dict(data, dimensions=_embed_dimensions(data), normalize=True, input=_embed_text(data)))
+    return Exchange(dict(data, dimensions=_embed_dimensions(data), truncate=_embed_truncate(data), normalize=True,
+                         input=_embed_text(data)))
 
 
 def _legacy_embed_to_rkllm(data, model_name):
@@ -1885,12 +1899,14 @@ def _legacy_embed_to_rkllm(data, model_name):
 
     # /api/embeddings has no dimensions field (Ollama api/types.go, EmbeddingRequest) and does not scale
     # the vector (server/routes.go, EmbeddingsHandler)
-    return Exchange(dict(data, dimensions=0, normalize=False, input=_prompt_text(data)), answer=answer)
+    return Exchange(dict(data, dimensions=0, truncate=_embed_truncate(data), normalize=False, input=_prompt_text(data)),
+                    answer=answer)
 
 
 def _embeddings_to_rkllm(data, model_name):
     dimensions = _embed_dimensions(data)
     encoding_format = _embed_encoding_format(data)
+    truncate = _embed_truncate(data)
     text = _embed_text(data)
     # "" is one empty text. Missing, null and [] are an error (Ollama middleware/openai.go,
     # EmbeddingsMiddleware)
@@ -1903,7 +1919,7 @@ def _embeddings_to_rkllm(data, model_name):
         response, code = result
         return handle_ollama_embedding_response(response, encoding_format), code
 
-    return Exchange(dict(data, dimensions=dimensions, normalize=True, input=text), answer=answer)
+    return Exchange(dict(data, dimensions=dimensions, truncate=truncate, normalize=True, input=text), answer=answer)
 
 
 # llama-server takes the fields of OpenAI
