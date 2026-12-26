@@ -641,7 +641,8 @@ class EndpointHandler:
             role = msg.get("role", "")
             if role.lower() in ("system", "user"):
                 content = msg.get("content", "")
-                parts.append(f"{role}:{content}")
+                # Without the colon, a list of texts has another name than a text that looks like it
+                parts.append(f"{role}{content}" if isinstance(content, list) else f"{role}:{content}")
 
         base_string = "|".join(parts)
 
@@ -755,7 +756,10 @@ class ChatEndpointHandler(EndpointHandler):
             if format_instruction:
                 for i in range(len(messages) - 1, -1, -1):
                     if messages[i]["role"] == "user":
-                        messages[i]["content"] += format_instruction
+                        if isinstance(messages[i]["content"], list):
+                            messages[i]["content"][-1] += format_instruction
+                        else:
+                            messages[i]["content"] += format_instruction
                         break
         
         

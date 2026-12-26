@@ -9,11 +9,12 @@ import copy
 import functools
 import itertools
 import json
+import sys
 
 import pytest
 
 import test_answer_at_route
-from test_empty_prompt import LOADED, _client
+from test_empty_prompt import LOADED, MODEL, _client
 from test_thinking_output import FakeTokenizer
 
 CHAT, V1, GENERATE, COMPLETIONS = "/api/chat", "/v1/chat/completions", "/api/generate", "/v1/completions"
@@ -66,7 +67,7 @@ def ask(monkeypatch, tmp_path):
         assert status == 200, (body, text)
         return sent[0]
 
-    ask.prompt = prompt
+    ask.prompt, ask.sent = prompt, sent
     return ask
 
 
@@ -149,16 +150,19 @@ def test_a_wrong_type_is_400_before_any_load_or_unload(ask):
      "<assistant>a<assistant>b[reasoning_content][tool_calls]"),
     ([{"role": "assistant", "content": texts("a", "b"), "reasoning": "R"}], "<assistant>a<assistant>b"),
     ([{"role": "assistant", "content": texts("a"), "reasoning": "R"}], "<assistant>a"),
-    ([{"role": "assistant", "content": [*texts("a"), IMAGE, *texts("b")]}], "<assistant>ab"),
+    ([{"role": "assistant", "content": texts("a"), "tool_calls": [], "reasoning": "R"}], "<assistant>a"),
     ([{"role": "assistant", "content": "a", "reasoning": "R"}], "<assistant>a[reasoning_content]"),
     ([{"role": "tool", "content": texts("a", "b"), "tool_call_id": "a"}], "<tool>ab[tool_call_id]"),
     ([USER, {"role": "system", "content": texts("a", "", "b")}, {"role": "developer", "content": texts("c", "d")}],
      "<system>a\n\nb\n\nc\n\nd<user>U"),
-    ([USER, {"role": "user", "content": []}, {"role": "tool", "content": []}], "<user>U"),
+    ([USER, {"role": "user", "content": []}, {"role": "tool", "content": []},
+      {"role": "assistant", "content": [], "tool_calls": []}], "<user>U"),
+    ([{"role": "Tool", "content": texts("a", "b"), "tool_call_id": "a"}, {"role": "Tool", "content": [], "name": "f"}],
+     "<Tool>ab[tool_call_id]<Tool>"),
     ([{"role": "assistant", "content": [], "tool_calls": [CALL], "reasoning": "R"},
       {"role": "tool", "content": [], "tool_call_id": "a"}, {"role": "tool", "content": [], "name": "f"}],
      "<assistant>[reasoning_content][tool_calls]<tool>[tool_call_id]<tool>"),
-], ids=["user", "assistant-calls", "assistant", "one-part", "assistant-image", "text", "tool", "system", "empty-list", "empty-list-kept"])
+], ids=["user", "assistant-calls", "assistant", "one-part", "one-part-no-calls", "text", "tool", "system", "empty-list", "capital-tool", "empty-list-kept"])
 def test_the_text_parts_of_a_v1_message_become_turns_as_in_ollama(ask, messages, expected):
     assert ask.prompt(V1, {"messages": messages})[0] == expected
 
@@ -172,11 +176,24 @@ def test_the_prompt_cache_name_counts_the_messages_of_the_client(ask):
     turn = name(parts)
     assert turn[1] == 1
     assert name(parts, {"role": "assistant", "content": texts("c", "d")}, USER) == (turn[0], 3)
-    assert name({"role": "user", "content": texts("a", "c")})[0] != turn[0]
+    for other in (texts("a", "c"), "ab", "['a', 'b']"):
+        assert name({"role": "user", "content": other})[0] != turn[0], other
     assert name({"role": "system", "content": texts("a", "b")}, parts)[1] == 2
 
 
-def test_an_image_part_is_an_object_or_a_string_and_leaves_the_text_unchanged(ask):
+def test_the_format_instruction_goes_to_the_last_text_of_a_list(ask):
+    def prompt(content):
+        ask.sent.clear()
+        ChatEndpointHandler = sys.modules["rkllama.api.server_utils"].ChatEndpointHandler
+        ChatEndpointHandler.handle_request(model_name=MODEL, messages=[{"role": "user", "content": content}], stream=False,
+                                           format_spec="json", options={}, api="ollama")
+        return ask.sent[0][0]
+
+    assert "JSON" in prompt("b")
+    assert prompt(["a", "b"]) == "<user>a" + prompt("b")
+
+
+def test_an_image_part_is_an_object_or_a_string_and_leaves_the_text_unchanged(ask, caplog):
     for image in (IMAGE, {"type": "image_url", "image_url": "QUJD"}):
         for messages, expected in (
                 ([{"role": "user", "content": [image]}], "<user><image>"),
@@ -188,6 +205,13 @@ def test_an_image_part_is_an_object_or_a_string_and_leaves_the_text_unchanged(as
         for images in ([image], image):
             prompt, _, images = ask.prompt(COMPLETIONS, {"prompt": "P", "images": images})
             assert (prompt, images) == ("<user><image>P", ["QUJD"])
+    assert "Dropped" not in caplog.text
+
+
+def test_an_image_in_an_assistant_message_is_dropped_with_a_warning(ask, caplog):
+    message = {"role": "assistant", "content": [*texts("a"), IMAGE, *texts("b")]}
+    assert ask.prompt(V1, {"messages": [message]})[::2] == ("<assistant>ab", None)
+    assert "Dropped 1 image parts of a chat: only the images of user messages are read" in caplog.text
 
 
 def test_a_v1_chat_that_has_no_message_after_the_conversion_only_loads_the_model(ask):
