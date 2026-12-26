@@ -128,22 +128,8 @@ def _default_system(model_name):
 
 def _join_system(contents):
     """Join the system prompts of a chat to one, because a chat template can refuse a system message
-    that is not the first message (Qwen3.5 does). Prompts without text are left out. If only one has
-    text, it keeps its form, for example a list of text parts. If none has text, the last one is
-    returned."""
-    def texts(content):
-        if isinstance(content, list):
-            return [part["text"] for part in content if isinstance(part, dict) and part.get("text")]
-        return [content] if content else []
-
-    filled = [content for content in contents if texts(content)]
-    if len(filled) < 2:
-        return filled[0] if filled else contents[-1]
-    dropped = [part for content in filled if isinstance(content, list) for part in content
-               if not (isinstance(part, dict) and "text" in part)]
-    if dropped:
-        logger.warning(f"Dropped {len(dropped)} parts without text from the system messages of a chat")
-    return "\n\n".join(str(text) for content in filled for text in texts(content))
+    that is not the first message (Qwen3.5 does). Empty ones are left out."""
+    return "\n\n".join(content for content in contents if content)
 
 
 def _fits_modelfile(value):
@@ -1932,6 +1918,20 @@ def _completions_to_rkllm(data, model_name):
                     answer=lambda answer: openai_answer(answer, stream, is_chat=False, include_usage=include_usage))
 
 
+def _check_content_parts(parts):
+    """Raises ApiError 400 if a part of a /v1 message is not a text or an image (Ollama
+    openai/openai.go, FromChatRequest). Unlike in Ollama, audio is an error too."""
+    for part in parts:
+        kind = part.get("type") if isinstance(part, dict) else None
+        if kind == "input_audio":
+            raise ApiError(400, "rkllama does not support audio in a chat", type="invalid_request_error", param="messages")
+        value = part.get(kind) if kind in ("text", "image_url") else None
+        if kind == "image_url" and isinstance(value, dict):
+            value = value.get("url")
+        if not isinstance(value, str):
+            raise ApiError(400, "invalid message format", type="invalid_request_error", param="messages")
+
+
 def _parse_tool_call_arguments(messages):
     """Changes the arguments of each tool call in ``messages`` in place from a string that holds JSON
     to an object, as Ollama does (openai/openai.go, FromCompletionToolCall). Unlike in Ollama,
@@ -1966,12 +1966,14 @@ def _chat_completions_to_rkllm(data, model_name):
         if not isinstance(message.get('reasoning'), (str, type(None))):
             raise ApiError(400, "reasoning must be a string", type="invalid_request_error", param="messages")
         # The content is only optional if the message has tool calls, also an empty list of them
-        # (Ollama openai/openai.go, FromChatRequest). An object is not checked: the converter reads
-        # one image part from it
+        # (Ollama openai/openai.go, FromChatRequest)
         content = message.get('content')
-        if not isinstance(content, (str, list, dict)):
+        if isinstance(content, list):
+            _check_content_parts(content)
+        elif not isinstance(content, str):
             if message.get('tool_calls') is None:
-                kind = {type(None): "<nil>", bool: "bool"}.get(type(content), "float64")
+                # The names of the Go types
+                kind = {type(None): "<nil>", bool: "bool", dict: "map[string]interface {}"}.get(type(content), "float64")
                 raise ApiError(400, f"invalid message content type: {kind}", type="invalid_request_error", param="messages")
             message['content'] = ""
     _parse_tool_call_arguments(messages)

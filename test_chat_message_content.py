@@ -2,8 +2,8 @@
 generate request.
 
 On /api, a missing or null field is an empty one, and any other wrong type is a 400 (Ollama
-api/types.go, Message and GenerateRequest). On /v1, a message needs a content if it has no tool calls
-(openai/openai.go, FromChatRequest).
+api/types.go, Message and GenerateRequest). On /v1, a message needs a content if it has no tool calls,
+and the content can be a list of parts (openai/openai.go, FromChatRequest).
 """
 import copy
 import functools
@@ -14,20 +14,27 @@ import pytest
 
 import test_answer_at_route
 from test_empty_prompt import LOADED, _client
-from test_modelfile_system_default import _handler_kwargs, server  # noqa: F401
 from test_thinking_output import FakeTokenizer
 
-CHAT, V1, GENERATE = "/api/chat", "/v1/chat/completions", "/api/generate"
+CHAT, V1, GENERATE, COMPLETIONS = "/api/chat", "/v1/chat/completions", "/api/generate", "/v1/completions"
 USER = {"role": "user", "content": "U"}
 CALL = {"id": "a", "type": "function", "function": {"name": "f", "arguments": {}}}
+IMAGE = {"type": "image_url", "image_url": {"url": "QUJD"}}
+SHOWN_FIELDS = ("reasoning_content", "tool_calls", "tool_call_id")
+
+
+def texts(*values):
+    return [{"type": "text", "text": value} for value in values]
 
 
 class ConcatenatingTokenizer(FakeTokenizer):
-    """The chat template adds the role and the content to a text, like that of TinyLlama."""
+    """The chat template adds the role and the content to a text, like that of TinyLlama. After the
+    content come the names of the SHOWN_FIELDS that the message has."""
     chat_template = "{{ messages }}"
 
     def apply_chat_template(self, messages, **kwargs):
-        return "".join("<" + message["role"] + ">" + message["content"] for message in messages)
+        return "".join("<" + message["role"] + ">" + message["content"]
+                       + "".join(f"[{field}]" for field in SHOWN_FIELDS if message.get(field)) for message in messages)
 
     def __call__(self, text, **kwargs):
         return {"input_ids": list(text.encode())}
@@ -76,7 +83,7 @@ def test_a_missing_or_null_content_gives_the_prompt_of_an_empty_text(ask, path, 
         assert ("JSON" in empty[0]) is (role == "user" and "format" in extra)
         assert [prompt({"content": None}), prompt({})] == [empty, empty], (role, calls)
         if path == V1:
-            assert prompt({"content": 5}) == empty, (role, calls)
+            assert [prompt({"content": 5}), prompt({"content": IMAGE})] == [empty, empty], (role, calls)
 
 
 def test_a_null_role_or_null_images_are_like_a_missing_field(ask):
@@ -114,8 +121,15 @@ def _wrong_requests():
     for message in ({"role": "user"}, {"role": "user", "content": None},
                     {"role": "assistant", "content": None, "tool_calls": None}):
         yield V1, "invalid message content type: <nil>", {"messages": [USER, message]}
-    for content, kind in ((5, "float64"), (0.5, "float64"), (False, "bool")):
+    for content, kind in ((5, "float64"), (0.5, "float64"), (False, "bool"), (IMAGE, "map[string]interface {}")):
         yield V1, f"invalid message content type: {kind}", {"messages": [{"role": "user", "content": content}]}
+    audio = {"type": "input_audio", "input_audio": {"data": "QUJD", "format": "wav"}}
+    for part in ("a", None, {}, {"text": "a"}, {"type": "text"}, {"type": "text", "text": 5}, {"type": "file", "file": {}},
+                 {"type": "image_url"}, {"type": "image_url", "image_url": None},
+                 {"type": "image_url", "image_url": {"url": 5}}, audio):
+        message = "rkllama does not support audio in a chat" if part is audio else "invalid message format"
+        for role, content in (("user", [part]), ("user", [IMAGE, part]), ("system", texts("a") + [part])):
+            yield V1, message, {"messages": [USER, {"role": role, "content": content}]}
 
 
 def test_a_wrong_type_is_400_before_any_load_or_unload(ask):
@@ -129,15 +143,57 @@ def test_a_wrong_type_is_400_before_any_load_or_unload(ask):
     assert ask.manager.events == LOADED
 
 
-def test_a_v1_content_that_is_a_list_reaches_the_handler_unchanged(server, monkeypatch):
-    for content in ([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}], []):
-        for calls in ({}, {"tool_calls": [CALL]}):
-            message = {"role": "assistant", "content": content, **calls}
-            handler = _handler_kwargs(server, monkeypatch, V1, {"messages": [USER, copy.deepcopy(message)]})
-            assert handler["messages"] == [USER, message]
+@pytest.mark.parametrize("messages, expected", [
+    ([{"role": "user", "content": texts("a", "b")}], "<user>a<user>b"),
+    ([{"role": "assistant", "content": texts("a", "b"), "tool_calls": [CALL], "reasoning": "R"}],
+     "<assistant>a<assistant>b[reasoning_content][tool_calls]"),
+    ([{"role": "assistant", "content": texts("a", "b"), "reasoning": "R"}], "<assistant>a<assistant>b"),
+    ([{"role": "assistant", "content": texts("a"), "reasoning": "R"}], "<assistant>a"),
+    ([{"role": "assistant", "content": [*texts("a"), IMAGE, *texts("b")]}], "<assistant>ab"),
+    ([{"role": "assistant", "content": "a", "reasoning": "R"}], "<assistant>a[reasoning_content]"),
+    ([{"role": "tool", "content": texts("a", "b"), "tool_call_id": "a"}], "<tool>ab[tool_call_id]"),
+    ([USER, {"role": "system", "content": texts("a", "", "b")}, {"role": "developer", "content": texts("c", "d")}],
+     "<system>a\n\nb\n\nc\n\nd<user>U"),
+    ([USER, {"role": "user", "content": []}, {"role": "tool", "content": []}], "<user>U"),
+    ([{"role": "assistant", "content": [], "tool_calls": [CALL], "reasoning": "R"},
+      {"role": "tool", "content": [], "tool_call_id": "a"}, {"role": "tool", "content": [], "name": "f"}],
+     "<assistant>[reasoning_content][tool_calls]<tool>[tool_call_id]<tool>"),
+], ids=["user", "assistant-calls", "assistant", "one-part", "assistant-image", "text", "tool", "system", "empty-list", "empty-list-kept"])
+def test_the_text_parts_of_a_v1_message_become_turns_as_in_ollama(ask, messages, expected):
+    assert ask.prompt(V1, {"messages": messages})[0] == expected
 
 
-def test_a_v1_content_that_is_one_image_part_still_gives_the_image(ask):
-    content = {"type": "image_url", "image_url": {"url": "QUJD"}}
-    prompt, _, images = ask.prompt(V1, {"messages": [{"role": "user", "content": content}]})
-    assert (prompt, images) == ("<user><image>", ["QUJD"])
+def test_the_prompt_cache_name_counts_the_messages_of_the_client(ask):
+    def name(*messages):
+        digest, count = ask.prompt(V1, {"messages": list(messages)})[1].rsplit("_", 1)
+        return digest, int(count)
+
+    parts = {"role": "user", "content": texts("a", "b")}
+    turn = name(parts)
+    assert turn[1] == 1
+    assert name(parts, {"role": "assistant", "content": texts("c", "d")}, USER) == (turn[0], 3)
+    assert name({"role": "user", "content": texts("a", "c")})[0] != turn[0]
+    assert name({"role": "system", "content": texts("a", "b")}, parts)[1] == 2
+
+
+def test_an_image_part_is_an_object_or_a_string_and_leaves_the_text_unchanged(ask):
+    for image in (IMAGE, {"type": "image_url", "image_url": "QUJD"}):
+        for messages, expected in (
+                ([{"role": "user", "content": [image]}], "<user><image>"),
+                ([{"role": "user", "content": [*texts("One\n"), image, *texts("two")]}], "<user><image>One\ntwo"),
+                ([{"role": "user", "content": [image]}, {"role": "user", "content": texts("a", "b")}],
+                 "<user><user><image>a<user>b")):
+            prompt, _, images = ask.prompt(V1, {"messages": messages})
+            assert (prompt, images) == (expected, ["QUJD"])
+        for images in ([image], image):
+            prompt, _, images = ask.prompt(COMPLETIONS, {"prompt": "P", "images": images})
+            assert (prompt, images) == ("<user><image>P", ["QUJD"])
+
+
+def test_a_v1_chat_that_has_no_message_after_the_conversion_only_loads_the_model(ask):
+    for stream in (False, True):
+        ask.manager.events.clear()
+        status, text = ask(V1, {"messages": [{"role": "user", "content": []}], "stream": stream})
+        assert (status, ask.manager.events) == (200, LOADED)
+        choice = json.loads(text.removeprefix("data: ").split("\n\n")[0])["choices"][0]
+        assert choice["finish_reason"] == "load", text

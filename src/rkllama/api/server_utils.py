@@ -526,7 +526,7 @@ class EndpointHandler:
                            and not message.get("reasoning_content") else message
                            for message in prompt_messages]
 
-        final_prompt = tokenizer.apply_chat_template(prompt_messages, tools=tools, tokenize=False, add_generation_prompt=True, enable_thinking=enable_thinking)
+        final_prompt = tokenizer.apply_chat_template(EndpointHandler.split_texts(prompt_messages), tools=tools, tokenize=False, add_generation_prompt=True, enable_thinking=enable_thinking)
         logger.debug(f"Chat Template generated:\n{final_prompt}")
 
         tokenized = tokenizer(
@@ -534,6 +534,8 @@ class EndpointHandler:
             add_special_tokens=False,
         )["input_ids"]
 
+        # From the messages before the split, because RKLLM.run adds only 2 to the message count for the
+        # name of the next turn: the answer and the next message of the client
         prompt_cache_file = EndpointHandler.build_prompt_chat_session_file_id(prompt_messages)
         logger.debug(f"Prompt Cache File expected for the model {model_name} in this session:\n{prompt_cache_file}")
 
@@ -552,10 +554,27 @@ class EndpointHandler:
         return tokens
 
     @staticmethod
+    def split_texts(messages):
+        """One message for each text of a ``content`` that is a list of texts. The other fields, for
+        example the tool calls, are only in the last one (Ollama openai/openai.go, FromChatRequest)."""
+        split = []
+        for message in messages:
+            if isinstance(message.get("content"), list):
+                *texts, last = message["content"]
+                split += [{"role": message["role"], "content": text} for text in texts]
+                message = {**message, "content": last}
+            split.append(message)
+        return split
+
+    @staticmethod
     def add_image_tag_to_last_user_message(messages, num_images = 1):
+        tags = "<image>" * num_images
         for msg in reversed(messages):
             if msg.get("role") == "user":
-                msg["content"] = f"{'<image>'*num_images}{msg['content']}"
+                if isinstance(msg["content"], list):
+                    msg["content"][0] = tags + msg["content"][0]
+                else:
+                    msg["content"] = f"{tags}{msg['content']}"
                 return messages
         return messages
 
