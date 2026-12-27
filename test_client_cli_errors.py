@@ -78,11 +78,12 @@ def test_pull_short_argument_prints_usage_and_sends_nothing(client, monkeypatch,
     assert calls == []
 
 
-def test_pull_four_part_argument_sends_model_and_name(client, monkeypatch, capsys):
+@pytest.mark.parametrize("name", ["name", "library/name"])
+def test_pull_argument_sends_the_text_after_the_file_as_the_name(client, monkeypatch, capsys, name):
     calls = _record_calls(monkeypatch, client, "post", FakeResponse(lines=["100%"]))
-    client.pull_model("owner/repo/file.rkllm/name")
+    client.pull_model(f"owner/repo/file.rkllm/{name}")
     assert len(calls) == 1
-    assert calls[0][1]["json"] == {"model": "owner/repo/file.rkllm", "model_name": "name"}
+    assert calls[0][1]["json"] == {"model": "owner/repo/file.rkllm", "model_name": name}
 
 
 # /pull answers 200 also for an error, which is a line of the stream that starts with "Error"

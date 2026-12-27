@@ -11,7 +11,7 @@ from test_gguf_proxy_busy import FakeRequest
 from test_model_path_containment import LONG_BAD
 from test_model_path_containment import ManagerSpy, assert_invalid_name, manager, server, tree  # noqa: F401 (fixtures)
 
-# For "x/{victim}", os.path.join drops the models directory after the namespace is removed
+# In "x/{victim}", the text after the first "/" is an absolute path
 READ_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "../victim", "/", "ns/", "/good", "/{victim}", "x/{victim}",
             5, "a\0b", "ns/a\0b"] + LONG_BAD
 # The chat, generate, embed and show routes answer "Missing model name" for a model that is no string
@@ -84,7 +84,7 @@ def test_model_routes_reject_a_name_outside_the_models_dir(server, monkeypatch, 
 
 
 @pytest.mark.parametrize("route, path, body", MODEL_ROUTES, ids=[p for _, p, _ in MODEL_ROUTES])
-@pytest.mark.parametrize("name, model", [("good", "good"), ("ns/good", "good"), ("good:tag", "good:tag")])
+@pytest.mark.parametrize("name, model", [("good", "good"), ("library/good", "good"), ("good:tag", "good:tag")])
 def test_model_routes_pass_a_valid_name_without_its_namespace_to_the_gguf_check(server, monkeypatch, spies, route,
                                                                                 path, body, name, model):
     spies["is_gguf_model"].result = True
@@ -120,7 +120,7 @@ def test_show_rejects_a_name_outside_the_models_dir(server, monkeypatch, tree, s
     assert _called(spies) == {}
 
 
-@pytest.mark.parametrize("name", ["good", "ns/good"])
+@pytest.mark.parametrize("name", ["good", "library/good"])
 def test_show_still_looks_up_a_valid_name_in_the_models_dir(server, monkeypatch, tree, spies, name):
     spies["find_model_file"].raises = StopHere()
     with pytest.raises(server.ApiError) as info:
@@ -226,12 +226,12 @@ def test_rknn_routes_reject_a_name_outside_the_models_dir_with_400(server, monke
 @pytest.mark.parametrize("route, path", RKNN_ROUTES[1:], ids=[p for _, p in RKNN_ROUTES[1:]])
 def test_rknn_audio_routes_still_load_a_valid_name_without_its_namespace(server, manager, monkeypatch, spies,
                                                                          rknn_handlers, route, path):
-    assert _call(server, monkeypatch, route, _rknn_request(path, "ns/audio")) == "handled"
+    assert _call(server, monkeypatch, route, _rknn_request(path, "library/audio")) == "handled"
     assert (manager.begin_calls, manager.end_calls, manager.busy) == (1, 1, {"audio": 0})
 
 
 def test_image_route_still_hands_a_valid_name_without_its_namespace_to_the_handler(server, monkeypatch, spies,
                                                                                    rknn_handlers):
     assert _call(server, monkeypatch, "generate_image_openai",
-                 _rknn_request("/v1/images/generations", "ns/good")) == "handled"
+                 _rknn_request("/v1/images/generations", "library/good")) == "handled"
     assert rknn_handlers["GenerateImageEndpointHandler"].calls == ["good"]

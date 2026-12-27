@@ -84,9 +84,23 @@ RKLLAMA will automatically resolve either format to the correct model.
 
 ### Optional namespace
 
-The model name can have a namespace in front of it, as in Ollama: `library/qwen2.5:3b`. RKLLAMA removes the namespace and uses the model `qwen2.5:3b`. In Ollama, `alice/m` and `bob/m` are two models. In RKLLAMA, both are the local model `m`.
+The model name can have a namespace in front of it, as in Ollama. The default namespace is `library`, so `library/qwen2.5:3b` and `qwen2.5:3b` are the same model. The letter case of `library` does not count.
 
-This is true for the chat, generate, embed, show, create, delete, audio and image requests. `/load_model`, `/unload_model` and `/rm` need the name without a namespace.
+Another namespace names another model. RKLLAMA stores no such model, so `alice/m` is never the local model `m`. If a client sends `alice/m` for the local model `m`, change the name to `m`.
+
+| Request | `library/m` | `alice/m` |
+|---|---|---|
+| chat, generate, embed, `/api/show`, audio, image | `m` | 404 `model 'alice/m' not found` |
+| `/api/delete`, `/rm`, `/load_model`, `/unload_model`, `/v1/models/<id>` | `m` | 404 `model 'alice/m' not found` |
+| `/api/create`, the local name of a pull | `m` | 400 `Invalid model name`, and nothing is written |
+
+The 404 of a model that does not exist also has the name of the request, for example `model 'library/x' not found`. `/unload_model` answers 400 `No model x are currently loaded.` for `x` and for `library/x`.
+
+The check of the namespace comes before most other checks of the body. So a request with `alice/m` and another error in the body can answer the 404.
+
+`/pull` answers 200 with the text line `Error: Invalid model name` in place of the 400.
+
+A name with more than one `/`, with an empty part (`/m`, `library/`), with `.` or `..` as a part, or with a control character answers 400 `Invalid model name` on each of these routes. This includes a name with a host, such as `registry.ollama.ai/library/m`. One exception: `/v1/models//m` redirects to `/v1/models/m`.
 
 ## Collision Handling
 

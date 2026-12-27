@@ -60,7 +60,7 @@ def test_show_rejects_a_body_without_a_usable_model(server, monkeypatch, listed,
 @pytest.mark.parametrize("body, shown", [({"model": "good"}, "good"), ({"name": "good"}, "good"),
                                          ({"model": "", "name": "good"}, "good"),
                                          ({"model": "good", "name": "other"}, "good"),
-                                         ({"model": "ns/good", "name": "other"}, "good")])
+                                         ({"model": "library/good", "name": "other"}, "good")])
 def test_show_looks_up_model_first_then_the_legacy_name(server, monkeypatch, tree, listed, body, shown):
     (tree / "models" / "other").mkdir()
     (tree / "models" / "other" / "other.rkllm").write_bytes(b"\0")

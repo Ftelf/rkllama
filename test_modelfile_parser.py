@@ -234,13 +234,12 @@ def test_the_warning_comes_also_if_the_skipped_line_ends_the_load(server, tmp_pa
     assert _warnings(caplog) == ["Modelfile of model 'a': skipped the lines that do not parse: 1"]
 
 
-def test_a_create_that_answers_400_warns_too_and_a_line_break_in_the_name_starts_no_log_line(server, monkeypatch,
-                                                                                             tmp_path, caplog):
-    body = {"model": "a\nb", "modelfile": 'FROM="a.rkllm\nHUGGINGFACE_PATH=o/r'}
+def test_a_create_that_answers_400_warns_too(server, monkeypatch, tmp_path, caplog):
+    body = {"model": "a", "modelfile": 'FROM="a.rkllm\nHUGGINGFACE_PATH=o/r'}
     monkeypatch.setattr(server, "request", FakeRequest("/api/create", body))
     assert flask_answer(server, server.create_model)[1] == 400
-    assert not (tmp_path / "a\nb").exists()
-    assert _warnings(caplog) == ["Modelfile of model 'a\\nb': skipped the lines that do not parse: 1"]
+    assert not (tmp_path / "a").exists()
+    assert _warnings(caplog) == ["Modelfile of model 'a': skipped the lines that do not parse: 1"]
 
 
 def test_a_correct_modelfile_with_comments_gives_no_warning(server, monkeypatch, tmp_path, caplog):

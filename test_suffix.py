@@ -25,7 +25,7 @@ def _error(path, message, param):
 @pytest.mark.parametrize("path", ROUTES)
 def test_a_suffix_is_refused_before_the_load(ask, path):
     for body in ({"prompt": "P"}, {"prompt": "P", "stream": True}, {"prompt": "P", "raw": True}, {},
-                 {"prompt": "P", "model": f"ns/{MODEL}"}, {"prompt": "P", "options": {"num_ctx": "x"}}):
+                 {"prompt": "P", "model": f"library/{MODEL}"}, {"prompt": "P", "options": {"num_ctx": "x"}}):
         status, text = ask(path, {"suffix": " ", **body})
         assert (body, status, json.loads(text)) == (body, 400, _error(path, INSERT, "suffix"))
     for suffix in (5, False, ["S"], {}):

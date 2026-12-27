@@ -1,3 +1,4 @@
+import contextvars
 import sys, os, subprocess, resource, argparse, shutil, time, requests, json, datetime, logging
 import functools
 import re
@@ -67,9 +68,10 @@ def _model_dir(model_name):
     only the name, so the model directory can be a symlink to another place.
 
     A NUL byte, more than 255 bytes (NAME_MAX on Linux) and text that os.fsencode cannot encode are
-    refused, because some filesystem calls raise an exception on them."""
+    refused, because some filesystem calls raise an exception on them. The other control characters are
+    refused, because a log line has the name unescaped."""
     if (not isinstance(model_name, str) or model_name in ("", ".", "..") or "/" in model_name
-            or "\0" in model_name):
+            or re.search(r"[\x00-\x1f\x7f-\x9f]", model_name)):
         raise ApiError(400, "Invalid model name", type="invalid_request_error", param="model")
     try:
         name_bytes = len(os.fsencode(model_name))
@@ -80,8 +82,12 @@ def _model_dir(model_name):
     return os.path.join(rkllama.config.get_path("models"), model_name)
 
 
+_requested_name = contextvars.ContextVar("requested_name", default=None)
+
+
 def _model_not_found(model_name):
-    return ApiError(404, f"model '{model_name}' not found", type="not_found_error")
+    """The error has the name as the client sent it (Ollama server/routes.go, DeleteHandler)."""
+    return ApiError(404, f"model '{_requested_name.get() or model_name}' not found", type="not_found_error")
 
 
 def _model_file_not_found(model_name):
@@ -100,18 +106,19 @@ def _model_or_name(data):
     return model
 
 
-def _request_model_name(name):
-    """The model name of a request without its optional namespace (Ollama docs/api.md, "Model names").
-    Raises ApiError 400 if the name is not a string, if the namespace is empty, "." or "..", or if
-    _model_dir refuses the model."""
-    if not isinstance(name, str):
-        raise ApiError(400, "Invalid model name", type="invalid_request_error", param="model")
-    namespace, sep, model = name.partition("/")
-    if not sep:
-        model = namespace
-    elif namespace in ("", ".", ".."):
-        raise ApiError(400, "Invalid model name", type="invalid_request_error", param="model")
+def _request_model_name(name, write=False):
+    """The model name of a request without the default namespace "library/", in any letter case (Ollama
+    types/model/name.go, DefaultName and EqualFold). Raises ApiError 400 if _model_dir refuses the model
+    or the namespace. With another namespace it is a model that rkllama cannot have: ApiError 404, or
+    400 if the request writes the model (``write``)."""
+    _requested_name.set(name)
+    namespace, sep, model = name.rpartition("/") if isinstance(name, str) else ("", "", name)
     _model_dir(model)
+    if sep:
+        _model_dir(namespace)
+        if namespace.lower() != "library":
+            raise (ApiError(400, "Invalid model name", type="invalid_request_error", param="model") if write
+                   else _model_not_found(name))
     return model
 
 
@@ -369,9 +376,7 @@ def rm_model():
     if "model" not in data:
         raise ApiError(400, "Please specify a model.", type="invalid_request_error")
 
-    model_name = data['model']
-
-    return _delete_model(model_name)
+    return _delete_model(_request_model_name(data['model']))
 
 
 def _pull_events(path, model_name):
@@ -384,7 +389,7 @@ def _pull_events(path, model_name):
     parts = path.split("/")
     if len(parts) < 3:
         raise ApiError(400, f"Invalid path '{path}'")
-    model_dir = _model_dir(model_name)
+    model_dir = _model_dir(_request_model_name(model_name, write=True))
     if not all(_fits_modelfile(part) for part in parts[:3]):
         raise ApiError(400, "Invalid path: owner, repo and file must each be a text on one line without a "
                             "double quote or a backslash")
@@ -473,7 +478,7 @@ def pull_model():
             return
 
         path = data["model"]
-        events = _pull_events(path, data.get("model_name", path.split("/")[-1]))
+        events = _pull_events(path, data.get("model_name", path.split("/", 3)[-1]))
         # rkllama_client reads a line that starts with "Error" as a failure
         prefix = "Error"
         try:
@@ -497,7 +502,7 @@ def load_model_route():
     model_name = data.get('model_name', None)
     if model_name is None:
         raise ApiError(400, "Please enter the name of the model to be loaded.", type="invalid_request_error")
-    _model_dir(model_name)
+    model_name = _request_model_name(model_name)
     
     if ("from" in data) != ("huggingface_path" in data):
         missing = "huggingface_path" if "from" in data else "from"
@@ -534,6 +539,7 @@ def unload_model_route():
     model_name = data.get('model_name', (data.get('model', None)))
     if model_name is None:
         raise ApiError(400, "Please enter the name of the model to be unloaded.", type="invalid_request_error")
+    model_name = _request_model_name(model_name)
     
     if not variables.worker_manager_rkllm.exists_model_loaded(model_name):   
         raise ApiError(400, f"No model {model_name} are currently loaded.", type="invalid_request_error")
@@ -634,9 +640,12 @@ def list_openai_models():
     return jsonify({"object": "list", "data": _openai_models()}), 200
 
 
+# `path` takes a name with a "/", but not one with a newline
+@app.route('/v1/models/<path:model_name>', methods=['GET'])
 @app.route('/v1/models/<model_name>', methods=['GET'])
 @_unexpected_error_is_500
 def list_openai_model(model_name):
+    model_name = _request_model_name(model_name)
     for model in _openai_models():
         if model["id"] == model_name:
             return jsonify(model), 200
@@ -983,7 +992,7 @@ def create_model():
     if not isinstance(modelfile, str):
         modelfile = ''
     
-    model_name = _request_model_name(model_name)
+    model_name = _request_model_name(model_name, write=True)
 
     if DEBUG_MODE:
         logger.debug(f"API create request data: {data}")
@@ -1024,7 +1033,7 @@ def pull_model_ollama():
     if DEBUG_MODE:
         logger.debug(f"API pull request data: {data}")
 
-    parts = path.split("/")
+    parts = path.split("/", 3)
     if len(parts) < 3:
         raise ApiError(400, f"Cannot pull '{path}': rkllama has no access to the Ollama registry. Send a "
                             "Hugging Face path: <owner>/<repo>/<file>[/<custom name>]")
