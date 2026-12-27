@@ -109,7 +109,9 @@ class RKLLM(object):
             system_prompt = options.get("system_prompt")
             prompt_prefix = options.get("prompt_prefix")
             prompt_postfix = options.get("prompt_postfix")
-            self.set_chat_template(self.handle, ctypes.c_char_p(system_prompt.encode('utf-8')), ctypes.c_char_p(prompt_prefix.encode('utf-8')), ctypes.c_char_p(prompt_postfix.encode('utf-8')))
+            ret = self.set_chat_template(self.handle, ctypes.c_char_p(system_prompt.encode('utf-8')), ctypes.c_char_p(prompt_prefix.encode('utf-8')), ctypes.c_char_p(prompt_postfix.encode('utf-8')))
+            if ret != 0:
+                logger.warning(f"Chat template of model {os.path.basename(model_dir)} not set at the load (rkllm_set_chat_template returned {ret})")
 
         self.rkllm_infer_params = RKLLMInferParam()
         ctypes.memset(ctypes.byref(self.rkllm_infer_params), 0, ctypes.sizeof(RKLLMInferParam))
@@ -219,7 +221,8 @@ class RKLLM(object):
             # embedding uses the empty template, also if the Modelfile sets one: its vector must not
             # depend on earlier image requests
             if self.has_vision_encoder:
-                self.set_chat_template(self.handle, ctypes.c_char_p(b""), ctypes.c_char_p(b""), ctypes.c_char_p(b""))
+                if not self._empty_chat_template():
+                    return
         
         elif model_input_type == RKLLMInputType.RKLLM_INPUT_EMBED:
             embed_input, prompt_cache_file = input
@@ -264,10 +267,8 @@ class RKLLM(object):
 
             # The prompt already contains the chat template, and the runtime applies its own template to
             # text by default (Rockchip SDK guide 1.3.1, Chat Template Settings)
-            system_prompt = ""
-            prompt_prefix = ""
-            prompt_postfix = ""
-            self.set_chat_template(self.handle, ctypes.c_char_p(system_prompt.encode('utf-8')), ctypes.c_char_p(prompt_prefix.encode('utf-8')), ctypes.c_char_p(prompt_postfix.encode('utf-8')))
+            if not self._empty_chat_template():
+                return
 
         # The infer params live as long as the model. NULL removes the save path of the previous run
         self.rkllm_infer_params.prompt_cache_params = None
@@ -327,6 +328,14 @@ class RKLLM(object):
  
         return
 
+    def _empty_chat_template(self):
+        """Returns False if the runtime keeps its template. last_run_error then has the reason."""
+        ret = self.set_chat_template(self.handle, b"", b"", b"")
+        if ret != 0:
+            self.last_run_error = f"The RKLLM runtime did not empty its chat template (rkllm_set_chat_template returned {ret})."
+            logger.warning(f"Chat template of model {os.path.basename(self.model_dir)} not emptied before a run (rkllm_set_chat_template returned {ret})")
+        return ret == 0
+
     @staticmethod
     def _file_stamp(path):
         """A different stamp after a run means that the run wrote the file. A write that keeps inode,
@@ -345,4 +354,4 @@ class RKLLM(object):
         return self.rkllm_clear_kv_cache(self.handle, 1, None, None)
 
     def release(self):
-        self.rkllm_destroy(self.handle)
+        return self.rkllm_destroy(self.handle)

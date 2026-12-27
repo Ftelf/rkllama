@@ -23,7 +23,7 @@ def callback_mod(monkeypatch, caplog):
     return module
 
 
-def _send(monkeypatch, callback_mod, status, result=None):
+def _send(monkeypatch, callback_mod, status, result=None, null=False):
     """Calls callback_impl through its ctypes type, as the runtime does. ctypes gives an exception that
     leaves the callback only to sys.unraisablehook."""
     classes = sys.modules["rkllama.api.classes"]
@@ -31,7 +31,7 @@ def _send(monkeypatch, callback_mod, status, result=None):
     escaped = []
     with monkeypatch.context() as patch:
         patch.setattr(sys, "unraisablehook", lambda info: escaped.append(info.exc_type))
-        returned = calls_back(ctypes.pointer(result or classes.RKLLMResult()), None, status)
+        returned = calls_back(None if null else ctypes.pointer(result or classes.RKLLMResult()), None, status)
     assert (escaped, returned) == ([], 0)
 
 
@@ -50,6 +50,7 @@ def test_an_answer_reaches_the_worker_and_not_the_output(monkeypatch, callback_m
 
     assert "".join(callback_mod.global_text) == MARKER + "é"
     assert len(callback_mod.global_metrics) == 4
+    assert callback_mod.run_error is None
     _assert_no_output(capfd)
     assert caplog.records == []
 
@@ -88,6 +89,17 @@ def test_a_runtime_error_is_one_error_line_of_the_logger(monkeypatch, callback_m
     _assert_no_output(capfd)
 
 
+def test_a_finish_without_a_result_is_one_error_line(monkeypatch, callback_mod, capfd, caplog):
+    classes = sys.modules["rkllama.api.classes"]
+
+    _send(monkeypatch, callback_mod, classes.LLMCallState.RKLLM_RUN_FINISH, null=True)
+
+    assert [(r.name, r.levelno) for r in caplog.records] == [("rkllama.callback", logging.ERROR)]
+    assert re.search(r"ValueError at line \d+", caplog.text)
+    assert callback_mod.run_error
+    _assert_no_output(capfd)
+
+
 def test_an_exception_is_one_error_line_without_the_answer(monkeypatch, callback_mod, capfd, caplog):
     classes = sys.modules["rkllama.api.classes"]
 
@@ -101,5 +113,5 @@ def test_an_exception_is_one_error_line_without_the_answer(monkeypatch, callback
 
     assert [(r.name, r.levelno) for r in caplog.records] == [("rkllama.callback", logging.ERROR)]
     assert re.search(r"ValueError at line \d+", caplog.text)
-    assert MARKER not in caplog.text
+    assert MARKER not in caplog.text + callback_mod.run_error
     _assert_no_output(capfd)

@@ -319,7 +319,7 @@ def _skip_task(conn, request_id, requester_signal, name, final_message=None):
     _log_request(request_id, f"run skipped outcome={outcome}", name)
 
 
-# Token count of an embedding run that returned no vector
+# Token count of an embedding run that returned no vector or failed
 EMBEDDING_TOKENS_UNKNOWN = -1
 
 
@@ -339,6 +339,16 @@ def _needs_reset_after_embedding(embedding_tokens, model_input_type, model_input
     return embedding_tokens in (EMBEDDING_TOKENS_UNKNOWN, len(model_input[0]))
 
 
+def _warn_if_failed(function, result, name):
+    if result:
+        logger.warning(f"{function} returned {result} for model {name}")
+
+
+def _run_failure_reason(model_rkllm, callback_error, unknown):
+    """What the callback and RKLLM.run know about a failed run, or ``unknown``."""
+    return " ".join(filter(None, (callback_error, getattr(model_rkllm, "last_run_error", None)))) or unknown
+
+
 def _reset_after_embedding(model_rkllm, name, prompt_tokens, last_embeddings):
     """Run a short embedding between an embedding and an inference whose lengths are equal or not
     known, see _needs_reset_after_embedding. ``prompt_tokens`` is the length of the inference
@@ -346,7 +356,7 @@ def _reset_after_embedding(model_rkllm, name, prompt_tokens, last_embeddings):
     started = time.monotonic()
     reset_tokens = [0] * (3 if prompt_tokens == 2 else 2)
     embeddings_before = len(last_embeddings)
-    model_rkllm.clear_cache()
+    _warn_if_failed("rkllm_clear_kv_cache", model_rkllm.clear_cache(), name)
     model_rkllm.run(RKLLMInferMode.RKLLM_INFER_GET_LAST_HIDDEN_LAYER, RKLLMInputType.RKLLM_INPUT_TOKEN,
                     (reset_tokens, None), None)
     del last_embeddings[embeddings_before:]
@@ -367,10 +377,10 @@ def _stop_rkllm_run(model_rkllm, thread_model, name):
     aborted = thread_model.is_alive()
     if aborted:
         logger.info(f"Aborting inference for model {name}...")
-        model_rkllm.abort()
+        _warn_if_failed("rkllm_abort", model_rkllm.abort(), name)
     thread_model.join()
     joined = time.monotonic()
-    model_rkllm.clear_cache()
+    _warn_if_failed("rkllm_clear_kv_cache", model_rkllm.clear_cache(), name)
     logger.info(f"Run of model {name} stopped after {(time.monotonic() - started) * 1000:.0f} ms "
                 f"(aborted={aborted}, abort+join {(joined - started) * 1000:.0f} ms)")
 
@@ -464,7 +474,7 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
     _set_parent_death_signal()
 
     from .callback import callback_impl, global_text, last_embeddings, global_metrics
-    # callback_impl rebinds split_byte_data, so it is reset on the module
+    # callback_impl rebinds split_byte_data and run_error, so they are reset on the module
     from . import callback as callback_module
     from .rkllm import RKLLM
 
@@ -504,13 +514,13 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
 
             if task == WORKER_TASK_UNLOAD_MODEL:
                 logger.info(f"Unloading model {name}...")
-                model_rkllm.release()
+                _warn_if_failed("rkllm_destroy", model_rkllm.release(), name)
 
                 break
             
             elif task == WORKER_TASK_CLEAR_CACHE:
                 logger.info(f"Clearing KV cache for model {name}...")
-                model_rkllm.clear_cache()
+                _warn_if_failed("rkllm_clear_kv_cache", model_rkllm.clear_cache(), name)
 
             elif task == WORKER_TASK_INFERENCE:
                 requester_signal = _requester_signal(child_conn)
@@ -527,6 +537,7 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                     embedding_tokens = None
                 if _needs_reset_after_embedding(embedding_tokens, model_input_type, model_input):
                     prompt_tokens = len(model_input[0]) if model_input_type == RKLLMInputType.RKLLM_INPUT_TOKEN else None
+                    callback_module.run_error = None
                     _reset_after_embedding(model_rkllm, name, prompt_tokens, last_embeddings)
                     embedding_tokens = None
                 # Only the RKLLM_RUN_FINISH callback fills the metrics: if the list is empty after the run,
@@ -537,6 +548,7 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 # The same for the bytes of an incomplete UTF-8 character. In front of the first token they
                 # never decode, and the callback then drops all text of the answer
                 callback_module.split_byte_data = bytes(b"")
+                callback_module.run_error = None
                 # Embeddings and reset runs remove their own vectors, so a vector here is a fault
                 if last_embeddings:
                     logger.warning(f"Dropped {len(last_embeddings)} embedding vector(s) that an earlier run of model {name} left behind")
@@ -600,8 +612,9 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                     token_count=0
                     prompt_eval=0
                     eval=0
-                elif not global_metrics:
-                    reason = getattr(model_rkllm, "last_run_error", None) or (
+                elif callback_module.run_error or not global_metrics:
+                    reason = _run_failure_reason(
+                        model_rkllm, callback_module.run_error,
                         "The RKLLM runtime finished without a result. Check the 'E rkllm:' lines in the rkllama server log."
                     )
                     logger.error(f"Inference failed for model {name}: {reason}")
@@ -638,6 +651,7 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 if clear_result:
                     logger.warning(f"KV cache of model {name} not cleared before an embedding (rkllm_clear_kv_cache returned {clear_result}): the vector can depend on earlier requests")
                 embeddings_before = len(last_embeddings)
+                callback_module.run_error = None
                 thread_model = threading.Thread(target=model_rkllm.run, args=(inference_mode, model_input_type, model_input, options))
                 thread_model.start()
 
@@ -647,8 +661,8 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                     thread_finished = not thread_model.is_alive()
 
                 # A run that the runtime rejects appends no vector, and an older vector in the list belongs
-                # to another request
-                produced = len(last_embeddings) > embeddings_before
+                # to another request. The vector of a run that reported an error is not valid
+                produced = len(last_embeddings) > embeddings_before and not callback_module.run_error
                 vector = last_embeddings[-1] if produced else None
                 last_embeddings.clear()
                 embedding_tokens = vector["num_tokens"] if produced else EMBEDDING_TOKENS_UNKNOWN
@@ -672,7 +686,8 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                     continue
 
                 if not produced:
-                    reason = getattr(model_rkllm, "last_run_error", None) or (
+                    reason = _run_failure_reason(
+                        model_rkllm, callback_module.run_error,
                         "The RKLLM runtime returned no embedding. Check the 'E rkllm:' lines in the rkllama server log."
                     )
                     logger.error(f"Embedding failed for model {name}: {reason}")

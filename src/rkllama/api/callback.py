@@ -5,7 +5,8 @@ from .classes import *
 
 logger = logging.getLogger("rkllama.callback")
 
-global_status = -1
+# Why the current run has no valid answer, or None. The worker reads it
+run_error = None
 global_text = []
 split_byte_data = bytes(b"")
 last_embeddings = []
@@ -13,28 +14,25 @@ global_metrics = []
 
 
 def callback_impl(result, userdata, status):
-    global split_byte_data, global_status, global_text, last_embeddings, global_metrics
+    global split_byte_data, run_error, global_text, last_embeddings, global_metrics
 
-    if status == LLMCallState.RKLLM_RUN_FINISH:
-        global_status = status
-        
-        prefill_tokens = result.contents.perf.prefill_tokens
-        generate_tokens = result.contents.perf.generate_tokens
-        # Ollama durations are integers (api/types.go, Metrics)
-        prefill_time_ms = int(result.contents.perf.prefill_time_ms)
-        generate_time_ms = int(result.contents.perf.generate_time_ms)
+    try:
+        if status == LLMCallState.RKLLM_RUN_FINISH:
+            prefill_tokens = result.contents.perf.prefill_tokens
+            generate_tokens = result.contents.perf.generate_tokens
+            # Ollama durations are integers (api/types.go, Metrics)
+            prefill_time_ms = int(result.contents.perf.prefill_time_ms)
+            generate_time_ms = int(result.contents.perf.generate_time_ms)
 
-        global_metrics.clear()
-        global_metrics.append(prefill_tokens)
-        global_metrics.append(generate_tokens)
-        global_metrics.append(prefill_time_ms)
-        global_metrics.append(generate_time_ms)
-    elif status == LLMCallState.RKLLM_RUN_ERROR:
-        global_status = status
-        logger.error("The RKLLM runtime reported an error for the current run (RKLLM_RUN_ERROR)")
-    elif status == LLMCallState.RKLLM_RUN_NORMAL:
-        global_status = status
-        try:
+            global_metrics.clear()
+            global_metrics.append(prefill_tokens)
+            global_metrics.append(generate_tokens)
+            global_metrics.append(prefill_time_ms)
+            global_metrics.append(generate_time_ms)
+        elif status == LLMCallState.RKLLM_RUN_ERROR:
+            run_error = "The RKLLM runtime reported an error for this run (RKLLM_RUN_ERROR)."
+            logger.error("The RKLLM runtime reported an error for the current run (RKLLM_RUN_ERROR)")
+        elif status == LLMCallState.RKLLM_RUN_NORMAL:
             if result and result.contents and result.contents.text:
                 text_bytes = result.contents.text
                 if not isinstance(text_bytes, bytes):
@@ -75,8 +73,11 @@ def callback_impl(result, userdata, status):
                     }
 
                     last_embeddings.append(embeddings)
-        
-        except Exception as e:
+
+    except Exception as e:
+        # An exception can repeat for each token, and an RKLLM_RUN_ERROR of the same run is the better reason
+        if run_error is None:
+            run_error = "rkllama failed to process a result of the RKLLM runtime. Check the rkllama server log."
             # The text of the exception can contain a part of the answer
             logger.error(f"Failed to process a result of the RKLLM runtime: {type(e).__name__} at line {e.__traceback__.tb_lineno}")
 
