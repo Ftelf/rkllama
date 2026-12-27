@@ -416,9 +416,23 @@ def test_abandoned_pipe_releases_model_when_garbage_collected(env, monkeypatch):
     assert not env.manager.is_busy("m"), "an abandoned pipe kept the model busy"
 
 
-def test_request_on_unloaded_model_fails_cleanly(env, monkeypatch):
-    with pytest.raises(RuntimeError, match="not loaded"):
-        env.manager.inference("gone", [1], None, {})
+def test_request_on_unloaded_model_fails_cleanly(env, caplog):
+    message = "Model 'gone' is not loaded (it may have been unloaded for another model). Try again."
+
+    def unload():
+        del env.manager.workers["gone"]
+
+    calls = [lambda: env.manager.inference("gone", [1], None, {}), lambda: env.manager.embedding("gone", "q"),
+             lambda: env.manager.multimodal("gone", "q", ["QUJD"], None, {}),
+             lambda: env.manager._send_tracked_task("gone", ("TASK",)),
+             lambda: env.manager._send_tracked_task("gone", ("TASK",), before_send=unload)]
+    for call in calls:
+        if call is calls[-1]:
+            _loaded(env, "gone", 1, 5)
+        with pytest.raises(env.worker_mod.ApiError) as info:
+            call()
+        assert (info.value.status, info.value.message) == (500, message)
+    assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == [message] * len(calls)
     assert env.manager._busy == {}
     assert env.manager.begin_request("gone") is False
 
