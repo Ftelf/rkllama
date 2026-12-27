@@ -89,6 +89,7 @@ def test_token_chat_on_a_vision_model_makes_no_template_call(runtime):
 def test_vision_encoder_is_a_rknn_file_in_the_model_dir(runtime, tmp_path):
     has_vision_encoder = runtime.model.run.__func__.__globals__["has_vision_encoder"]
     (tmp_path / "model.rkllm").write_bytes(b"")
+    (tmp_path / "broken.rknn").symlink_to("missing.rknn")
     assert has_vision_encoder(str(tmp_path)) is False
 
     (tmp_path / "vision.rknn").write_bytes(b"")
