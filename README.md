@@ -329,6 +329,8 @@ This will automatically download the specified model file and prepare it for use
 
    *rkllama never runs Python code of a tokenizer. A model whose tokenizer has its own code needs a `tokenizer.json` (see "Tokenizers with their own code" in the [Compatibility guide](./documentation/api/ollama-compatibility.md)).*
 
+   *`PARSER` selects the parser that separates the thinking, the text and the tool calls of an answer. rkllama has the parser `qwen3.5`. Without this line, rkllama selects it for a Qwen3.5 model from `tokenizer/config.json`. If the `tokenizer/` directory of a Qwen3.5 model has no `config.json`, add the line `PARSER=qwen3.5`. Details: [Compatibility guide](./documentation/api/ollama-compatibility.md), "Answer parsers".*
+
 
 ### **For Multimodal Encoder Model (.rknn) Installation**
 1. **Download the encoder model .rknn**

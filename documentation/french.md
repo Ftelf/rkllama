@@ -198,6 +198,8 @@ Cela téléchargera automatiquement le fichier modèle spécifié et le prépare
 
    *rkllama n'exécute jamais le code Python d'un tokenizer. Un modèle dont le tokenizer a son propre code a besoin d'un fichier `tokenizer.json` (section "Tokenizers with their own code" du [Guide de compatibilité](./api/ollama-compatibility.md)).*
 
+   *`PARSER` sélectionne le parser qui sépare le raisonnement, le texte et les appels d'outils d'une réponse. rkllama a le parser `qwen3.5`. Sans cette ligne, rkllama le sélectionne pour un modèle Qwen3.5 à partir de `tokenizer/config.json`. Si le répertoire `tokenizer/` d'un modèle Qwen3.5 n'a pas de fichier `config.json`, ajoutez la ligne `PARSER=qwen3.5`. Détails : [Guide de compatibilité](./api/ollama-compatibility.md), section "Answer parsers" (en anglais).*
+
 ## Désinstallation
 
 1. Supprimez le paquet Python rkllama :

@@ -23,6 +23,7 @@ from rkllama.api.model_utils import (
     read_modelfile, get_property_modelfile, check_number_options, get_model_full_options, NUMBER_OPTIONS, modelfile_context_length, modelfile_value_error, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, get_encoder_model_path, leaves_model_dir, rkllm_file,
     unparsed_modelfile_lines, get_rknn_onnx_files_from_model, model_digest
 )
+from rkllama.api.parsers import derived_parser_name
 from rkllama.api.worker import ModelSlotsBusy, WorkerManager
 from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI, INTERNAL_ERROR_MESSAGE
 
@@ -823,6 +824,9 @@ def show_model_info():
     parameters = _shown_parameters(modelfile_values)
     if parameters:
         response["parameters"] = parameters
+    parser = modelfile_values.get("PARSER") or (derived_parser_name(model_name) if model_format == "rkllm" else "")
+    if parser:
+        response["parser"] = parser
     if license_text:
         response["license"] = license_text
     if system_prompt:
