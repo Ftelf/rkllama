@@ -2,9 +2,7 @@ import requests
 import json
 import sys
 import os
-import configparser
 import re
-import subprocess
 
 import rkllama.config
 
@@ -29,7 +27,6 @@ PULL_USAGE = "username/repo_id/model_file.rkllm/custom_model_name"
 def print_help():
     print(f"{CYAN}{BOLD}Available commands:{RESET}")
     print(f"{YELLOW}help{RESET}                     : Displays this help menu.")
-    print(f"{YELLOW}update{RESET}                   : Checks for available updates and upgrades.")
     print(f"{YELLOW}list{RESET}                     : Lists all available models on the server.")
     print(f"{YELLOW}info <model_name>{RESET}        : Show informations for a specific model.")
     print(f"{YELLOW}pull [<owner>/<repo>/<file>/<model_name>]{RESET} : Downloads a model via a file from Hugging Face. Asks for each part if you give none.")
@@ -404,82 +401,6 @@ def chat(model):
         else:
             send_message(model, user_input)
 
-def update():
-    README_URL   = "https://raw.githubusercontent.com/NotPunchnox/rkllama/refs/heads/main/README.md"
-    INSTALL_URL  = "git+https://github.com/NotPunchnox/rkllama.git"
-
-    try:
-        import importlib.metadata
-        current_version = importlib.metadata.version("rkllama")
-    except Exception:
-        current_version = "unknown"
-
-    try:
-        readme_response = requests.get(README_URL, timeout=10)
-        readme_response.raise_for_status()
-    except requests.RequestException as e:
-        print(f"{RED}Unable to reach GitHub: {e}{RESET}")
-        return
-
-    match = re.search(r'###\s*\[Version:\s*([\d.]+)\]', readme_response.text)
-    if not match:
-        print(f"{RED}Could not find version in remote README.{RESET}")
-        return
-
-    remote_version = match.group(1)
-
-    def parse_version(v):
-        try:
-            return tuple(int(x) for x in str(v).split("."))
-        except Exception:
-            return (0,)
-
-    status_text = ""
-    if parse_version(remote_version) <= parse_version(current_version):
-        status_text = f"{GREEN}Up to date{RESET}"
-    else:
-        status_text = f"{YELLOW}Update available{RESET}"
-
-    _ansi_re = re.compile(r'\033\[[0-9;]*m')
-
-    def visible_len(s):
-        return len(_ansi_re.sub('', str(s)))
-
-    W = 76
-
-    def row(label, value):
-        prefix = f"  {label:<18} "
-        pad = W - len(prefix) - visible_len(value)
-        return f"{YELLOW}│{RESET}{prefix}{value}{' ' * max(pad,0)}{YELLOW}│{RESET}"
-
-    sep_top = f"{YELLOW}┌{'─' * W}┐{RESET}"
-    sep_bot = f"{YELLOW}└{'─' * W}┘{RESET}"
-
-    print(f"\n{CYAN}{BOLD}Update check:{RESET}")
-    print(sep_top)
-    print(row("Installed version", f"{BOLD}{current_version}{RESET}"))
-    print(row("Latest version",    f"{BOLD}{remote_version}{RESET}"))
-    print(row("Status",            f"{status_text}"))
-    print(sep_bot)
-
-    if parse_version(remote_version) <= parse_version(current_version):
-        print(f"\n{GREEN}Already up to date.{RESET}")
-        return
-
-    print(f"\n{GREEN}A new version is available: {BOLD}{remote_version}{RESET}{GREEN} (current: {current_version}){RESET}")
-
-    confirm = input(f"{CYAN}Update now? [y/N]:{RESET} ").strip().lower()
-    if confirm not in ("y", "yes"):
-        print(f"{RED}Update cancelled.{RESET}")
-        return
-
-    print(f"\n{YELLOW}Installing latest version...{RESET}")
-    install = subprocess.run([sys.executable, "-m", "pip", "install", INSTALL_URL])
-    if install.returncode == 0:
-        print(f"\n{GREEN}{BOLD}Update successful!{RESET} Restart rkllama_client to use version {remote_version}.")
-    else:
-        print(f"\n{RED}Installation failed. Check the output above.{RESET}")
-
 
 def show_model_info(model_name):
     try:
@@ -598,9 +519,6 @@ def main():
 
     if command == "help":
         print_help()
-        return
-    if command == "update":
-        update()
         return
 
     commands = {

@@ -56,8 +56,8 @@ where = ["src"]
 "rkllama.lib" = ["*.so", "*.sh"]
 
 [project.urls]
-Homepage = "https://github.com/NotPunchnox/rkllama"
-Issues = "https://github.com/NotPunchnox/rkllama/issues"
+Homepage = "https://github.com/Ftelf/rkllama"
+Issues = "https://github.com/Ftelf/rkllama/issues"
 
 [build-system]
 requires = ["setuptools < 82.0.0"]

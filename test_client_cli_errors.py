@@ -172,7 +172,7 @@ def test_help_shows_four_part_pull_form(client, capsys):
 HTML = "<html>Internal Server Error</html>"
 JSON_LIST = '["not", "an", "object"]'
 COMMANDS = {
-    "help": "", "update": "", "list": "", "ps": "", "pull": " [<owner>/<repo>/<file>/<model_name>]",
+    "help": "", "list": "", "ps": "", "pull": " [<owner>/<repo>/<file>/<model_name>]",
     "info": " <model_name>", "rm": " <model_name>", "load": " <model_name>", "unload": " <model_name>",
     "run": " <model_name>",
 }
@@ -182,7 +182,7 @@ def test_help_shows_each_command_and_its_arguments(client, capsys):
     client.print_help()
     assert dict(client.re.findall(r"^(\w+)(.*?) +: ", _plain_output(client, capsys), client.re.M)) == COMMANDS
     in_main = client.re.findall(r'^ +"(\w+)": ', inspect.getsource(client.main), client.re.M)
-    assert {"help", "update", *in_main} == set(COMMANDS)
+    assert {"help", *in_main} == set(COMMANDS)
 
 
 def test_help_and_wrong_arguments_send_no_request(client, monkeypatch, capsys):
@@ -194,7 +194,7 @@ def test_help_and_wrong_arguments_send_no_request(client, monkeypatch, capsys):
         if argument == " <model_name>":
             assert _exit_code(client, monkeypatch, command) == 1, command
             assert "You must specify the model name" in capsys.readouterr().out, command
-    for arguments in (["serve"], ["--no-conda", "list"], ["unknown"]):
+    for arguments in (["serve"], ["update"], ["--no-conda", "list"], ["unknown"]):
         assert _exit_code(client, monkeypatch, *arguments) == 1
         assert f"Unknown command: {arguments[0]}." in _plain_output(client, capsys)
     assert calls == []

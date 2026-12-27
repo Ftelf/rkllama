@@ -13,7 +13,7 @@ This guide provides step-by-step instructions to install **RKLLama**, a solution
 1. **Clone the RKLLama Repository:**
 
 ```bash
-   git clone https://github.com/notpunchnox/rkllama
+   git clone https://github.com/Ftelf/rkllama
    cd rkllama
 ```
 
@@ -21,6 +21,26 @@ This guide provides step-by-step instructions to install **RKLLama**, a solution
 2. **Install RKLLama** (a virtual environment is recommended, for example conda, uv or venv):
 ```bash
    python -m pip install .
+```
+
+The [README](../../../README.md#docker-installation) describes the installation with Docker.
+
+## Update
+
+Run the commands in the folder `rkllama` of your checkout. If `git remote -v` shows another repository than `Ftelf/rkllama`, replace the checkout in place of the update. The steps are in the [README](../../../README.md#update).
+
+- **With pip**, in the same virtual environment. Restart the server after it:
+
+```bash
+  git pull
+  python -m pip install .
+```
+
+- **With Docker Compose:**
+
+```bash
+  git pull
+  docker compose up --build --detach --remove-orphans
 ```
 
 ## Post-Installation

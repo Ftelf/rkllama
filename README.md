@@ -11,7 +11,6 @@ Video demo ( version 0.0.1 ):
 -  [Without Miniconda](https://github.com/NotPunchnox/rkllama/tree/Without-miniconda): This version runs without Miniconda.
 -  [Rkllama Docker](https://github.com/NotPunchnox/rkllama/tree/Rkllama-Docker): A fully isolated version running in a Docker container.
 -  [Support All Models](https://github.com/NotPunchnox/rkllama/tree/Support-All-models): This branch ensures all models are tested before being merged into the main branch.
--  [Docker Package](https://github.com/NotPunchnox/rkllama/pkgs/container/rkllama)
 
 
 ## Overview
@@ -101,7 +100,7 @@ A server to run and interact with LLM models optimized for Rockchip RK3588(S) an
 1. **Clone the repository:**
 
 ```bash
-git clone https://github.com/notpunchnox/rkllama
+git clone https://github.com/Ftelf/rkllama
 cd rkllama
 ```
 
@@ -114,14 +113,14 @@ python -m pip install .
 
 ### Docker Installation
 
-Pull the RKLLama Docker image:
+Clone the repository as in the standard installation. Then build the image in the folder `rkllama`. The build also compiles `llama-server`, so it can take a long time:
 
 ```bash
-docker pull ghcr.io/notpunchnox/rkllama:main
+docker build -t rkllama .
 ```
 run server
 ```bash
-docker run -it --privileged -p 8080:8080 -v <local_models_dir>:/opt/rkllama/models ghcr.io/notpunchnox/rkllama:main 
+docker run -it --privileged -p 8080:8080 -v <local_models_dir>:/opt/rkllama/models rkllama
 ```
 
 *Set up by: [ichlaffterlalu](https://github.com/ichlaffterlalu)*
@@ -133,6 +132,36 @@ Docker Compose facilities much of the extra flags declaration such as volumes:
 ```bash
 docker compose up --detach --remove-orphans
 ```
+
+The first start builds the image from the checkout, which can also take a long time.
+
+The server is available on the host ports 8080 and 11434. Port 11434 is the default port of Ollama, so Ollama clients find RKLLama there. If Ollama runs on the same host, the container cannot open this port. Then delete the line `- "11434:8080"` in `docker-compose.yml`.
+
+### Update
+
+Run the commands in the folder `rkllama` of your checkout. If `git remote -v` shows another repository than `Ftelf/rkllama`, replace the checkout in place of the update:
+
+1. Stop the server. With Docker Compose, run `docker compose down`. This deletes the container, so first copy an `rkllama.ini` that is only in the container.
+2. Rename the old folder, for example to `rkllama-old`.
+3. Clone this repository and install it. If your virtual environment was in the old folder, create a new one.
+4. Move your models and your `rkllama.ini` to the new installation. They can be in the old checkout, in the installed Python package, or in the folder that you gave with `--models`. Docker writes models as root, so the move can need `sudo`.
+5. Compare the new models folder with your old one. Delete the old folder only when the new installation has all your models and your configuration.
+
+Standard installation, in the same virtual environment. Restart the server after it:
+
+```bash
+git pull
+python -m pip install .
+```
+
+Docker Compose:
+
+```bash
+git pull
+docker compose up --build --detach --remove-orphans
+```
+
+Docker without Compose: run `git pull` and `docker build -t rkllama .`, then replace the container.
 
 ## Usage
 
@@ -169,7 +198,6 @@ rkllama_client help
 ```
 Available commands:
 help                     : Displays this help menu.
-update                   : Checks for available updates and upgrades.
 list                     : Lists all available models on the server.
 info <model_name>        : Show informations for a specific model.
 pull [<owner>/<repo>/<file>/<model_name>] : Downloads a model via a file from Hugging Face. Asks for each part if you give none.
@@ -679,7 +707,7 @@ Tested models (all models downloaded from [unsloth](https://huggingface.co/unslo
 - IBM Granite 4.0 tiny MoE
 - LFM2 MoE
 
-For any question about deployment you can ask in issue: https://github.com/NotPunchnox/rkllama/issues/154
+For any question about deployment you can ask in issue: https://github.com/Ftelf/rkllama/issues
 
 ## Configuration
 
