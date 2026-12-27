@@ -6,22 +6,12 @@ import types
 
 import pytest
 
-from test_worker_pipe_guard import SRC, _install_fakes, _load_worker_module
+from test_worker_pipe_guard import SRC, _install_fakes, _load_worker_module, _run_worker
 
 
 def _fresh_worker_module():
     FakeRKLLM = _install_fakes()
     return FakeRKLLM, _load_worker_module()
-
-
-def _run_one_inference(worker_mod, task_queue_items):
-    task_queue = multiprocessing.Queue()
-    for item in task_queue_items:
-        task_queue.put(item)
-    _, unload_child = multiprocessing.Pipe()
-    task_queue.put((unload_child, worker_mod.WORKER_TASK_UNLOAD_MODEL, None, None, None, None))
-    worker_mod.run_rkllm_worker("fake-model", task_queue, multiprocessing.Queue(),
-                                model_path="unused", model_dir="unused")
 
 
 def test_rejected_prompt_reports_reason_not_stale_metrics(monkeypatch):
@@ -39,7 +29,7 @@ def test_rejected_prompt_reports_reason_not_stale_metrics(monkeypatch):
     monkeypatch.setattr(FakeRKLLM, "run", rejected_run)
 
     parent, child = multiprocessing.Pipe()
-    _run_one_inference(worker_mod, [(child, worker_mod.WORKER_TASK_INFERENCE, "m", "t", ([1, 2, 3], None), {})])
+    _run_worker(worker_mod, (child, worker_mod.WORKER_TASK_INFERENCE, "m", "t", ([1, 2, 3], None), {}))
 
     assert parent.poll(2), "worker sent nothing back"
     message = parent.recv()
@@ -52,7 +42,7 @@ def test_rejected_prompt_without_reason_still_reports_error(monkeypatch):
     monkeypatch.setattr(FakeRKLLM, "run", lambda self, *args: None)
 
     parent, child = multiprocessing.Pipe()
-    _run_one_inference(worker_mod, [(child, worker_mod.WORKER_TASK_INFERENCE, "m", "t", ([1], None), {})])
+    _run_worker(worker_mod, (child, worker_mod.WORKER_TASK_INFERENCE, "m", "t", ([1], None), {}))
 
     assert parent.poll(2), "worker sent nothing back"
     assert worker_mod.worker_error_message(parent.recv()) is not None
@@ -70,7 +60,7 @@ def test_aborted_inference_still_reports_finished_not_error(monkeypatch):
 
     monkeypatch.setattr(FakeRKLLM, "run", aborted_run)
 
-    _run_one_inference(worker_mod, [(child, worker_mod.WORKER_TASK_INFERENCE, "m", "t", ([1], None), {})])
+    _run_worker(worker_mod, (child, worker_mod.WORKER_TASK_INFERENCE, "m", "t", ([1], None), {}))
 
     assert parent.poll(2), "worker sent nothing back"
     assert parent.recv() == (worker_mod.WORKER_TASK_FINISHED, 0, 0, 0, 0)

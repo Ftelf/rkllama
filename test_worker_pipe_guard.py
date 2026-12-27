@@ -2,7 +2,9 @@
 and fails on other machines. So the helpers here load the modules by path into a bare package, with
 fakes for callback.py and rkllm.py. Other test files use the same helpers."""
 import importlib.util
+import logging
 import multiprocessing
+import queue
 import sys
 import threading
 import time
@@ -12,6 +14,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent
 SRC = REPO / "src"
 sys.path.insert(0, str(SRC))
+
+WORKER_TIMEOUT = 10
 
 
 def _install_fakes():
@@ -110,91 +114,55 @@ def test_positive_control_dead_peer_send_raises():
         child.close()
 
 
-def _run_one_timed_out_task(worker_mod, run_duration):
+def _run_worker(worker_mod, *tasks):
+    """Runs the tasks and then an unload in the worker loop. Fails if the loop does not end at the unload."""
+    task_queue = queue.Queue()
+    for task in (*tasks, (None, worker_mod.WORKER_TASK_UNLOAD_MODEL, None, None, None, None)):
+        task_queue.put(task)
+    # daemon: a worker that hangs does not block the end of pytest
+    worker = threading.Thread(
+        target=worker_mod.run_rkllm_worker, args=("fake-model", task_queue, queue.Queue()),
+        kwargs={"model_path": "unused", "model_dir": "unused"}, daemon=True)
+    worker.start()
+    worker.join(WORKER_TIMEOUT)
+    assert not worker.is_alive(), f"the worker still runs {WORKER_TIMEOUT} s after its start"
+    assert task_queue.empty(), "the worker ended before the unload task"
+
+
+def test_worker_survives_timed_out_peer(monkeypatch, caplog):
     """The reader times out, sends the abort and closes its end, as ChatEndpointHandler.handle_complete
     does. The worker stops the run and then sends its result to the closed pipe."""
-    task_queue = multiprocessing.Queue()
-    result_queue = multiprocessing.Queue()
-    parent_conn, child_conn = multiprocessing.Pipe()
-    task_queue.put((
-        child_conn,
-        worker_mod.WORKER_TASK_INFERENCE,
-        "text",  # inference_mode
-        "text",  # model_input_type
-        "hello", # model_input
-        {},      # options
-    ))
-    _unload_parent_conn, unload_child_conn = multiprocessing.Pipe()
-    task_queue.put((
-        unload_child_conn,
-        worker_mod.WORKER_TASK_UNLOAD_MODEL,
-        None, None, None, None,
-    ))
-
-    def client():
-        if not parent_conn.poll(0.05):
-            parent_conn.send(worker_mod.WORKER_TASK_ABORT_REQUEST)
-            parent_conn.close()
-
-    client_thread = threading.Thread(target=client)
-    client_thread.start()
-
-    worker_mod.run_rkllm_worker(
-        "fake-model", task_queue, result_queue,
-        model_path="unused", model_dir="unused",
-    )
-    client_thread.join(timeout=5)
-
-
-def test_worker_survives_timed_out_peer():
     FakeRKLLM = _install_fakes()
     worker_mod = _load_worker_module()
-    FakeRKLLM.run_duration = 0.2  # longer than the 0.05 s timeout of the reader
+    parent_conn, child_conn = multiprocessing.Pipe()
+    aborted = threading.Event()
 
-    # No assert: if _safe_send lets the BrokenPipeError out, this call raises it
-    _run_one_timed_out_task(worker_mod, run_duration=0.2)
+    def run(self, *args):
+        parent_conn.send(worker_mod.WORKER_TASK_ABORT_REQUEST)
+        parent_conn.close()
+        aborted.wait(WORKER_TIMEOUT / 2)
+
+    monkeypatch.setattr(FakeRKLLM, "run", run)
+    monkeypatch.setattr(FakeRKLLM, "abort", lambda self: aborted.set())
+
+    _run_worker(worker_mod, (child_conn, worker_mod.WORKER_TASK_INFERENCE, "text", "text", "hello", {}))
+
+    assert aborted.is_set(), "the worker did not abort the run"
+    problems = [(r.levelname, r.getMessage()) for r in caplog.records
+                if r.name == "rkllama.worker" and r.levelno >= logging.WARNING]
+    assert len(problems) == 1, problems
+    assert problems[0][0] == "WARNING" and problems[0][1].startswith("Could not deliver inference result"), problems
 
 
 def test_worker_still_delivers_result_on_the_happy_path():
     FakeRKLLM = _install_fakes()
     worker_mod = _load_worker_module()
     FakeRKLLM.run_duration = 0.05
-
-    task_queue = multiprocessing.Queue()
-    result_queue = multiprocessing.Queue()
-
     parent_conn, child_conn = multiprocessing.Pipe()
-    task_queue.put((
-        child_conn,
-        worker_mod.WORKER_TASK_INFERENCE,
-        "text", "text", "hello", {},
-    ))
-    _unload_parent_conn, unload_child_conn = multiprocessing.Pipe()
-    task_queue.put((
-        unload_child_conn,
-        worker_mod.WORKER_TASK_UNLOAD_MODEL,
-        None, None, None, None,
-    ))
 
-    worker_thread = threading.Thread(
-        target=worker_mod.run_rkllm_worker,
-        args=("fake-model", task_queue, result_queue),
-        kwargs={"model_path": "unused", "model_dir": "unused"},
-    )
-    worker_thread.start()
+    _run_worker(worker_mod, (child_conn, worker_mod.WORKER_TASK_INFERENCE, "text", "text", "hello", {}))
 
-    assert parent_conn.poll(2.0), "client never received the finished signal"
+    assert parent_conn.poll(0), "client never received the finished signal"
     finished = parent_conn.recv()
     assert isinstance(finished, tuple) and finished[0] == worker_mod.WORKER_TASK_FINISHED, finished
     parent_conn.close()
-    worker_thread.join(timeout=5)
-    assert not worker_thread.is_alive(), "worker did not exit after the unload task"
-
-
-if __name__ == "__main__":
-    test_positive_control_dead_peer_send_raises()
-    print("PASS: positive control (dead-peer send raises BrokenPipeError)")
-    test_worker_survives_timed_out_peer()
-    print("PASS: run_rkllm_worker survives a client that already closed its pipe")
-    test_worker_still_delivers_result_on_the_happy_path()
-    print("PASS: a live client still receives the real finished-inference result")

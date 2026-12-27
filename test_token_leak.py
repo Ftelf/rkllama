@@ -3,7 +3,7 @@ import sys
 import threading
 import types
 
-from test_worker_pipe_guard import _install_fakes, _load_worker_module
+from test_worker_pipe_guard import _install_fakes, _load_worker_module, _run_worker
 
 
 class _RunInsideJoinThread:
@@ -46,16 +46,13 @@ def _worker_with_late_tokens(monkeypatch, answers):
 
 
 def _run_inferences(worker_mod, n_requests):
-    task_queue = multiprocessing.Queue()
+    tasks = []
     parents = []
     for _ in range(n_requests):
         parent, child = multiprocessing.Pipe()
         parents.append(parent)
-        task_queue.put((child, worker_mod.WORKER_TASK_INFERENCE, "m", "t", ([1, 2, 3], None), {}))
-    _, unload_child = multiprocessing.Pipe()
-    task_queue.put((unload_child, worker_mod.WORKER_TASK_UNLOAD_MODEL, None, None, None, None))
-    worker_mod.run_rkllm_worker("fake-model", task_queue, multiprocessing.Queue(),
-                                model_path="unused", model_dir="unused")
+        tasks.append((child, worker_mod.WORKER_TASK_INFERENCE, "m", "t", ([1, 2, 3], None), {}))
+    _run_worker(worker_mod, *tasks)
 
     texts = []
     for parent in parents:
