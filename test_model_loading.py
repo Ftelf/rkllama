@@ -25,9 +25,13 @@ def env(monkeypatch):
     FakeRKLLM, worker_mod = _fresh_worker_module()
     saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
     monkeypatch.setattr(worker_mod, "_kill_orphaned_workers", lambda: None)
-    monkeypatch.setattr(worker_mod.WorkerManager, "start_models_monitor", lambda self, interval=60: None)
+    start_models_monitor = worker_mod.WorkerManager.start_models_monitor
+    monitor_starts = []
+    monkeypatch.setattr(worker_mod.WorkerManager, "start_models_monitor",
+                        lambda self, interval=60: monitor_starts.append(self))
     manager = worker_mod.WorkerManager()
-    yield types.SimpleNamespace(FakeRKLLM=FakeRKLLM, worker_mod=worker_mod, manager=manager)
+    yield types.SimpleNamespace(FakeRKLLM=FakeRKLLM, worker_mod=worker_mod, manager=manager,
+                                start_models_monitor=start_models_monitor, monitor_starts=monitor_starts)
     atexit.unregister(manager.stop_all)
     for sig, handler in saved.items():
         signal.signal(sig, handler)
