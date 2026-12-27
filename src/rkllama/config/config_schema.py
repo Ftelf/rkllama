@@ -70,8 +70,11 @@ class ConfigField(Generic[T]):
                 return float(value)
             elif self.field_type == FieldType.BOOLEAN:
                 if isinstance(value, str):
-                    # Any other text is False, without an error
-                    return value.lower() in ('true', 'yes', '1', 'on', 'y')
+                    if value.lower() in ('true', 'yes', '1', 'on', 'y'):
+                        return True
+                    if value.lower() in ('false', 'no', '0', 'off', 'n'):
+                        return False
+                    raise ValueError("not a boolean")
                 return bool(value)
             elif self.field_type == FieldType.LIST:
                 if isinstance(value, str):
@@ -88,7 +91,7 @@ class ConfigField(Generic[T]):
                 return str(value)
             else:
                 return value
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError, OverflowError) as e:
             raise ValueError(f"Failed to convert value {value} to {self.field_type.value}: {str(e)}")
 
 class ConfigSectionSchema:
@@ -231,30 +234,27 @@ def create_rkllama_schema() -> ConfigSchema:
     paths.path("src", "src", "Path to source files")
     paths.path("lib", "lib", "Path to library files")
     paths.path("temp", "temp", "Path to temporary files")
+    paths.path("llamacpp", "", "Path to the folder with the llama-server executable")
     
-    # The numbers of this section are string fields. A text that the code cannot convert, for example
-    # "0.5" for max_minutes_loaded_in_memory, passes all checks here and in config.py, and raises
-    # ValueError where it is used. The defaults are numbers, but RKLLAMAConfig.validate converts them
-    # to strings
     model = schema.add_section("model", description="Model configuration")
     model.string("default", "", "Default model to use")
-    model.string("default_temperature", 0.5, "Default temperature for the model to use")
-    model.string("default_enable_thinking", False, "Default Enable Thinking for the model to use")
-    model.string("default_num_ctx", 4096, "Default Context Length for the model to use")
-    model.string("default_max_new_tokens", 1024, "Default Max New Tokens for the model to use")
-    model.string("default_top_k", 7, "Default Top K for the model to use")
-    model.string("default_top_p", 0.5, "Default Top P for the model to use")
-    model.string("default_repeat_penalty", 1.1, "Default Repeat Penalty for the model to use")
-    model.string("default_frequency_penalty", 0.0, "Default Frequency Penalty for the model to use")
-    model.string("default_presence_penalty", 0.0, "Default Presence Penalty for the model to use")
-    model.string("default_mirostat", 0, "Default Mirostat for the model to use")
-    model.string("default_mirostat_tau", 3, "Default Mirostat Tau for the model to use")
-    model.string("default_mirostat_eta", 0.1, "Default Mirostat Eta for the model to use")
-    model.string("max_minutes_loaded_in_memory", 30, "Max minutes allowed to be load in memory a model without any activity/inference")
-    model.string("max_number_models_loaded_in_memory", 9, "Max number of RKLLM/GGUF models loaded at once, and number of NPU domains that they share (a large GGUF model can take several). Loading another one unloads the least recently used idle model, or waits while all are busy")
-    model.string("max_seconds_waiting_worker_response", 300, "Max number of seconds waiting for a worker response in an inference, or for a free model slot while all loaded models are busy")
-    model.string("max_days_prompt_cache", 1, "Max number of days to wait before delete unused prompt cache files")
-    model.string("prefill_drop_kill_min_tokens", 1000, "Min prompt tokens of an RKLLM text request whose client left before the first token for its worker to be killed (the prefill cannot be aborted); the next request loads the model again. 0 turns it off")
+    model.float("default_temperature", 0.5, "Default temperature for the model to use")
+    model.boolean("default_enable_thinking", False, "Default Enable Thinking for the model to use")
+    model.integer("default_num_ctx", 4096, "Default Context Length for the model to use")
+    model.integer("default_max_new_tokens", 1024, "Default Max New Tokens for the model to use")
+    model.integer("default_top_k", 7, "Default Top K for the model to use")
+    model.float("default_top_p", 0.5, "Default Top P for the model to use")
+    model.float("default_repeat_penalty", 1.1, "Default Repeat Penalty for the model to use")
+    model.float("default_frequency_penalty", 0.0, "Default Frequency Penalty for the model to use")
+    model.float("default_presence_penalty", 0.0, "Default Presence Penalty for the model to use")
+    model.integer("default_mirostat", 0, "Default Mirostat for the model to use")
+    model.float("default_mirostat_tau", 3, "Default Mirostat Tau for the model to use")
+    model.float("default_mirostat_eta", 0.1, "Default Mirostat Eta for the model to use")
+    model.integer("max_minutes_loaded_in_memory", 30, "Max minutes allowed to be load in memory a model without any activity/inference")
+    model.integer("max_number_models_loaded_in_memory", 9, "Max number of RKLLM/GGUF models loaded at once, and number of NPU domains that they share (a large GGUF model can take several). Loading another one unloads the least recently used idle model, or waits while all are busy")
+    model.integer("max_seconds_waiting_worker_response", 300, "Max number of seconds waiting for a worker response in an inference, or for a free model slot while all loaded models are busy")
+    model.integer("max_days_prompt_cache", 1, "Max number of days to wait before delete unused prompt cache files")
+    model.integer("prefill_drop_kill_min_tokens", 1000, "Min prompt tokens of an RKLLM text request whose client left before the first token for its worker to be killed (the prefill cannot be aborted); the next request loads the model again. 0 turns it off")
 
     
     
