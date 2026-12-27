@@ -13,7 +13,6 @@ CLIENT_PATH = os.path.join(os.path.dirname(__file__), "src", "rkllama", "client"
 @pytest.fixture
 def client(monkeypatch):
     # client.py reads the port at its import. The real rkllama.config reads the ini files of the host
-    # and writes config.env
     fake_config = types.ModuleType("rkllama.config")
     fake_config.get = lambda section, key: "8080"
     fake_config.get_path = lambda *a: "/nonexistent"

@@ -11,9 +11,7 @@ from rkllama.config.config import RKLLAMAConfig
 
 @pytest.fixture
 def cfg(monkeypatch):
-    # So that no ini file and no RKLLAMA_* variable of the host changes the result, and no test value
-    # goes into config.env
-    monkeypatch.setattr(RKLLAMAConfig, "_generate_shell_config", lambda self: None)
+    # So that no ini file and no RKLLAMA_* variable of the host changes the result
     for loader in ("_load_system_ini", "_load_user_ini", "_load_project_ini", "_load_env_vars"):
         monkeypatch.setattr(RKLLAMAConfig, loader, lambda self: None)
     return RKLLAMAConfig()
