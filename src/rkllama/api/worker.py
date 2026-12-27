@@ -143,6 +143,7 @@ from datetime import datetime, timedelta
 from.model_utils import context_length_from_options, get_model_size, get_encoder_model_path, get_property_modelfile, is_rkllm_model, is_gguf_model, get_rknn_onnx_files_from_model, GGUF_FILE_ARGS
 from .classes import *
 from .callback import *
+from .errors import ApiError
 from .request_log import clean
     
 from operator import attrgetter
@@ -1076,6 +1077,12 @@ class ModelSlotsBusy(RuntimeError):
     model has some and no NPU domain is free, or the model itself has some and must be reloaded."""
 
 
+def _not_loaded_error(model_name):
+    message = f"Model '{model_name}' is not loaded (it may have been unloaded for another model). Try again."
+    logger.error(message)
+    return ApiError(500, message)
+
+
 class WorkerManager:
     def __init__(self):
         self.workers = {}  # model name -> Worker
@@ -1695,19 +1702,19 @@ class WorkerManager:
     
     def _send_tracked_task(self, model_name, task, before_send=None, request_id=None):
         """Send a task and return its pipe as a TrackedConnection. The model is busy until that pipe
-        is closed. Raises RuntimeError if the model is not loaded.
+        is closed. Raises ApiError 500 if the model is not loaded.
 
         ``before_send`` runs first, with the model already busy. If ``task`` is callable, it builds
         the task from the result of ``before_send``."""
         if not self.begin_request(model_name):
-            raise RuntimeError(f"Model '{model_name}' is not loaded (it may have been unloaded for another model). Try again.")
+            raise _not_loaded_error(model_name)
         try:
             prepared = before_send() if before_send is not None else None
             # The reader watches the process of the Worker object that got the task, also if the model
             # is unloaded or loaded again later
             worker = self.workers.get(model_name)
             if worker is None:
-                raise RuntimeError(f"Model '{model_name}' is not loaded. Try again.")
+                raise _not_loaded_error(model_name)
             parent_conn = self._send_task_to(worker, model_name, task(prepared) if callable(task) else task, request_id)
         except BaseException:
             self.end_request(model_name)
@@ -1917,7 +1924,7 @@ class WorkerManager:
 
     def inference(self, model_name, prompt_input, prompt_cache_file, options, request_id=None):
         """Queue an inference and return its pipe (_send_tracked_task). prompt_input is a list of token
-        ids. Raises RuntimeError if the model is not loaded."""
+        ids. Raises ApiError 500 if the model is not loaded."""
         if model_name in self.workers.keys():
             model_input = (prompt_input, prompt_cache_file)
             
@@ -1929,11 +1936,11 @@ class WorkerManager:
 
             return parent_conn
 
-        raise RuntimeError(f"Model '{model_name}' is not loaded (it may have been unloaded for another model). Try again.")
+        raise _not_loaded_error(model_name)
 
 
     def embedding(self, model_name, text_input, prompt_cache_file = None, options = None, request_id=None):
-        """Queue an embedding of a text and return its pipe (_send_tracked_task). Raises RuntimeError
+        """Queue an embedding of a text and return its pipe (_send_tracked_task). Raises ApiError 500
         if the model is not loaded."""
         if model_name in self.workers.keys():
             model_input = (text_input, prompt_cache_file)
@@ -1942,18 +1949,20 @@ class WorkerManager:
             
             return parent_conn
 
-        raise RuntimeError(f"Model '{model_name}' is not loaded (it may have been unloaded for another model). Try again.")
+        raise _not_loaded_error(model_name)
 
     def multimodal(self, model_name, prompt_input, images, prompt_cache_file, options, video = None, request_id=None):
         """inference() for a text prompt with images. Runs the vision encoder first and waits for it.
-        Raises RuntimeError also if the model has no vision encoder or if the encoder fails."""
+        Raises ApiError 400 if the model has no vision encoder, ApiError 500 if the model is not loaded,
+        and RuntimeError if the encoder fails."""
 
         if model_name in self.workers.keys():
 
             model_encoder_path = get_encoder_model_path(model_name)
 
             if model_encoder_path is None:
-                raise RuntimeError(f"No encoder model (.rknn) found for : {model_name}")
+                raise ApiError(400, f"{model_name} does not support images: it has no vision encoder (.rknn file)",
+                               type="invalid_request_error", param="model")
 
             image_width = int(get_property_modelfile(model_name, 'IMAGE_WIDTH', rkllama.config.get_path("models"))) 
             image_height = int(get_property_modelfile(model_name, 'IMAGE_HEIGHT', rkllama.config.get_path("models"))) 
@@ -1964,6 +1973,8 @@ class WorkerManager:
                 image_embed  =  self.get_images_embed(model_name, model_encoder_path, images, image_width, image_height)
 
                 if image_embed is None:
+                    if model_name not in self.workers:
+                        raise _not_loaded_error(model_name)
                     raise RuntimeError(f"Unexpected error encoding image for model : {model_name}")
 
                 return (prompt_input, image_embed, n_image_tokens, image_width, image_height, num_images, None, None, None, None, None, prompt_cache_file)
@@ -1980,7 +1991,7 @@ class WorkerManager:
             
             return parent_conn
 
-        raise RuntimeError(f"Model '{model_name}' is not loaded (it may have been unloaded for another model). Try again.")
+        raise _not_loaded_error(model_name)
 
 
     def get_images_embed(self, model_name, model_encoder_path, images, image_width, image_height) -> None:
@@ -2044,9 +2055,9 @@ class WorkerManager:
     def _run_rknn_task(self, model_name, task, what):
         """Send an RKNN task and return the answer of the worker. The busy mark of this task ends when
         the method returns or raises, also after a timeout, when the worker can still run the task.
-        Raises TimeoutError if no answer comes within max_seconds_waiting_worker_response, and
-        RuntimeError if the model is not loaded, the worker reports an error or the worker exits
-        without a result."""
+        Raises TimeoutError if no answer comes within max_seconds_waiting_worker_response, ApiError 500
+        if the model is not loaded, and RuntimeError if the worker reports an error or exits without a
+        result."""
         timeout = int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))
         parent_pipe = self._send_tracked_task(model_name, task)
         try:
