@@ -307,8 +307,7 @@ def prompt_too_long_message(n_prompt_tokens: int, max_context: int) -> str:
 
 def context_length_from_options(options) -> int:
     """The context length of an .rkllm model that loads with these options: num_ctx, or default_num_ctx
-    of the configuration. Raises ValueError if the value is not a number and OverflowError if it is
-    infinite. Only default_num_ctx can be such a value, because the others are checked before."""
+    of the configuration."""
     return int(float((options or {}).get("num_ctx", rkllama.config.get("model", "default_num_ctx"))))
 
 
@@ -431,9 +430,8 @@ def get_model_full_options(model_name: str, models_path: str = "models", request
             
     
 def modelfile_context_length(model_name: str, models_path: str = "models") -> int:
-    """The context length of an .rkllm model if the request that loads it has no num_ctx. Raises like
-    context_length_from_options, and ApiError 500 for a wrong NUM_CTX line. The other lines are not
-    checked."""
+    """The context length of an .rkllm model if the request that loads it has no num_ctx. Raises
+    ApiError 500 for a wrong NUM_CTX line. The other lines are not checked."""
     lines = _modelfile_lines(model_name, models_path)
     return context_length_from_options({"num_ctx": _modelfile_number(model_name, *lines["num_ctx"])}
                                        if "num_ctx" in lines else None)
@@ -518,7 +516,7 @@ def get_gguf_model_path(model_name) -> str:
     if os.path.isdir(model_path):
 
         config_file = os.path.join(model_path, "config.ini")
-        configuration = configparser.ConfigParser()
+        configuration = configparser.ConfigParser(interpolation=None)
         configuration.read(config_file)
 
         args = configuration["ARGS"] if "ARGS" in configuration else {}

@@ -175,7 +175,9 @@ def test_gguf_file_does_not_depend_on_the_listing_order(server, utils, tmp_path,
      "mmproj = a.gguf\n--mmproj = b.gguf\nmodel-draft = c.gguf\n--model-draft = d.gguf\n"
      "spec-draft-model = e.gguf\n--spec-draft-model = f.gguf", "model.gguf"),
     (["a.gguf", "b.gguf"], "mmproj = a.gguf\nmodel-draft = b.gguf", None),
-], ids=["projector", "draft-name-in-model-name", "same-name-in-a-subfolder", "subfolder", "all-entries", "no-model-left"])
+    (["50%.gguf", "60%%.gguf", "model.gguf"], "mmproj = 50%.gguf\nmodel-draft = 60%%.gguf", "model.gguf"),
+], ids=["projector", "draft-name-in-model-name", "same-name-in-a-subfolder", "subfolder", "all-entries", "no-model-left",
+        "percent-sign"])
 def test_gguf_file_is_not_one_that_config_ini_names(server, utils, tmp_path, files, args, expected):
     _model(tmp_path, dict.fromkeys(files, 1), config_ini=f"[ARGS]\n{args}\n")
     expected = expected and str(tmp_path / "m" / expected)

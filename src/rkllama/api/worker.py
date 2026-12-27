@@ -747,7 +747,7 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
         logger.debug(f"Executing llama.cpp on port {port} for model {gguf_model_path} in domain {base_domain_id}")
         
         config_file = os.path.join(gguf_model_dir, "config.ini")
-        configuration = configparser.ConfigParser()
+        configuration = configparser.ConfigParser(interpolation=None)
         configuration.read(config_file)
 
         # Format of RKNPU_DOMAINS: rk-llama.cpp, ggml/src/ggml-rknpu2/ggml-rknpu2.cpp, parse_domain_list

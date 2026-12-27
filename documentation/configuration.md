@@ -57,6 +57,14 @@ data = data
 logs = logs/rkllama
 ```
 
+A value is read as written. `%` has no special meaning: `models = /m/100%x` gives the path `/m/100%x`, `%%` stays `%%`, and a reference such as `%(name)s` is not replaced.
+
+## Invalid Values
+
+If rkllama cannot convert a value to the type of its key, it keeps the value of the source with the next lower priority. It logs a warning with the key, the invalid text and the value that it keeps. For example, if `rkllama.ini` has `port = 9999` and `RKLLAMA_SERVER_PORT` is `abc`, the port is 9999. The server still starts. A warning about a file or an environment variable goes only to the console, and not to `rkllama_server.log`, because rkllama reads these values before it opens the log file.
+
+This rule also covers the numbers in the `[model]` section. The keys that start with `max_`, and `prefill_drop_kill_min_tokens`, `default_num_ctx`, `default_max_new_tokens`, `default_top_k` and `default_mirostat` are whole numbers. For these keys, `0.5`, `7.0` and `5m` are invalid.
+
 ## Environment Variables
 
 Environment variables can override settings using the format `RKLLAMA_SECTION_KEY`.
@@ -66,8 +74,8 @@ For example:
 - `RKLLAMA_PATHS_MODELS=/opt/models` sets the models path
 
 Special environment variables:
-- `RKLLAMA_DEBUG=(1|true|yes|on)` enables debug mode
-- `RKLLAMA_DEBUG=(0|false|no|off)` disables debug mode
+- `RKLLAMA_DEBUG=(1|true|yes|on|y)` enables debug mode
+- `RKLLAMA_DEBUG=(0|false|no|off|n)` disables debug mode
 
 ## Command-line Arguments
 
@@ -135,7 +143,9 @@ config.reload_config()
 
 ## Type Conversion
 
-The configuration system automatically handles type conversion based on the schema or heuristic detection:
+A key of the schema (`config_schema.py`) has a fixed type. For a boolean key, `true`, `yes`, `on`, `1` and `y` mean `True`, and `false`, `no`, `off`, `0` and `n` mean `False`. Upper and lower case do not matter. Any other text is invalid (see "Invalid Values"). A path is always text, also if it is a number or has a comma.
+
+For any other key, the text decides the type:
 
 - `true`, `yes`, `on`, `1` → Boolean `True`
 - `false`, `no`, `off`, `0` → Boolean `False`

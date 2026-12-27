@@ -120,6 +120,16 @@ def test_an_argument_without_a_value_becomes_a_flag(launched):
     assert launched.cmds[0][-3:] == ["--kv-unified", "--parallel", "4"]
 
 
+def test_a_percent_sign_in_the_model_config_reaches_llama_server_as_written(launched):
+    (launched.model_dir / "config.ini").write_text(
+        "[ENV]\nLD_LIBRARY_PATH = /lib/100%x\n[ARGS]\nmmproj = 50%.gguf\napi-key-file = /k/%%/%(mmproj)s\n")
+
+    _run(launched, [9])
+
+    assert launched.envs[0]["LD_LIBRARY_PATH"] == "/lib/100%x"
+    assert launched.cmds[0][-4:] == ["--mmproj", str(launched.model_dir / "50%.gguf"), "--api-key-file", "/k/%%/%(mmproj)s"]
+
+
 def test_variables_of_the_server_process_do_not_reach_llama_server(launched, monkeypatch):
     monkeypatch.setenv("LLAMA_ARG_N_PARALLEL", "4")
     monkeypatch.setenv("LLAMA_ARG_CTX_SIZE", "512")

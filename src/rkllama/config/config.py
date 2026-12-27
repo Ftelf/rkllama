@@ -41,18 +41,14 @@ class RKLLAMAConfig:
             
         return (None, None)
     
-    def _infer_and_convert_type(self, section: str, key: str, value: str) -> Any:
-        """Convert a text from an ini file, the environment or set().
+    def _infer_and_convert_type(self, section: str, key: str, value: Any) -> Any:
+        """Convert a value from an ini file, the environment or set().
 
-        Schema field: a text that does not convert gives the schema default, not the value of a source
-        with a lower priority. Only RKLLAMAConfig.validate checks the options and the range of the
-        field.
+        Schema field: a value that does not convert gives the stored value and a warning. Only
+        RKLLAMAConfig.validate checks the options and the range of the field.
 
-        Other key, for example paths.llamacpp: the text decides the type. "1" and "0" become booleans,
-        and a text with a comma becomes a list."""
-        if value is None:
-            return None
-            
+        Other key: the text decides the type. "1" and "0" become booleans, and a text with a comma
+        becomes a list."""
         field_type, default = self._get_field_info(section, key)
         if field_type is not None:
             try:
@@ -60,8 +56,10 @@ class RKLLAMAConfig:
                 temp_field = ConfigField(field_type, default)
                 return temp_field.validate(value)
             except ValueError:
-                logger.warning(f"Schema validation failed for {section}.{key}={value}. Using default.")
-                return default
+                current = self.config[section][key]
+                logger.warning(f"Invalid value for {section}.{key}: {value!r} is not of type {field_type.value}. "
+                               f"Keeping {current!r}")
+                return current
         
         if not isinstance(value, str):
             return value
@@ -112,7 +110,7 @@ class RKLLAMAConfig:
         
         logger.debug(f"Loading configuration from: {config_path}")
         
-        config = configparser.ConfigParser()
+        config = configparser.ConfigParser(interpolation=None)
         config.read(config_path)
         
         for section in config.sections():
@@ -166,10 +164,7 @@ class RKLLAMAConfig:
                 continue
             
             if env_var == "RKLLAMA_DEBUG":
-                if value.lower() in ["1", "true", "yes", "on"]:
-                    self.set("server", "debug", True)
-                elif value.lower() in ["0", "false", "no", "off"]:
-                    self.set("server", "debug", False)
+                self.set("server", "debug", value)
                 continue
                 
             parts = env_var.split("_")
@@ -242,9 +237,7 @@ class RKLLAMAConfig:
         self._path_cache = {}
     
     def set(self, section: str, key: str, value: Any):
-        """Store a value. If the value does not convert to the type of its schema field, log a warning
-        and store the schema default, not the old value. Only RKLLAMAConfig.validate checks the options
-        and the range of the field."""
+        """Store a value, converted by _infer_and_convert_type."""
         if section not in self.config:
             self.config[section] = {}
         
@@ -252,31 +245,14 @@ class RKLLAMAConfig:
             (key not in self.config.get(section, {}) or 
              self.config[section].get(key) != value))
         
-        field_type, default_value = self._get_field_info(section, key)
-        
-        if field_type is not None:
-            try:
-                from rkllama.config.config_schema import ConfigField
-                temp_field = ConfigField(field_type, default_value)
-                validated_value = temp_field.validate(value)
-                self.config[section][key] = validated_value
-            except ValueError as e:
-                logger.warning(f"Invalid value for {section}.{key}: {value} - {str(e)}")
-                self.config[section][key] = default_value
-        else:
-            if isinstance(value, str):
-                self.config[section][key] = self._infer_and_convert_type(section, key, value)
-            else:
-                self.config[section][key] = value
+        self.config[section][key] = self._infer_and_convert_type(section, key, value)
         
         if invalidate_path_cache:
             self._clear_path_cache()
     
     def get(self, section: str, key: str, default: Any = None, as_type: Optional[Union[FieldType, type]] = None) -> Any:
         """The stored value, or `default` if the key does not exist. With `as_type`, convert the stored
-        value. A ValueError or TypeError of the conversion gives `default` and a warning.
-
-        Without `as_type`, a number of the [model] section can be a string (create_rkllama_schema)."""
+        value. A ValueError or TypeError of the conversion gives `default` and a warning."""
         if section not in self.config:
             return default
             
@@ -368,8 +344,7 @@ class RKLLAMAConfig:
         models, logs, data and temp. Logs the first invalid value of each section and each folder that
         it cannot create, and then returns False.
 
-        If one value of a section is invalid, the whole section stays as it is, also the invalid value.
-        The values of the [model] section become strings, also the defaults: False becomes "False"."""
+        If one value of a section is invalid, the whole section stays as it is, also the invalid value."""
         errors = []
         
         for section_name, section_schema in RKLLAMA_SCHEMA.sections.items():
@@ -401,7 +376,7 @@ class RKLLAMAConfig:
         """Write all current values to rkllama.ini in app_root, also the defaults and the values from
         the environment and the command line."""
         project_config_path = os.path.join(self.app_root, "rkllama.ini")
-        config = configparser.ConfigParser()
+        config = configparser.ConfigParser(interpolation=None)
         
         for section, values in self.config.items():
             if section not in config:
