@@ -11,8 +11,7 @@ import rkllama.config
 STREAM_MODE = True
 VERBOSE = False
 HISTORY = []
-PREFIX_MESSAGE = "<|im_start|>system You are a helpful assistant. <|im_end|> <|im_start|>user"
-SUFFIX_MESSAGE = "<|im_end|><|im_start|>assistant"
+SYSTEM_PROMPT = ""
 
 RESET = "\033[0m"
 BOLD = "\033[1m"
@@ -57,12 +56,26 @@ def print_help_chat():
     print(f"{YELLOW}exit{RESET}            : Exits the conversation.\n")
 
 
+def _error_message(text):
+    try:
+        error = json.loads(text)["error"]
+    except (ValueError, KeyError, TypeError):
+        return text
+    if isinstance(error, dict):
+        error = error.get("message")
+    return error or text
+
+
 def check_status():
     try:
         response = requests.get(API_URL)
-        return response.status_code
-    except:
-        return 500
+        if response.status_code == 200:
+            return True
+        reason = f"{response.status_code} - {_error_message(response.text)}"
+    except requests.RequestException as e:
+        reason = e
+    print(f"{RED}Error: Server not started or not accessible at {API_URL}: {reason}\n{RESET}rkllama_server{CYAN} command to start the server.{RESET}")
+    return False
 
 def list_models():
     try:
@@ -72,10 +85,12 @@ def list_models():
             print(f"{GREEN}{BOLD}Available models:{RESET}")
             for model in models:
                 print(f"- {model}")
+            return True
         else:
             print(f"{RED}Error retrieving models: {response.status_code} - {response.text}{RESET}")
     except requests.RequestException as e:
         print(f"{RED}Query error: {e}{RESET}")
+    return False
 
 def list_running_models():
     try:
@@ -84,7 +99,7 @@ def list_running_models():
             models = response.json().get("models", [])
             if not models:
                 print(f"{YELLOW}No model currently loaded.{RESET}")
-                return
+                return True
 
             _ansi_re = re.compile(r'\033\[[0-9;]*m')
 
@@ -122,10 +137,12 @@ def list_running_models():
                 print(sep_bot)
                 if i < len(models) - 1:
                     print()
+            return True
         else:
             print(f"{RED}Error retrieving running models: {response.status_code} - {response.text}{RESET}")
     except requests.RequestException as e:
         print(f"{RED}Query error: {e}{RESET}")
+    return False
 
 
 def load_model(model_name, From=None, huggingface_path=None):
@@ -141,7 +158,7 @@ def load_model(model_name, From=None, huggingface_path=None):
             print(f"{GREEN}{BOLD}Model {model_name} loaded successfully.{RESET}")
             return True
         else:
-            print(f"{RED}Error loading model: {response.status_code} - {response.json().get('error', response.text)}{RESET}")
+            print(f"{RED}Error loading model: {response.status_code} - {_error_message(response.text)}{RESET}")
         return False
     except requests.RequestException as e:
         print(f"{RED}Query error: {e}{RESET}")
@@ -153,10 +170,12 @@ def unload_model(model_name):
         response = requests.post(API_URL + "unload_model", json={"model_name": model_name})
         if response.status_code == 200:
             print(f"{GREEN}{BOLD}Model successfully unloaded.{RESET}")
+            return True
         else:
-            print(f"{RED}Error when unloading model: {response.status_code} - {response.json().get('error', response.text)}{RESET}")
+            print(f"{RED}Error when unloading model: {response.status_code} - {_error_message(response.text)}{RESET}")
     except requests.RequestException as e:
         print(f"{RED}Query error: {e}{RESET}")
+    return False
 
 
 def _print_verbose(usage, model_name="?", finish_reason="?", timings=None):
@@ -197,14 +216,12 @@ def _print_verbose(usage, model_name="?", finish_reason="?", timings=None):
 
 
 def send_message(model, message):
-    global HISTORY
-
-    HISTORY.append({"role": "user", "content": message})
-
+    system = [{"role": "system", "content": SYSTEM_PROMPT}] if SYSTEM_PROMPT else []
+    question = {"role": "user", "content": message}
 
     payload = {
         "model" : model,
-        "messages": HISTORY,
+        "messages": system + HISTORY + [question],
         "stream": STREAM_MODE
     }
     if STREAM_MODE and VERBOSE:
@@ -220,43 +237,49 @@ def send_message(model, message):
                     print(f"{CYAN}{BOLD}Assistant:{RESET} ", end="")
                     assistant_message = ""
                     finish_reason     = ""
+                    error             = ""
                     final_json        = {
                         "usage": {}
                     }
 
-                    for line in response.iter_lines(decode_unicode=True):
-                        if line:
-                            try:
-                                json_line_striped = line.removeprefix("data: ").strip()
-                                if json_line_striped != "[DONE]":
-                                    response_json = json.loads(json_line_striped) 
-                                    
-                                    final_json = response_json
+                    for line in response.iter_lines():
+                        line = line.decode("utf-8", "replace")
+                        frame = line.removeprefix("data:").strip()
+                        if not line.startswith("data:") or frame == "[DONE]":
+                            continue
+                        try:
+                            response_json = json.loads(frame)
+                            choices = response_json["choices"]
+                        except (ValueError, KeyError, TypeError):
+                            error = _error_message(frame)
+                            continue
 
-                                    if len(response_json["choices"]) > 0 and "delta" in response_json["choices"][0].keys():
-                                        if "content" in response_json["choices"][0]["delta"].keys():                                        
-                                            content_chunk = response_json["choices"][0]["delta"]["content"]
-                                            if content_chunk:
-                                                sys.stdout.write(content_chunk)
-                                                sys.stdout.flush()
-                                                assistant_message += content_chunk
-                                        fr = response_json["choices"][0].get("finish_reason")
-                                        if fr:
-                                            finish_reason = fr
-                            except json.JSONDecodeError:
-                                print(f"{RED}Error detecting JSON response.{RESET}")
+                        final_json = response_json
+                        if choices:
+                            content_chunk = (choices[0].get("delta") or {}).get("content")
+                            if content_chunk:
+                                sys.stdout.write(content_chunk)
+                                sys.stdout.flush()
+                                assistant_message += content_chunk
+                            finish_reason = choices[0].get("finish_reason") or finish_reason
+
+                    if not finish_reason and not error:
+                        error = "The stream ended before the answer was complete."
+                    if error:
+                        print(f"\n{RED}Streaming error: {error}{RESET}")
+                        return
 
                     if VERBOSE == True:
-                        usage = final_json.get("usage", {})
+                        usage = final_json.get("usage") or {}
                         model_name = final_json.get("model", "?")
                         _print_verbose(usage, model_name, finish_reason, final_json.get("timings"))
 
-                    HISTORY.append({"role": "assistant", "content": assistant_message})
+                    HISTORY.extend([question, {"role": "assistant", "content": assistant_message}])
 
                     print("\n")
 
                 else:
-                    print(f"{RED}Streaming error: {response.status_code} - {response.text}{RESET}")
+                    print(f"{RED}Streaming error: {response.status_code} - {_error_message(response.text)}{RESET}")
 
         else:
             response = requests.post(API_URL + "v1/chat/completions", json=payload)
@@ -274,29 +297,25 @@ def send_message(model, message):
                             finish_reason = response_json["choices"][0].get("finish_reason", "?")
                         _print_verbose(usage, model_name, finish_reason, response_json.get("timings"))
                         
-                HISTORY.append({"role": "assistant", "content": assistant_message})
+                HISTORY.extend([question, {"role": "assistant", "content": assistant_message}])
             else:
-                print(f"{RED}Query error: {response.status_code} - {response.text}{RESET}")
+                print(f"{RED}Query error: {response.status_code} - {_error_message(response.text)}{RESET}")
 
     except requests.RequestException as e:
-        print(f"{RED}Query error: {e}{RESET}")
+        print(f"\n{RED}Query error: {e}{RESET}")
 
 def remove_model(model):
     try:
         response_rm = requests.delete(API_URL + "rm", json={"model": model})
     except requests.RequestException as e:
         print(f"{RED}Query error: {e}{RESET}")
-        return
+        return False
 
     if response_rm.status_code == 200:
         print(f"{GREEN}The model has been successfully deleted!{RESET}")
-    else:
-        try:
-            body = response_rm.json()
-        except ValueError:
-            body = None
-        error = body.get('error', response_rm.text) if isinstance(body, dict) else response_rm.text
-        print(f"{RED}Error removing model: {response_rm.status_code} - {error}{RESET}")
+        return True
+    print(f"{RED}Error removing model: {response_rm.status_code} - {_error_message(response_rm.text)}{RESET}")
+    return False
 
 
 def pull_model(model):
@@ -307,9 +326,6 @@ def pull_model(model):
         model_name = input(f"{CYAN}Custom Model Name{RESET} ( example: tinyllama-chat:1.1b ): ")
         model = repo.strip() + "/" + filename.strip()
     else:
-        if len(model.split("/")) < 4:
-            print(f"{RED}Error: Use pull {PULL_USAGE}{RESET}")
-            return
         model, model_name = model.rsplit("/", 1)
 
     try:
@@ -318,7 +334,7 @@ def pull_model(model):
         if response.status_code != 200:
             print(f"{RED}Error: Received status code {response.status_code}.{RESET}")
             print(response.text)
-            return
+            return False
 
         def update_progress(progress):
             bar_length = 50
@@ -346,12 +362,14 @@ def pull_model(model):
 
         if not failed:
             print(f"\n{GREEN}Download complete.{RESET}")
+        return not failed
     except requests.RequestException as e:
         print(f"Error connecting to server: {e}")
+        return False
 
 
 def chat(model):
-    global VERBOSE, STREAM_MODE, HISTORY, PREFIX_MESSAGE
+    global VERBOSE, STREAM_MODE, HISTORY, SYSTEM_PROMPT
     os.system("clear")
     print_help_chat()
     
@@ -367,7 +385,7 @@ def chat(model):
             os.system("clear")
         elif user_input.lower() == "exit":
             print(f"{RED}End of conversation.{RESET}")
-            break
+            return True
         elif user_input == "/set stream":
             STREAM_MODE = True
             print(f"{GREEN}Stream mode successfully activated!{RESET}")
@@ -381,9 +399,8 @@ def chat(model):
             VERBOSE = False
             print(f"{RED}Verbose mode successfully deactivated!{RESET}")
         elif user_input == "/set system":
-            system_prompt = input(f"{CYAN}System prompt: {RESET}")
-            PREFIX_MESSAGE = f"<|im_start|>{system_prompt}<|im_end|> <|im_start|>user"
-            print(f"{GREEN}System message successfully modified!")
+            SYSTEM_PROMPT = input(f"{CYAN}System prompt: {RESET}")
+            print(f"{GREEN}System message successfully modified!{RESET}")
         else:
             send_message(model, user_input)
 
@@ -541,6 +558,7 @@ def show_model_info(model_name):
                 print(row(k, val_str))
 
             print(sep_bot)
+            return True
 
         elif response.status_code == 400:
             print(f"{RED}Error: Missing model name{RESET}")
@@ -550,13 +568,11 @@ def show_model_info(model_name):
             print(f"{RED}Error retrieving model info: {response.status_code} - {response.text}{RESET}")
     except requests.RequestException as e:
         print(f"{RED}Query error: {e}{RESET}")
+    return False
 
 
 def main():
     global PORT, API_URL
-
-    use_no_conda = "--no-conda" in sys.argv
-    sys.argv = [arg for arg in sys.argv if arg != "--no-conda"]
 
     host = "127.0.0.1"
     filtered_args = []
@@ -578,69 +594,42 @@ def main():
         return
 
     command = sys.argv[1]
-
-    if check_status() != 200 and command not in ['serve', 'update']:
-        print(f"{RED}Error: Server not started or not accessible at {API_URL}!\n{RESET}rkllama_server{CYAN} command to start the server.{RESET}")
-        sys.exit(0)
+    model = sys.argv[2] if len(sys.argv) > 2 else ""
 
     if command == "help":
         print_help()
-
-    elif command == "serve":
-        if len(sys.argv) > 2:
-            PORT = sys.argv[2]
-
-        server_script = os.path.join(rkllama.config.get_path(), 'server.sh')
-        os.system(f"bash {server_script} {'--no-conda' if use_no_conda else ''} --port={PORT}")
-
-    elif command == "update":
+        return
+    if command == "update":
         update()
+        return
 
-    elif command == "list":
-        list_models()
+    commands = {
+        "list": list_models,
+        "info": lambda: show_model_info(model),
+        "pull": lambda: pull_model(model),
+        "rm": lambda: remove_model(model),
+        "load": lambda: load_model(model),
+        "unload": lambda: unload_model(model),
+        "ps": list_running_models,
+        "run": lambda: load_model(model) and chat(model),
+    }
 
-    elif command == "load":
-        if len(sys.argv) < 3:
-            print(f"{RED}Error: You must specify the model name.{RESET}")
-        else:
-            load_model(sys.argv[2])
-
-    elif command == "unload":
-        if len(sys.argv) < 3:
-            print(f"{RED}Error: You must specify the model name.{RESET}")
-        else:
-            unload_model(sys.argv[2])
-    elif command == "ps":
-        list_running_models()
-
-    elif command == "run":
-        if len(sys.argv) < 3:
-            print(f"{RED}Error: You must specify the model name to chat.{RESET}")
-            return
-        elif len(sys.argv) > 3:
-            print(f"{RED}Error: run takes one model name.{RESET}")
-            return
-        if load_model(sys.argv[2]):
-            chat(sys.argv[2])
-
-    elif command == "rm":
-        if len(sys.argv) < 3:
-            print(f"{RED}Error: You must specify the model name.{RESET}")
-        else:
-            remove_model(sys.argv[2])
-    
-    elif command == "pull":
-        pull_model(sys.argv[2] if len(sys.argv) > 2 else "")
-    
-    elif command == "info":
-        if len(sys.argv) < 3:
-            print(f"{RED}Error: You must specify the model name.{RESET}")
-        else:
-            show_model_info(sys.argv[2])
-
-    else:
+    if command not in commands:
         print(f"{RED}Unknown command: {command}.{RESET}")
         print_help()
+        sys.exit(1)
+    if command in ("info", "rm", "load", "unload", "run") and not model:
+        print(f"{RED}Error: You must specify the model name.{RESET}")
+        sys.exit(1)
+    if command == "run" and len(sys.argv) > 3:
+        print(f"{RED}Error: run takes one model name.{RESET}")
+        sys.exit(1)
+    if command == "pull" and model and (model.count("/") < 3 or "" in model.split("/")):
+        print(f"{RED}Error: Use pull {PULL_USAGE}{RESET}")
+        sys.exit(1)
+
+    if not check_status() or not commands[command]():
+        sys.exit(1)
 
 
 if __name__ == "__main__":
