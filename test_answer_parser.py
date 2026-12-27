@@ -3,7 +3,9 @@ tests qwen35_test.go, qwen3coder_test.go and qwen4_test.go in model/parsers, tho
 of qwen35.go and qwen3coder.go."""
 import json
 import logging
+import re
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -15,6 +17,11 @@ from test_tool_calls import FakeManager, FakePipe, _server_utils, answer_of, rou
 MODEL = "qwen-test"
 QWEN35 = {"architectures": ["Qwen3_5ForConditionalGeneration"], "model_type": "qwen3_5"}
 QWEN4 = {"architectures": ["Qwen4MoeForCausalLM"]}
+# Ollama v0.40.21, model/parsers/parsers.go, ParserForName, and model/parsers/inkling2.go
+OLLAMA_NAMES = """ripple qwen3 qwen3-thinking qwen3.5 qwen4 ornith qwen3-coder qwen3-vl-instruct qwen3-vl-thinking
+ministral passthrough harmony cogito deepseek3 olmo3 olmo3-think nemotron-3-nano nemotron-3.5-nano functiongemma
+glm-4.7 flint gemma4 gemma4-no-thinking glm-ocr lfm2 lfm2-thinking lfm3 lfm3-omni lfm3-audio laguna poolside-v1
+cohere glimmer inkling2""".split()
 
 
 def tool(name, **types):
@@ -80,7 +87,7 @@ def test_an_answer_gives_the_pieces_of_ollama(parsers, thinking, pieces, expecte
     ([], "\n\n a \n\n", "\n a \n"), ([], "7", "7"), ([], "NULL", None), (["string"], "a\r\nb", "a\nb"),
     (["string"], "7", "7"), (["integer"], "007", 7), (["integer"], "+5", 5), (["integer"], "2147483648", 2147483648),
     (["integer"], "99999999999999999999", "99999999999999999999"), (["integer"], "3.5", "3.5"), (["integer"], "1_0", "1_0"),
-    (["number"], "100.0", 100), (["number"], "1.5e-3", 0.0015), (["number"], "3.14.1", "3.14.1"), (["number"], "1e400", "1e400"),
+    (["number"], "100.0", 100), (["number"], "1.5e-3", 0.0015), (["number"], "3.14.1", "3.14.1"), (["number"], "1e400", "1e400"), (["number"], "1_000", "1_000"),
     (["boolean"], "True", True), (["boolean"], "yes", False), (["boolean", "string"], "yes", "yes"),
     (["array"], '["a", 1, null]', ["a", 1, None]), (["array"], "[1, 2", "[1, 2"), (["array"], '{"a": 1}', '{"a": 1}'),
     (["array"], "[1e400]", "[1e400]"), (["array"], "[NaN]", "[NaN]"), (["object"], '{"a": {"b": 1}}', {"a": {"b": 1}}),
@@ -168,6 +175,14 @@ def test_the_reference_answer_of_qwen4_at_every_split(parsers, tmp_path):
         content, thinking, calls = zip(*map(parser.add, pieces))
         assert ("".join(content), "".join(thinking)) == ("I'll check both.", "Need weather and UV for Montréal.")
         assert pairs(sum(calls, [])) == [("get_weather", {"city": "Montréal"}), ("set_uv_threshold", {"index": 5})]
+
+
+def test_each_parser_name_of_ollama_is_present_or_documented_as_missing(parsers):
+    text = Path(__file__).with_name("documentation").joinpath("api", "ollama-compatibility.md").read_text(encoding="utf-8")
+    section = text.partition("**Parsers that rkllama does not have**")[2].partition("\n## ")[0]
+    missing = [name for line in section.splitlines() if line.startswith("| `")
+               for name in re.findall("`(.+?)`", line.split("|")[1])]
+    assert sorted([*parsers.PARSERS, *missing]) == sorted(OLLAMA_NAMES)
 
 
 class Pipe(FakePipe):

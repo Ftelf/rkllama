@@ -465,7 +465,7 @@ When a model calls a tool, the response includes `tool_calls`:
 | **Qwen 2.5+** | `<tool_call></tool_call>` tags | ✅ Native |
 | **Qwen3.5** | `<tool_call>` with `<function=...>` XML | ✅ Native |
 | **Llama 3.2+** | Generic JSON detection | ✅ Full |
-| **Other LLMs** | Fallback JSON parsing | ✅ Compatible |
+| **Other LLMs** | Fallback JSON parsing | ⚠️ Calls in JSON form work. Calls in tags that rkllama does not know, for example those of Gemma 4, stay text (see `ollama-compatibility.md`, "Answer parsers") |
 
 ### **Features**
 
@@ -475,7 +475,7 @@ When a model calls a tool, the response includes `tool_calls`:
 - **Robust JSON parsing** with fallback methods
 - **Multiple tool calls** in a single response
 - **Thinking-aware** - with thinking on, the thinking text is sent apart from the answer and calls are searched only in the answer. A call drafted while thinking is not a call, except for a model with the answer parser `qwen3.5`
-- **Answer parser** - the line `PARSER=qwen3.5` in the Modelfile, or `tokenizer/config.json` of a Qwen3.5 model, selects the parser of Ollama for this family. `/api/show` has its name in `parser`. Details: `ollama-compatibility.md`, "Answer parsers"
+- **Answer parser** - the line `PARSER=qwen3.5` in the Modelfile, or `tokenizer/config.json` of a Qwen3.5 model, selects the parser of Ollama for this family. The names `qwen4` and `ornith` select the same parser. `/api/show` has its name in `parser`. Details: `ollama-compatibility.md`, "Answer parsers"
 
 ### **Thinking Output**
 

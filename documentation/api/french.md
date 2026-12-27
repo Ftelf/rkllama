@@ -465,7 +465,7 @@ Quand un modèle appelle un outil, la réponse inclut `tool_calls` :
 | **Qwen 2.5+** | Balises `<tool_call></tool_call>` | ✅ Natif |
 | **Qwen3.5** | `<tool_call>` avec XML `<function=...>` | ✅ Natif |
 | **Llama 3.2+** | Détection JSON générique | ✅ Complet |
-| **Autres LLMs** | Analyse JSON de fallback | ✅ Compatible |
+| **Autres LLMs** | Analyse JSON de fallback | ⚠️ Les appels au format JSON fonctionnent. Les appels dans des balises que rkllama ne connaît pas, par exemple celles de Gemma 4, restent du texte (voir `ollama-compatibility.md`, section "Answer parsers") |
 
 ### **Fonctionnalités**
 
@@ -475,7 +475,7 @@ Quand un modèle appelle un outil, la réponse inclut `tool_calls` :
 - **Analyse JSON robuste** avec méthodes de fallback
 - **Appels d'outils multiples** dans une seule réponse
 - **Prise en compte du raisonnement** - avec le raisonnement activé (thinking), le texte de raisonnement est envoyé à part de la réponse et les appels ne sont cherchés que dans la réponse. Un appel esquissé pendant le raisonnement n'est pas un appel, sauf pour un modèle avec le parser de réponse `qwen3.5`
-- **Parser de réponse** - la ligne `PARSER=qwen3.5` du Modelfile, ou le fichier `tokenizer/config.json` d'un modèle Qwen3.5, sélectionne le parser d'Ollama pour cette famille. `/api/show` donne son nom dans `parser`. Détails : `ollama-compatibility.md`, section "Answer parsers"
+- **Parser de réponse** - la ligne `PARSER=qwen3.5` du Modelfile, ou le fichier `tokenizer/config.json` d'un modèle Qwen3.5, sélectionne le parser d'Ollama pour cette famille. Les noms `qwen4` et `ornith` sélectionnent le même parser. `/api/show` donne son nom dans `parser`. Détails : `ollama-compatibility.md`, section "Answer parsers"
 
 ### **Sortie du Raisonnement**
 
