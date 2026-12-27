@@ -185,7 +185,7 @@ def _load_server(monkeypatch, tmp_path, manager):
                  ollama_stream_error_to_openai=None, OPENAI_STREAM_DONE=None)
     model_utils = _real_model_utils()
     _stub_module(monkeypatch, "rkllama.api.model_utils", extract_model_details=None,
-                 get_huggingface_model_info=None, get_property_modelfile=None, get_model_full_options=None,
+                 NUMBER_OPTIONS=model_utils.NUMBER_OPTIONS, get_property_modelfile=None, get_model_full_options=None,
                  modelfile_context_length=None, find_model_file=model_utils.find_model_file,
                  is_rkllm_model=model_utils.is_rkllm_model, is_gguf_model=model_utils.is_gguf_model, get_gguf_model_path=lambda name: f"/models/{name}/{name}.gguf",
                  read_modelfile=model_utils.read_modelfile, leaves_model_dir=model_utils.leaves_model_dir,

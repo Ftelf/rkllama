@@ -430,7 +430,7 @@ def show_model_info(model_name):
 
             name = model_info.get("name", "?")
             details = model_info.get("details", {})
-            parameters = model_info.get("parameters") or "?"
+            parameter_size = details.get("parameter_size") or "?"
             quant = details.get("quantization_level") or "?"
             family = details.get("family", "?")
             size_bytes = model_info.get("size", 0)
@@ -438,14 +438,16 @@ def show_model_info(model_name):
             modified_at = model_info.get("modified_at", "?")
             license_ = model_info.get("license", "?")
             system_prompt = model_info.get("system") or "None"
-            template = model_info.get("template", "?")
+            template = " ".join(model_info.get("template", "?").split())
+            if len(template) > W - 30:
+                template = template[:W - 33] + "..."
             model_meta = model_info.get("model_info", {})
 
             print(f"\n{CYAN}{BOLD}Model Information: {name}{RESET}")
             print(sep_top)
             print(row("Name", f"{BOLD}{name}{RESET}"))
             print(row("Family", f"{family}"))
-            print(row("Parameter size", f"{parameters}"))
+            print(row("Parameter size", f"{parameter_size}"))
             print(row("Quantization", f"{quant}"))
             print(row("Size (GB)", f"{GREEN}{size_gb:.2f} GB{RESET}" if isinstance(size_gb, float) else f"{size_gb}"))
             print(sep_mid)
@@ -455,26 +457,10 @@ def show_model_info(model_name):
             print(row("Template", f"{template}"))
             print(sep_mid)
 
-            hf = model_info.get("huggingface")
-            if hf:
-                hf_repo = hf.get("repo_id", "?")
-                hf_desc = hf.get("description", "") or ""
-                hf_desc_short = (hf_desc[:80] + "...") if len(hf_desc) > 80 else hf_desc
-                hf_tags = ", ".join(hf.get("tags", [])[:5]) or "?"
-                hf_downloads = hf.get("downloads", "?")
-                hf_likes = hf.get("likes", "?")
-
-                print(row("HF repo", f"{hf_repo}"))
-                print(row("HF desc", f"{hf_desc_short}"))
-                print(row("HF tags", f"{hf_tags}"))
-                print(row("HF downloads", f"{hf_downloads}"))
-                print(row("HF likes", f"{hf_likes}"))
-                print(sep_mid)
-
             print(row("Advanced info", ""))
             for i, (k, v) in enumerate(model_meta.items()):
                 label = f"  {k}"
-                val_str = str(v) or "?"
+                val_str = str(v)
                 if len(val_str) > W - 30:
                     val_str = val_str[:W - 33] + "..."
                 print(row(k, val_str))

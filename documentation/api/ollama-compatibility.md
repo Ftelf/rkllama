@@ -341,8 +341,17 @@ If the download failed, send the request again. If `tokenizer.json` is missing, 
   - `thinking`: the template reads `enable_thinking`. There is no `thinking` object.
   - `vision`: the folder of an `.rkllm` model has an `.rknn` file, the vision encoder. A file in a subfolder does not count.
 - `/api/show`, `.gguf` model: `model_info` has no `<family>.context_length`. llama-server sets the context (`config.ini`, else its own default) and rkllama does not know it, so it reports none rather than a wrong number. Ollama reports the trained length from the GGUF file here; a client that needs the key falls back to its own default.
-- `/api/show`, `model_info`: rkllama does not read the architecture from the model file. So the other `<family>.*` keys of Ollama, the `tokenizer.ggml.*` keys, `general.file_type` and `general.quantization_version` are not there.
+- `/api/show`, `model_info`: the only keys are `general.architecture` and, for an `.rkllm` model, `<family>.context_length`. rkllama does not read the header of the model file. The family is a guess from the name of the model, also in `details`, and `llama` if the name has no known family. The other keys of Ollama are not there.
 - `/api/ps` (and `/current_models`): `context_length` is the context a loaded `.rkllm` model runs with. For a loaded `.gguf` or RKNN model the context is unknown to rkllama and the field is left out, never `null` (Ollama types it as an integer and does not require it).
+
+## Other fields of /api/show
+
+rkllama reads the answer from the model folder. It sends no request to Hugging Face.
+
+- `parameters`: one line `<name> <value>` for each number option that rkllama reads and that has a value in the Modelfile. If the Modelfile has an option twice, the last line counts. The number is as written, without quotes and without a comment. `MAX_NEW_TOKENS` has the name `num_predict` of Ollama, and a `NUM_PREDICT` line wins over it. Without such a line the field is left out, as in Ollama. For a `.gguf` model these lines have no effect, because llama-server does not get them.
+- `template`: the `TEMPLATE="value"` text of the Modelfile, else the chat template of the local tokenizer of an `.rkllm` model (the same one as for `thinking`, see "Thinking"), else `{{ .Prompt }}`. rkllama only reports a `TEMPLATE` value and does not use it for a prompt.
+- `license`: the `LICENSE="value"` text of the Modelfile. Without it the field is left out, as in Ollama. A `TEMPLATE` or `LICENSE` value without double quotes does not count.
+- `details.parameter_size` and `details.quantization_level` come from the name of the model file, and `details.parent_model` is the `HUGGINGFACE_PATH` of the Modelfile.
 
 ## Other fields of /api/ps
 
@@ -468,7 +477,7 @@ For an `.rkllm` model, a chat, generate or embed request reads the number lines 
 - A value that is not a number, or an `ENABLE_THINKING` that is not `true`, `yes`, `on`, `1`, `false`, `no`, `off` or `0` (or `t`, `y`, `f`, `n`, in any letter case), answers **HTTP 500** on `/api` and `/v1`. The message names the model, the line and the value, for example `Modelfile of model 'm': NUM_CTX must be a number, not "big"`. The server log has the same text.
 - A request with its own value for the option, or its own `think`, does not read the line. So it works although the line is wrong.
 - A `MAX_NEW_TOKENS` line is not read if the file has a `NUM_PREDICT` line with a value. So a wrong `MAX_NEW_TOKENS` gives no error then.
-- `/load_model` answers the same error for a wrong number. It does not read `ENABLE_THINKING`. `/api/show` reads only `NUM_CTX`, so only a wrong `NUM_CTX` line gives the error there.
+- `/load_model` answers the same error for a wrong number. It does not read `ENABLE_THINKING`. `/api/show` checks only `NUM_CTX`, so only a wrong `NUM_CTX` line gives the error there.
 - `/api/create` does not check these values.
 - If the folder has no model file, a chat, generate or embed request gives this error first, and `/load_model` answers HTTP 404.
 

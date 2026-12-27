@@ -20,8 +20,7 @@ from rkllama.api.format_utils import strtobool, _strict_json_loads, openai_to_ol
 from rkllama.api.json_schema import check_schema
 from rkllama.api.model_utils import (
     extract_model_details, 
-    get_huggingface_model_info,
-    read_modelfile, get_property_modelfile, check_number_options, get_model_full_options, modelfile_context_length, modelfile_value_error, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, get_encoder_model_path, leaves_model_dir, rkllm_file,
+    read_modelfile, get_property_modelfile, check_number_options, get_model_full_options, NUMBER_OPTIONS, modelfile_context_length, modelfile_value_error, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, get_encoder_model_path, leaves_model_dir, rkllm_file,
     unparsed_modelfile_lines, get_rknn_onnx_files_from_model, model_digest
 )
 from rkllama.api.worker import ModelSlotsBusy, WorkerManager
@@ -683,6 +682,20 @@ def list_ollama_models():
 
     return jsonify({"models": models}), 200
 
+_FAMILIES = (("qwen", ["qwen2"]), ("mistral", ["mistral"]), ("deepseek", ["deepseek"]), ("phi", ["phi"]),
+             ("gemma", ["gemma"]), ("tinyllama", ["tinyllama", "llama"]), ("llama[-_]?3", ["llama3", "llama"]),
+             ("llama[-_]?2", ["llama2", "llama"]))
+
+
+def _shown_parameters(modelfile_values):
+    """The number options of the Modelfile in the text format of Ollama (server/routes.go, getModelInfo),
+    with the values as written."""
+    options = {key.lower(): value for key, value in modelfile_values.items() if value}
+    if "max_new_tokens" in options:
+        options.setdefault("num_predict", options.pop("max_new_tokens"))
+    return "\n".join(f"{name:<30} {value}" for name, value in options.items() if name in NUMBER_OPTIONS)
+
+
 @app.route('/api/show', methods=['POST'])
 @_unexpected_error_is_500
 def show_model_info():
@@ -710,9 +723,9 @@ def show_model_info():
     modelfile_path = os.path.join(model_dir, "Modelfile")
     modelfile_content = ""
     system_prompt = ""
-    template = "{{ .Prompt }}"
+    template = ""
     license_text = ""
-    huggingface_path = None
+    modelfile_values = {}
     
     if os.path.exists(modelfile_path):
         with open(modelfile_path, "r") as f:
@@ -728,98 +741,14 @@ def show_model_info():
             if license_match:
                 license_text = license_match.group(1).strip()
             
-            huggingface_path = read_modelfile(modelfile_content).get("HUGGINGFACE_PATH")
-            
-            temp_match = re.search(r'TEMPERATURE=(\d+\.?\d*)', modelfile_content)
-            if temp_match:
-                try:
-                    temperature = float(temp_match.group(1))
-                except ValueError:
-                    pass
+            modelfile_values = read_modelfile(modelfile_content)
     
     model_details = extract_model_details(file_path)
     parameter_size = model_details.get("parameter_size", "")
     quantization_level = model_details.get("quantization_level", "")
     
-    family = "llama"
-    families = ["llama"]
-    
-    hf_metadata = get_huggingface_model_info(huggingface_path) if huggingface_path else None
-    
-    if hf_metadata:
-        tags = hf_metadata.get('tags', [])
-        
-        if hf_metadata.get('architecture') == 'qwen' or 'qwen' in tags or 'qwen2' in tags:
-            family = "qwen2"
-            families = ["qwen2"]
-        elif hf_metadata.get('architecture') == 'mistral' or 'mistral' in tags:
-            family = "mistral"
-            families = ["mistral"]
-        elif hf_metadata.get('architecture') == 'deepseek' or 'deepseek' in tags:
-            family = "deepseek"
-            families = ["deepseek"]
-        elif hf_metadata.get('architecture') == 'phi' or 'phi' in tags:
-            family = "phi"
-            families = ["phi"]
-        elif hf_metadata.get('architecture') == 'gemma' or 'gemma' in tags:
-            family = "gemma"
-            families = ["gemma"]
-        elif 'tinyllama' in tags:
-            family = "tinyllama"
-            families = ["tinyllama", "llama"]
-        elif any('llama-3' in tag for tag in tags) or any('llama3' in tag for tag in tags):
-            family = "llama3"
-            families = ["llama3", "llama"]
-        elif any('llama-2' in tag for tag in tags) or any('llama2' in tag for tag in tags):
-            family = "llama2"
-            families = ["llama2", "llama"]
-        
-        model_card = hf_metadata.get('cardData', {})
-        
-        parameter_count = None
-        if 'params' in model_card:
-            try:
-                params = int(model_card['params'])
-                if params >= 1_000_000_000:
-                    parameter_size = f"{params/1_000_000_000:.1f}B".replace('.0B', 'B')
-                    parameter_count = params
-            except (ValueError, TypeError):
-                parameter_count = None
-        else:
-            parameter_count = None
-        
-        if 'quantization' in hf_metadata:
-            quantization_level = hf_metadata['quantization']
-        
-        if 'license' in hf_metadata and not license_text:
-            license_text = hf_metadata['license']
-    else:
-        if re.search(r'(?i)Qwen', model_name):
-            family = "qwen2"
-            families = ["qwen2"]
-        elif re.search(r'(?i)Mistral', model_name):
-            family = "mistral"
-            families = ["mistral"]
-        elif re.search(r'(?i)DeepSeek', model_name):
-            family = "deepseek"
-            families = ["deepseek"]
-        elif re.search(r'(?i)Phi', model_name):
-            family = "phi"
-            families = ["phi"]
-        elif re.search(r'(?i)Gemma', model_name):
-            family = "gemma"
-            families = ["gemma"]
-        elif re.search(r'(?i)TinyLlama', model_name):
-            family = "tinyllama"
-            families = ["tinyllama", "llama"]
-        elif re.search(r'(?i)Llama[-_]?3', model_name):
-            family = "llama3"
-            families = ["llama3", "llama"]
-        elif re.search(r'(?i)Llama[-_]?2', model_name):
-            family = "llama2"
-            families = ["llama2", "llama"]
-        
-        parameter_count = None
+    families = next((names for pattern, names in _FAMILIES if re.search(pattern, model_name, re.I)), ["llama"])
+    family = families[0]
     
     ollama_modelfile = f"# Modelfile generated by \"ollama show\"\n"
     ollama_modelfile += f"# To build a new Modelfile based on this, replace FROM with:\n"
@@ -830,7 +759,7 @@ def show_model_info():
     else:
         ollama_modelfile += f"FROM {model_name}\n"
     
-    if template != "{{ .Prompt }}":
+    if template:
         ollama_modelfile += f'TEMPLATE """{template}"""\n'
     
     if system_prompt:
@@ -839,90 +768,7 @@ def show_model_info():
     if license_text:
         ollama_modelfile += f'LICENSE """{license_text}"""\n'
     
-    model_description = ""
-    repo_url = None
-    if hf_metadata:
-        model_description = hf_metadata.get('description', '').strip()
-        
-        if model_description:
-            desc_lines = model_description.split('\n')
-            desc_comment = '\n'.join([f"# {line}" for line in desc_lines[:5]])
-            ollama_modelfile = desc_comment + "\n\n" + ollama_modelfile
-        
-        if huggingface_path:
-            repo_url = f"https://huggingface.co/{huggingface_path}"
-    
-    numeric_param_size = None
-    if parameter_size:
-        param_match = re.search(r'(\d+\.?\d*)B', parameter_size)
-        if param_match:
-            try:
-                size_in_billions = float(param_match.group(1))
-                numeric_param_size = int(size_in_billions * 1_000_000_000)
-            except ValueError:
-                pass
-    
-    if parameter_count is None and numeric_param_size is not None:
-        parameter_count = numeric_param_size
-    elif parameter_count is None:
-        if "7B" in model_name or "7b" in model_name:
-            parameter_count = 7000000000
-        elif "3B" in model_name or "3b" in model_name:
-            parameter_count = 3000000000
-        elif "1.5B" in model_name or "1.5b" in model_name:
-            parameter_count = 1500000000
-        else:
-            parameter_count = 0
-    
-    base_name = model_name.split('-')[0]
-    
-    finetune = None
-    if "instruct" in model_name.lower():
-        finetune = "Instruct"
-    elif "chat" in model_name.lower():
-        finetune = "Chat"
-    
-    model_info = {
-        "general.architecture": family,
-        "general.base_model.0.name": f"{base_name} {parameter_size}".rstrip(),
-        "general.base_model.0.organization": family.capitalize(),
-        "general.basename": base_name,
-        "general.parameter_count": parameter_count,
-        "general.size_label": parameter_size,
-        "general.tags": ["chat", "text-generation"],
-        "general.type": "model"
-    }
-    
-    if repo_url:
-        model_info["general.base_model.0.repo_url"] = repo_url
-        model_info["general.base_model.count"] = 1
-    
-    if finetune:
-        model_info["general.finetune"] = finetune
-    
-    if license_text:
-        license_name = "other"
-        license_link = ""
-        
-        if "apache" in license_text.lower():
-            license_name = "apache-2.0"
-        elif "mit" in license_text.lower():
-            license_name = "mit"
-        elif "qwen research" in license_text.lower():
-            license_name = "qwen-research"
-        
-        if huggingface_path:
-            license_link = f"https://huggingface.co/{huggingface_path}/blob/main/LICENSE"
-        
-        model_info["general.license"] = license_name
-        if license_link:
-            model_info["general.license.link"] = license_link
-        model_info["general.license.name"] = license_name
-    
-    if hf_metadata and 'languages' in hf_metadata:
-        model_info["general.languages"] = hf_metadata['languages']
-    else:
-        model_info["general.languages"] = ["en"]
+    model_info = {"general.architecture": family}
     
     # llama-server sets the context length of a .gguf model, and rkllama does not know it
     if model_format == "rkllm":
@@ -930,14 +776,8 @@ def show_model_info():
 
     modified_at = _rfc3339(datetime.datetime.fromtimestamp(os.path.getmtime(file_path)))
     
-    parameters_str = parameter_size
-    if not parameters_str and parameter_count:
-        if parameter_count >= 1_000_000_000:
-            parameters_str = f"{parameter_count/1_000_000_000:.1f}B".replace('.0B', 'B')
-        else:
-            parameters_str = f"{parameter_count/1_000_000:.1f}M".replace('.0M', 'M')
-    
     capabilities = ["completion"]
+    chat_template = ""
     if model_format == "rkllm":
         chat_template = _default_chat_template(model_name) or ""
         if get_encoder_model_path(model_name):
@@ -951,14 +791,13 @@ def show_model_info():
         capabilities.append("tools")
 	
     response = {
-        "license": license_text or "Unknown",
         "modelfile": ollama_modelfile,
-        "parameters": parameters_str,
-        "template": template,
+        # Ollama server/routes.go, selectedModelTemplate
+        "template": template or chat_template or "{{ .Prompt }}",
         "system": system_prompt,
         "name": model_name,
         "details": {
-            "parent_model": huggingface_path or "",
+            "parent_model": modelfile_values.get("HUGGINGFACE_PATH", ""),
             "format": model_format,
             "family": family,
             "families": families,
@@ -971,14 +810,12 @@ def show_model_info():
         "modified_at": modified_at
     }
     
-    if hf_metadata:
-        response["huggingface"] = {
-            "repo_id": huggingface_path,
-            "description": model_description[:500] if model_description else "",
-            "tags": hf_metadata.get('tags', []),
-            "downloads": hf_metadata.get('downloads', 0),
-            "likes": hf_metadata.get('likes', 0)
-        }
+    # Left out if empty (Ollama api/types.go, ShowResponse)
+    parameters = _shown_parameters(modelfile_values)
+    if parameters:
+        response["parameters"] = parameters
+    if license_text:
+        response["license"] = license_text
     
     return jsonify(response), 200
 

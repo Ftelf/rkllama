@@ -10,7 +10,7 @@ LOADED_CTX = 2048
 @pytest.fixture
 def server(monkeypatch, tmp_path):
     mod = _load_server(monkeypatch, tmp_path, FakeManager())
-    monkeypatch.setattr(mod, "extract_model_details", lambda model_file: {})
+    monkeypatch.setattr(mod, "extract_model_details", lambda model_file: {"parameter_size": "3B", "quantization_level": "w8a8"})
     monkeypatch.setattr(mod, "modelfile_context_length", lambda model_name, models_dir: LOADED_CTX)
     return mod
 
@@ -53,12 +53,14 @@ def test_rkllm_model_reports_the_context_it_loads_with(server, monkeypatch, tmp_
 
 @pytest.mark.parametrize("model_name, family", [("plain-model", "llama"), ("Qwen2.5-3B", "qwen2"),
                                                 ("Mistral-7B", "mistral"), ("Llama-3-8B", "llama3"),
-                                                ("Llama-2-7B", "llama2"), ("Phi-3", "phi")])
+                                                ("Llama-2-7B", "llama2"), ("Phi-3", "phi"),
+                                                ("DeepSeek-R1", "deepseek"), ("gemma-3-1b", "gemma"),
+                                                ("TinyLlama-1.1B-Chat", "tinyllama")])
 @pytest.mark.parametrize("model_file, known", [("model.rkllm", ["context_length"]), ("model-q4_0.gguf", [])],
                          ids=["rkllm", "gguf"])
-def test_model_info_has_no_invented_values(server, monkeypatch, tmp_path, model_name, family, model_file, known):
-    model_info = _show(server, monkeypatch, tmp_path, model_name, model_file)
+@pytest.mark.parametrize("modelfile", [None, 'LICENSE="Use is permitted."\nHUGGINGFACE_PATH=o/r-3b\n'],
+                         ids=["no-modelfile", "modelfile"])
+def test_model_info_has_no_invented_values(server, monkeypatch, tmp_path, model_name, family, model_file, known, modelfile):
+    model_info = _show(server, monkeypatch, tmp_path, model_name, model_file, modelfile)
 
-    assert model_info["general.architecture"] == family
-    assert [key for key in model_info if not key.startswith("general.")] == [f"{family}.{key}" for key in known]
-    assert not {"general.file_type", "general.quantization_version"} & set(model_info)
+    assert model_info == {"general.architecture": family, **{f"{family}.{key}": LOADED_CTX for key in known}}
