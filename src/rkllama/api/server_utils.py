@@ -8,6 +8,7 @@ import hashlib
 import base64
 import os
 import socket
+import tempfile
 import rkllama.api.variables as variables
 from .worker import worker_error_message, WORKER_TASK_ERROR
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
@@ -613,8 +614,16 @@ class EndpointHandler:
 
     @staticmethod
     def get_tokenizer(model_name):
-        return variables.worker_manager_rkllm.tokenizer(
-            model_name, lambda: EndpointHandler.load_tokenizer(model_name))
+        try:
+            return variables.worker_manager_rkllm.tokenizer(
+                model_name, lambda: EndpointHandler.load_tokenizer(model_name))
+        except ApiError:
+            raise
+        except Exception as e:
+            # Not an error, because an embed request works without the tokenizer
+            logger.warning(f"Failed to load the tokenizer of model {model_name}", exc_info=True)
+            raise ApiError(500, f"Failed to load the tokenizer of model '{model_name}'. Check its tokenizer/ folder and "
+                                f"HUGGINGFACE_PATH in its Modelfile; details are in the rkllama server log") from e
 
     @staticmethod
     def load_tokenizer(model_name):
@@ -628,7 +637,15 @@ class EndpointHandler:
             
             tokenizer = load_tokenizer_as_data(model_name, model_in_hf)
 
-            tokenizer.save_pretrained(local_tokenizer_path)
+            # A tokenizer/ folder counts as complete, so it gets its name after the save. The temporary folder
+            # has mode 0700, but a subfolder of it has the mode of the umask
+            try:
+                with tempfile.TemporaryDirectory(prefix="tokenizer.", dir=os.path.dirname(local_tokenizer_path)) as folder:
+                    complete = os.path.join(folder, "tokenizer")
+                    tokenizer.save_pretrained(complete)
+                    os.rename(complete, local_tokenizer_path)
+            except Exception as e:
+                logger.warning(f"The tokenizer of model {model_name} could not be saved: {e}")
 
         else:     
             logger.debug("Local Tokenizer found! Using it...")
@@ -1474,8 +1491,8 @@ class EmbedEndpointHandler(EndpointHandler):
         if context_length is not None:
             try:
                 tokenizer = cls.get_tokenizer(model_name)
-            except Exception as e:
-                logger.warning(f"No tokenizer for model {model_name} ({e}): embedding inputs are sent without a length check")
+            except Exception:
+                logger.warning(f"No tokenizer for model {model_name}: embedding inputs are sent without a length check")
         fitted_inputs = []
         for text in all_inputs:
             text, too_long = fit_embed_input(text, tokenizer, context_length, truncate)
