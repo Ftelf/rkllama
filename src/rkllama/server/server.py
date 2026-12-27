@@ -21,7 +21,7 @@ from rkllama.api.json_schema import check_schema
 from rkllama.api.model_utils import (
     extract_model_details, 
     get_huggingface_model_info,
-    read_modelfile, get_property_modelfile, check_number_options, get_model_full_options, modelfile_context_length, modelfile_value_error, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, leaves_model_dir, rkllm_file,
+    read_modelfile, get_property_modelfile, check_number_options, get_model_full_options, modelfile_context_length, modelfile_value_error, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, get_encoder_model_path, leaves_model_dir, rkllm_file,
     unparsed_modelfile_lines, get_rknn_onnx_files_from_model, model_digest
 )
 from rkllama.api.worker import ModelSlotsBusy, WorkerManager
@@ -938,10 +938,17 @@ def show_model_info():
             parameters_str = f"{parameter_count/1_000_000:.1f}M".replace('.0M', 'M')
     
     capabilities = ["completion"]
-    if family in ["qwen2", "phi", "llama3", "mistral"]:
+    if model_format == "rkllm":
+        chat_template = _default_chat_template(model_name) or ""
+        if get_encoder_model_path(model_name):
+            capabilities.append("vision")
+        # Ollama server/images.go, chatTemplateHasToolSupport
+        if "tools" in chat_template or "tool_call" in chat_template:
+            capabilities.append("tools")
+        if THINKING_TEMPLATE_MARKER in chat_template:
+            capabilities.append("thinking")
+    elif family in ["qwen2", "phi", "llama3", "mistral"]:
         capabilities.append("tools")
-    if model_format == "rkllm" and _thinking_capability(model_name):
-        capabilities.append("thinking")
 	
     response = {
         "license": license_text or "Unknown",
@@ -1172,11 +1179,10 @@ def _format_from_response_format(data):
 THINKING_TEMPLATE_MARKER = "enable_thinking"
 
 
-def _thinking_capability(model_name):
-    """Whether the local chat template of a model contains `enable_thinking`, the only thinking switch
-    that rkllama passes to a template (EndpointHandler.prepare_prompt). None if there is no template to
-    check, for example because the tokenizer is not downloaded yet, or if it cannot be read. Reads
-    only files: it does not load or download the tokenizer.
+def _default_chat_template(model_name):
+    """The text of the local chat template of a model. None if there is no template, for example because
+    the tokenizer is not downloaded yet, or if it cannot be read. Reads only files: it does not load or
+    download the tokenizer.
 
     Of a list of named templates only "default" counts. transformers 4.57.6 renders it for a request
     without tools and writes it to chat_template.jinja (tokenization_utils_base.py, get_chat_template
@@ -1184,8 +1190,7 @@ def _thinking_capability(model_name):
     tokenizer_dir = os.path.join(rkllama.config.get_path("models"), model_name, "tokenizer")
     try:
         with open(os.path.join(tokenizer_dir, "chat_template.jinja"), encoding="utf-8") as f:
-            template = f.read()
-        return (THINKING_TEMPLATE_MARKER in template) if template else None
+            return f.read() or None
     except FileNotFoundError:
         pass
     except (OSError, UnicodeDecodeError) as e:
@@ -1202,9 +1207,15 @@ def _thinking_capability(model_name):
     if isinstance(template, list):
         template = next((t.get("template") for t in template
                          if isinstance(t, dict) and t.get("name") == "default"), None)
-    if not isinstance(template, str) or not template:
-        return None
-    return THINKING_TEMPLATE_MARKER in template
+    return template if isinstance(template, str) and template else None
+
+
+def _thinking_capability(model_name):
+    """Whether the local chat template of a model contains `enable_thinking`, the only thinking switch
+    that rkllama passes to a template (EndpointHandler.prepare_prompt). None if there is no template to
+    check (_default_chat_template)."""
+    template = _default_chat_template(model_name)
+    return None if template is None else THINKING_TEMPLATE_MARKER in template
 
 
 def _request_format(data):

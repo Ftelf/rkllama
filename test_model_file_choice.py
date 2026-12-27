@@ -233,6 +233,7 @@ def test_a_folder_without_a_model_file_has_no_model(server, monkeypatch, utils, 
 
 def test_the_vision_encoder_is_the_first_rknn_file_by_name(server, utils, tmp_path, listing_order):
     _model(tmp_path, dict.fromkeys(["b.rknn", "a.rknn", "0.rkllm", "sub/0.rknn"], 1))
+    (tmp_path / "m" / "0.rknn").symlink_to("missing.rknn")
     assert utils.get_encoder_model_path("m") == str(tmp_path / "m" / "a.rknn")
 
 

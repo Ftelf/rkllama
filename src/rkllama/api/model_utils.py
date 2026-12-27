@@ -576,18 +576,12 @@ def get_encoder_model_path(model_name: str) -> Union[str, None]:
     models_dir = rkllama.config.get_path("models")
     model_path = os.path.join(models_dir, model_name)
     
-    encoder_filename = None
     if os.path.isdir(model_path):
         for file in sorted(os.listdir(model_path)):
-            if file.endswith(".rknn"):
-                size = os.path.getsize(os.path.join(model_path, file))
-                encoder_filename = file
-                break
-    
-    if encoder_filename:
-        return os.path.join(model_path, encoder_filename)
-    else:
-        return None
+            path = os.path.join(model_path, file)
+            if file.endswith(".rknn") and os.path.isfile(path):
+                return path
+    return None
 
 
 
