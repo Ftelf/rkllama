@@ -1,5 +1,7 @@
 import importlib.util
 import inspect
+import io
+import json
 import os
 import sys
 import types
@@ -15,7 +17,6 @@ def client(monkeypatch):
     # client.py reads the port at its import. The real rkllama.config reads the ini files of the host
     fake_config = types.ModuleType("rkllama.config")
     fake_config.get = lambda section, key: "8080"
-    fake_config.get_path = lambda *a: "/nonexistent"
     fake_pkg = types.ModuleType("rkllama")
     fake_pkg.config = fake_config
     monkeypatch.setitem(sys.modules, "rkllama", fake_pkg)
@@ -31,10 +32,13 @@ class FakeResponse:
         self.status_code = status_code
         self._lines = list(lines)
         self._body = body
-        self.text = text
+        self.text = text or json.dumps(body)
 
     def iter_lines(self, decode_unicode=False):
-        return iter(self._lines)
+        response = requests.Response()
+        response.raw = io.BytesIO("\n".join(self._lines).encode(errors="surrogateescape"))
+        response.encoding = "utf-8"
+        return response.iter_lines(decode_unicode=decode_unicode)
 
     def json(self):
         if self._body is None:
@@ -55,10 +59,19 @@ def _record_calls(monkeypatch, client, method, response=None, raises=None):
     return calls
 
 
-@pytest.mark.parametrize("arg", ["tinyllama", "a/b", "a/b/c"])
+def _exit_code(client, monkeypatch, *arguments):
+    monkeypatch.setattr(sys, "argv", ["rkllama_client", *arguments])
+    try:
+        client.main()
+    except SystemExit as e:
+        return e.code
+    return 0
+
+
+@pytest.mark.parametrize("arg", ["tinyllama", "a/b", "a/b/c", "a/b/c/", "a//b/c", "/b/c/d"])
 def test_pull_short_argument_prints_usage_and_sends_nothing(client, monkeypatch, capsys, arg):
-    calls = _record_calls(monkeypatch, client, "post", FakeResponse())
-    client.pull_model(arg)
+    calls = _record_calls(monkeypatch, client, "get", raises=requests.ConnectionError("connection refused"))
+    assert _exit_code(client, monkeypatch, "pull", arg) == 1
     out = capsys.readouterr().out
     assert "username/repo_id/model_file.rkllm/custom_model_name" in out
     assert "Download complete." not in out
@@ -129,20 +142,19 @@ def test_rm_request_error_prints_error_without_traceback(client, monkeypatch, ca
 
 def test_run_with_extra_argument_prints_usage_and_loads_nothing(client, monkeypatch, capsys):
     loaded = []
-    monkeypatch.setattr(client, "check_status", lambda: 200)
+    monkeypatch.setattr(client, "check_status", lambda: True)
     monkeypatch.setattr(client, "load_model", lambda name: loaded.append(name) or True)
     monkeypatch.setattr(client, "chat", lambda name: loaded.append(("chat", name)))
-    monkeypatch.setattr(sys, "argv", ["rkllama_client", "run", "m", "extra"])
-    client.main()
+    assert _exit_code(client, monkeypatch, "run", "m", "extra") == 1
     assert "run takes one model name" in capsys.readouterr().out
     assert loaded == []
 
 
 def test_run_with_one_model_loads_and_chats(client, monkeypatch):
     loaded = []
-    monkeypatch.setattr(client, "check_status", lambda: 200)
+    monkeypatch.setattr(client, "check_status", lambda: True)
     monkeypatch.setattr(client, "load_model", lambda name: loaded.append(name) or True)
-    monkeypatch.setattr(client, "chat", lambda name: loaded.append(("chat", name)))
+    monkeypatch.setattr(client, "chat", lambda name: loaded.append(("chat", name)) or True)
     monkeypatch.setattr(sys, "argv", ["rkllama_client", "run", "m"])
     client.main()
     assert loaded == ["m", ("chat", "m")]
@@ -157,22 +169,75 @@ def test_help_shows_four_part_pull_form(client, capsys):
     assert "pull [<owner>/<repo>/<file>/<model_name>] " in _plain_output(client, capsys)
 
 
-def test_help_shows_the_commands_of_main_and_their_required_model_name(client, monkeypatch, capsys):
-    client.print_help()
-    in_help = dict(client.re.findall(r"^(\w+)(.*?) +: ", _plain_output(client, capsys), client.re.M))
-    accepted = set(client.re.findall(r'command == "(\w+)"', inspect.getsource(client.main)))
-    # serve calls a script that does not exist
-    assert set(in_help) == accepted - {"serve"}
+HTML = "<html>Internal Server Error</html>"
+JSON_LIST = '["not", "an", "object"]'
+COMMANDS = {
+    "help": "", "update": "", "list": "", "ps": "", "pull": " [<owner>/<repo>/<file>/<model_name>]",
+    "info": " <model_name>", "rm": " <model_name>", "load": " <model_name>", "unload": " <model_name>",
+    "run": " <model_name>",
+}
 
-    monkeypatch.setattr(client, "check_status", lambda: 200)
-    for name in ("list_models", "list_running_models", "update"):
-        monkeypatch.setattr(client, name, lambda: None)
-    monkeypatch.setattr(client, "pull_model", lambda model: None)
-    for command, argument in in_help.items():
-        monkeypatch.setattr(sys, "argv", ["rkllama_client", command])
-        client.main()
-        needs_model = "You must specify the model name" in capsys.readouterr().out
-        assert (argument == " <model_name>") == needs_model, command
+
+def test_help_shows_each_command_and_its_arguments(client, capsys):
+    client.print_help()
+    assert dict(client.re.findall(r"^(\w+)(.*?) +: ", _plain_output(client, capsys), client.re.M)) == COMMANDS
+    in_main = client.re.findall(r'^ +"(\w+)": ', inspect.getsource(client.main), client.re.M)
+    assert {"help", "update", *in_main} == set(COMMANDS)
+
+
+def test_help_and_wrong_arguments_send_no_request(client, monkeypatch, capsys):
+    calls = _record_calls(monkeypatch, client, "get", raises=requests.ConnectionError("connection refused"))
+    assert _exit_code(client, monkeypatch) == 0
+    assert _exit_code(client, monkeypatch, "help") == 0
+    assert _plain_output(client, capsys).count("Available commands:") == 2
+    for command, argument in COMMANDS.items():
+        if argument == " <model_name>":
+            assert _exit_code(client, monkeypatch, command) == 1, command
+            assert "You must specify the model name" in capsys.readouterr().out, command
+    for arguments in (["serve"], ["--no-conda", "list"], ["unknown"]):
+        assert _exit_code(client, monkeypatch, *arguments) == 1
+        assert f"Unknown command: {arguments[0]}." in _plain_output(client, capsys)
+    assert calls == []
+
+
+def _answer_commands(client, monkeypatch, response):
+    monkeypatch.setattr(client, "check_status", lambda: True)
+    monkeypatch.setattr(client, "chat", lambda model: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: "owner/repo")
+    for method in ("get", "post", "delete"):
+        _record_calls(monkeypatch, client, method, response)
+
+
+COMMAND_LINES = [["list"], ["ps"], ["info", "m"], ["rm", "m"], ["load", "m"], ["unload", "m"], ["run", "m"],
+                 ["pull"], ["pull", "owner/repo/file.rkllm/name"]]
+
+
+def test_the_exit_code_is_0_after_success_and_1_after_an_error(client, monkeypatch, capsys):
+    for response, code in ((FakeResponse(body={}), 0), (FakeResponse(404, body={"error": "not found"}), 1),
+                           (FakeResponse(400, body={"error": "bad request"}), 1), (FakeResponse(500, text=HTML), 1)):
+        _answer_commands(client, monkeypatch, response)
+        for arguments in COMMAND_LINES:
+            assert _exit_code(client, monkeypatch, *arguments) == code, (arguments, response.status_code)
+    _answer_commands(client, monkeypatch, FakeResponse(body={"models": [{"name": "m"}]}))
+    assert _exit_code(client, monkeypatch, "ps") == 0
+    _answer_commands(client, monkeypatch, FakeResponse(lines=["40%", "Error during download: connection reset"]))
+    assert _exit_code(client, monkeypatch, "pull", "owner/repo/file.rkllm/name") == 1
+
+    for method in ("get", "post", "delete"):
+        _record_calls(monkeypatch, client, method, raises=requests.ConnectionError("connection refused"))
+    for arguments in COMMAND_LINES:
+        assert _exit_code(client, monkeypatch, *arguments) == 1, arguments
+
+
+@pytest.mark.parametrize("command", ["load_model", "unload_model"])
+@pytest.mark.parametrize("text, shown", [
+    (HTML, HTML), (JSON_LIST, JSON_LIST), ('{"error": "no such model"}', "no such model"),
+    ('{"error": {"code": 500}}', '{"error": {"code": 500}}'), ('{"error": ""}', '{"error": ""}'),
+])
+def test_load_and_unload_show_the_status_and_the_error(client, monkeypatch, capsys, command, text, shown):
+    _record_calls(monkeypatch, client, "post", FakeResponse(500, text=text))
+    assert not getattr(client, command)("m")
+    assert _plain_output(client, capsys).endswith(f": 500 - {shown}\n")
 
 
 USAGE = {"prompt_tokens": 8, "completion_tokens": 5, "total_tokens": 13}
@@ -215,14 +280,85 @@ def test_a_verbose_answer_without_timings_shows_the_tokens_and_no_speed(client, 
     assert "5  (total: 13)" in out and "Tokens/sec" not in out
 
 
-def test_a_command_without_a_server_names_the_command_that_starts_it(client, monkeypatch, capsys):
-    monkeypatch.setattr(client, "check_status", lambda: None)
-    monkeypatch.setattr(sys, "argv", ["rkllama_client", "list"])
-    with pytest.raises(SystemExit):
-        client.main()
+@pytest.mark.parametrize("answer, reason", [
+    ({"raises": requests.ConnectionError("connection refused")}, "connection refused"),
+    ({"response": FakeResponse(503, text=HTML)}, f"503 - {HTML}"),
+    ({"response": FakeResponse(503, text='{"error": "busy"}')}, "503 - busy"),
+])
+def test_a_command_without_a_server_shows_the_reason_and_how_to_start_it(client, monkeypatch, capsys, answer, reason):
+    _record_calls(monkeypatch, client, "get", **answer)
+    loads = _record_calls(monkeypatch, client, "post", FakeResponse())
+    assert _exit_code(client, monkeypatch, "load", "m") == 1
+    assert loads == []
     out = capsys.readouterr().out
-    assert "Server not started" in out
+    assert "Server not started" in out and reason in out
     assert "rkllama_server" in out
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
+def test_the_server_check_catches_only_errors_of_the_request(client, monkeypatch, error):
+    _record_calls(monkeypatch, client, "get", raises=error())
+    with pytest.raises(error):
+        client.check_status()
+
+
+ANSWER = 'data: {"choices": [{"delta": {"content": "half"}, "finish_reason": null}]}'
+END = 'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}'
+
+
+def _lost_connection():
+    yield ANSWER.encode()
+    raise requests.exceptions.ChunkedEncodingError("connection lost")
+
+
+class BrokenStream(StreamedResponse):
+    def iter_lines(self, decode_unicode=False):
+        return _lost_connection()
+
+
+@pytest.mark.parametrize("stream, response, shown", [
+    (True, StreamedResponse(lines=[ANSWER, 'data: {"error": {"message": "the model failed"}}', "data: [DONE]"]),
+     "half\nStreaming error: the model failed\n"),
+    (True, StreamedResponse(lines=[ANSWER, "data: [DONE]"]), "The stream ended before the answer was complete."),
+    *((True, StreamedResponse(lines=[ANSWER, f"data: {frame}", END, "data: [DONE]"]), f"Streaming error: {frame}\n")
+      for frame in ('["a"]', '{"error": ""}', '{"error": {}}', '{"choices": [{"del')),
+    (True, BrokenStream(), "half\nQuery error: connection lost"),
+    (True, StreamedResponse(400, text='{"error": {"message": "bad prompt"}}'), "400 - bad prompt\n"),
+    (False, FakeResponse(400, text='{"error": {"message": "bad prompt"}}'), "400 - bad prompt\n"),
+])
+def test_a_question_without_a_complete_answer_is_not_sent_again(client, monkeypatch, capsys, stream, response, shown):
+    _record_calls(monkeypatch, client, "post", response)
+    monkeypatch.setattr(client, "STREAM_MODE", stream)
+    monkeypatch.setattr(client, "VERBOSE", True)
+    client.send_message("m", "failed question")
+    assert shown in _plain_output(client, capsys)
+
+    for mode, question, answer in (
+            (True, "first", StreamedResponse(lines=[
+                ":", ANSWER, 'data:{"choices": [{"delta": {"content": "\u2028\u2029\u0085\udcff"}}]}', END,
+                'data: {"choices": [{"delta": null}]}', 'data: {"choices": [], "usage": null}'])),
+            (False, "second", FakeResponse(body={"choices": [{"message": {"content": "whole"}}]})),
+            (True, "third", StreamedResponse(lines=[ANSWER, END]))):
+        monkeypatch.setattr(client, "STREAM_MODE", mode)
+        calls = _record_calls(monkeypatch, client, "post", answer)
+        client.send_message("m", question)
+    assert calls[0][1]["json"]["messages"] == [
+        {"role": "user", "content": "first"}, {"role": "assistant", "content": "half\u2028\u2029\u0085\ufffd"},
+        {"role": "user", "content": "second"}, {"role": "assistant", "content": "whole"},
+        {"role": "user", "content": "third"}]
+
+
+def test_the_system_prompt_is_the_first_message_of_each_request(client, monkeypatch):
+    calls = _record_calls(monkeypatch, client, "post", StreamedResponse(lines=[ANSWER, END]))
+    monkeypatch.setattr(client.os, "system", lambda command: 0)
+    entries = iter(["q0", "/set system", "old", "/set system", "be brief", "q1", "q2", "/clear", "q3", "exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(entries))
+    assert client.chat("m")
+    system = {"role": "system", "content": "be brief"}
+    sent = [call[1]["json"]["messages"] for call in calls]
+    assert [[m["content"] for m in messages if m["role"] != "assistant"] for messages in sent] == [
+        ["q0"], ["be brief", "q0", "q1"], ["be brief", "q0", "q1", "q2"], ["be brief", "q3"]]
+    assert all(messages[0] == system for messages in sent[1:])
 
 
 def test_an_unknown_size_and_quantization_is_shown_as_a_question_mark(client, monkeypatch, capsys):
