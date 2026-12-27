@@ -235,7 +235,7 @@ def _parse_value(text, types):
 
 # The names are those of Ollama v0.40.21, model/parsers/parsers.go, ParserForName. A parser takes the tools
 # of the request and whether thinking is on. It has the methods add and unsent of Qwen35Parser
-PARSERS = {"qwen3.5": Qwen35Parser}
+PARSERS = {"qwen3.5": Qwen35Parser, "qwen4": Qwen35Parser, "ornith": Qwen35Parser}
 
 # Ollama v0.40.21, create/metadata.go, parserNameForIdentifier. The first match wins. The name poolside-v1
 # is missing, because it needs the chat template

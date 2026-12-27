@@ -1,5 +1,6 @@
-"""The parser qwen3.5 and its selection. The expected values come from Ollama v0.40.21: the tests of
-model/parsers/qwen35.go, model/parsers/qwen3coder.go and create/metadata.go, or a run of the first two."""
+"""The parser qwen3.5, its other names and its selection. The expected values come from Ollama v0.40.21: the
+tests qwen35_test.go, qwen3coder_test.go and qwen4_test.go in model/parsers, those of create/metadata.go, or a run
+of qwen35.go and qwen3coder.go."""
 import json
 import logging
 import sys
@@ -13,6 +14,7 @@ from test_tool_calls import FakeManager, FakePipe, _server_utils, answer_of, rou
 
 MODEL = "qwen-test"
 QWEN35 = {"architectures": ["Qwen3_5ForConditionalGeneration"], "model_type": "qwen3_5"}
+QWEN4 = {"architectures": ["Qwen4MoeForCausalLM"]}
 
 
 def tool(name, **types):
@@ -136,13 +138,15 @@ def test_the_name_for_a_config_is_that_of_ollama(parsers, identifiers, name):
 
 @pytest.mark.parametrize("modelfile, config, selected, level, logged", [
     ("PARSER=qwen3.5", None, True, "INFO", "answer parser qwen3.5"),
+    ("PARSER=ornith", None, True, "INFO", "answer parser ornith"),
     ("PARSER=", QWEN35, True, "INFO", "answer parser qwen3.5"),
+    ("", QWEN4, True, "INFO", "answer parser qwen4"),
     ("PARSER=none", QWEN35, False, "WARNING", "'none'"),
     ("", {"architectures": ["Qwen3ForCausalLM"]}, False, "INFO", "answer parser generic"),
     ("", None, False, "INFO", "tokenizer/config.json is missing"),
     ("", "{broken", False, "WARNING", "tokenizer/config.json cannot be read"),
     (None, QWEN35, True, "INFO", "answer parser qwen3.5"),
-], ids=["declared", "empty", "unknown", "other-family", "no-config", "broken-config", "no-modelfile"])
+], ids=["declared", "ornith", "empty", "qwen4", "unknown", "other-family", "no-config", "broken-config", "no-modelfile"])
 def test_the_selection_and_its_log_line(parsers, tmp_path, caplog, modelfile, config, selected, level, logged):
     write_model(tmp_path / MODEL, modelfile, config)
     with caplog.at_level(logging.INFO):
@@ -151,6 +155,19 @@ def test_the_selection_and_its_log_line(parsers, tmp_path, caplog, modelfile, co
     assert record.levelname == level and MODEL in record.getMessage() and logged in record.getMessage()
     assert isinstance(parsers.new_answer_parser(MODEL, TOOLS, True), parsers.Qwen35Parser if selected else type(None))
     assert len(caplog.records) == 1
+
+
+def test_the_reference_answer_of_qwen4_at_every_split(parsers, tmp_path):
+    write_model(tmp_path / MODEL, "PARSER=qwen4")
+    tools = [tool("get_weather", city="string"), tool("set_uv_threshold", index="integer")]
+    answer = ("Need weather and UV for Montréal.</think>I'll check both."
+              "<tool_call>\n<function=get_weather>\n<parameter=city>\nMontréal\n</parameter>\n</function>\n</tool_call>"
+              "<tool_call>\n<function=set_uv_threshold>\n<parameter=index>\n5\n</parameter>\n</function>\n</tool_call>")
+    for pieces in [list(answer), *([answer[:split], answer[split:]] for split in range(len(answer) + 1))]:
+        parser = parsers.new_answer_parser(MODEL, tools, True)
+        content, thinking, calls = zip(*map(parser.add, pieces))
+        assert ("".join(content), "".join(thinking)) == ("I'll check both.", "Need weather and UV for Montréal.")
+        assert pairs(sum(calls, [])) == [("get_weather", {"city": "Montréal"}), ("set_uv_threshold", {"index": 5})]
 
 
 class Pipe(FakePipe):
@@ -346,7 +363,8 @@ def test_a_call_without_a_closed_thinking_is_logged_once(sm, tmp_path, caplog):
 
 @pytest.mark.parametrize("modelfile, config, model_file, expected", [
     ("PARSER=qwen3.5", None, "a.rkllm", "qwen3.5"), ("PARSER=none", QWEN35, "a.rkllm", "none"),
-    ("PARSER=", QWEN35, "a.rkllm", "qwen3.5"), ("", {"model_type": "qwen3"}, "a.rkllm", None), ("", QWEN35, "a.gguf", None)])
+    ("PARSER=", QWEN35, "a.rkllm", "qwen3.5"), ("", QWEN4, "a.rkllm", "qwen4"),
+    ("", {"model_type": "qwen3"}, "a.rkllm", None), ("", QWEN35, "a.gguf", None)])
 def test_show_has_the_parser(parsers, monkeypatch, tmp_path, modelfile, config, model_file, expected):
     server = _load_server(monkeypatch, tmp_path, ServerManager())
     monkeypatch.setattr(server, "derived_parser_name", parsers.derived_parser_name)
