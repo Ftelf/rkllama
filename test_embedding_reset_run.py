@@ -71,18 +71,19 @@ def _run_tasks(env):
     _start_worker(env)
 
 
-def test_an_inference_of_the_embeddings_length_answers(env, board):
-    embedding = _embedding(env, EMBEDDED)
-    inference = _inference(env, EMBEDDED, "n")
+@pytest.mark.parametrize("length, reset_length", [(EMBEDDED, 2), (2, 3)])
+def test_an_inference_of_the_embeddings_length_answers(env, board, length, reset_length):
+    embedding = _embedding(env, length)
+    inference = _inference(env, length, "n")
     _run_tasks(env)
 
-    assert _recv(embedding)["num_tokens"] == EMBEDDED
+    assert _recv(embedding)["num_tokens"] == length
     answer = _read_answer(env, inference)
     env.worker_thread.join(READ_TIMEOUT)
 
     assert board["asserts"] == [], "the inference ran right after an embedding of its length"
-    _assert_complete_answer(env, answer, "n", EMBEDDED)
-    assert board["runs"] == [("e", EMBEDDED), ("reset", 2), ("n", EMBEDDED)], board["runs"]
+    _assert_complete_answer(env, answer, "n", length)
+    assert board["runs"] == [("e", length), ("reset", reset_length), ("n", length)], board["runs"]
 
 
 def test_an_inference_of_another_length_gets_no_reset_run(env, board):
@@ -96,6 +97,21 @@ def test_an_inference_of_another_length_gets_no_reset_run(env, board):
 
     _assert_complete_answer(env, answer, "n", EMBEDDED + 1)
     assert board["runs"] == [("e", EMBEDDED), ("n", EMBEDDED + 1)], board["runs"]
+
+
+def test_an_inference_in_between_makes_the_reset_run_unnecessary(env, board):
+    embedding = _embedding(env, EMBEDDED)
+    between = _inference(env, EMBEDDED + 1, "b")
+    inference = _inference(env, EMBEDDED, "n")
+    _run_tasks(env)
+
+    _recv(embedding)
+    _read_answer(env, between)
+    answer = _read_answer(env, inference)
+    env.worker_thread.join(READ_TIMEOUT)
+
+    _assert_complete_answer(env, answer, "n", EMBEDDED)
+    assert board["runs"] == [("e", EMBEDDED), ("b", EMBEDDED + 1), ("n", EMBEDDED)], board["runs"]
 
 
 def test_a_prompt_rejected_before_the_runtime_leaves_the_embedding_last(env, board):
