@@ -421,20 +421,16 @@ curl -X POST http://localhost:8080/api/chat \
 #### 2. Invalid JSON Format
 **Problem**: Model outputs malformed JSON.
 
-**Solution**: RKLLama includes robust JSON parsing with automatic fixes for:
-- Single quotes → double quotes
-- Missing quotes around keys
-- Extra text around JSON
+RKLLama does not repair the JSON. A call with single quotes or with keys without quotes is not a call. Extra text around the JSON is accepted.
+
+**Solution**: Try a different model.
 
 #### 3. Missing Required Parameters
-**Problem**: Tool call missing required fields.
+**Problem**: The arguments of a tool call do not have a required parameter.
 
-**Solution**: Check the response for validation errors:
-```json
-{
-  "error": "Missing required field: location"
-}
-```
+RKLLama does not check the arguments against the `parameters` of the tool, and there is no error.
+
+**Solution**: Check the arguments in your client before you run the tool.
 
 ## Best Practices
 
@@ -482,15 +478,6 @@ This provides detailed logs showing:
 ```
 
 ## Troubleshooting
-
-### Common Error Messages
-
-| Error | Cause | Solution |
-|-------|-------|----------|
-| `"No tools called"` | Model didn't use any tools | Improve prompt or tool descriptions |
-| `"Invalid JSON in tool call"` | Malformed JSON | Check model output, try different model |
-| `"Missing required field: X"` | Tool call missing required parameter | Verify tool definition and model output |
-| `"Tool call detection failed"` | Unable to parse tool calls | Enable debug mode for detailed logs |
 
 ### Tips for Success
 

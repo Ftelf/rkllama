@@ -170,31 +170,42 @@ Cela téléchargera automatiquement le fichier modèle spécifié et le prépare
    - Alternativement, convertissez un modèle Hugging Face sur un PC ou un Mac avec le [convertisseur](../converter/README.md) (documentation en anglais). Il télécharge le modèle, le convertit et écrit un dossier de modèle complet avec le `Modelfile`. Copiez ce dossier dans le répertoire `models` et ignorez l'étape 2.  
 
 2. **Placez le modèle**  
-   - Accédez au répertoire `~/RKLLAMA/models` sur votre système.  
-   - Placez les fichiers `.rkllm` dans ce répertoire.  
+   - Créez le répertoire `models` sur votre système.
+   - Créez un sous-répertoire avec le nom du modèle.
+   - Placez les fichiers `.rkllm` dans ce sous-répertoire.
+   - Créez un fichier `Modelfile` et ajoutez ceci :
 
-   Exemple de structure de répertoire :  
+   ```env
+    FROM="fichier.rkllm"
+    HUGGINGFACE_PATH="dépôt_huggingface"
+    SYSTEM="Votre prompt système"
+    TEMPERATURE=1.0
+    ```
+
+   Exemple de structure de répertoire :
    ```
    ~/RKLLAMA/models/
-       └── TinyLlama-1.1B-Chat-v1.0.rkllm
+       └── TinyLlama-1.1B-Chat-v1.0
+           |── Modelfile
+           └── TinyLlama-1.1B-Chat-v1.0.rkllm
    ```
+
+   *`SYSTEM` est le prompt système par défaut des requêtes de chat et de génération envoyées au modèle. Une requête le remplace avec un champ `system` non vide ou avec un message `system` au début. Remplacez le texte de l'exemple ci-dessus par votre prompt ou par `""` (pas de prompt par défaut). Sinon, le texte de l'exemple entre dans le prompt de chaque requête qui n'a pas son propre prompt système. Détails : [Guide de compatibilité](./api/ollama-compatibility.md), section "System prompt" (en anglais).*
+
+   *`HUGGINGFACE_PATH` nomme le dépôt Hugging Face du tokenizer et du template de chat. Vous pouvez utiliser un autre dépôt que celui du modèle, si son tokenizer est compatible et si son template de chat vous convient. La première requête de chat, de génération ou d'embedding télécharge le tokenizer et l'enregistre dans un répertoire `tokenizer/` du répertoire du modèle. Si ce téléchargement échoue, une requête de chat ou de génération renvoie une erreur, et une requête d'embedding s'exécute sans contrôle de la longueur de l'entrée.*
+
+   *Si le répertoire `tokenizer/` existe, il est utilisé à la place du téléchargement, et le tokenizer n'a pas besoin de connexion internet. Si vous le créez vous-même, il doit contenir les fichiers du tokenizer du dépôt Hugging Face, y compris le template de chat : sans template de chat, le prompt ne peut pas être construit. `HUGGINGFACE_PATH` reste obligatoire dans le `Modelfile`, même si `tokenizer/` existe : sans lui, le modèle ne se charge pas.*
+
+   *rkllama n'exécute jamais le code Python d'un tokenizer. Un modèle dont le tokenizer a son propre code a besoin d'un fichier `tokenizer.json` (section "Tokenizers with their own code" du [Guide de compatibilité](./api/ollama-compatibility.md)).*
 
 ## Désinstallation
 
 1. Supprimez le paquet Python rkllama :
     ```bash
-    pip uninstall rkllama
+    python -m pip uninstall rkllama
     ```
 
-**Résultat :**
-![Image](./ressources/uninstall.png)
-
----
-
-## Fonctionnalités à venir
-- Possibilité de télécharger des modèles  
-- Ajout de modèles multimodaux  
-- Ajout de modèles d'embedding  
+Le dossier des modèles reste.
 
 ---
 

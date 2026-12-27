@@ -73,7 +73,7 @@ A server to run and interact with LLM models optimized for Rockchip RK3588(S) an
     * A cache file name comes from the system and user messages among the first two messages, plus the message count. So chats of one model that start the same way share names. A chat can then load another chat's file. The runtime reuses only the part of a loaded cache that matches the start of the new prompt. On the board, this cost speed (TinyLlama). Whether it can change an answer was not measured.
 - **Inference requests with streaming and non-streaming modes.**
 - **Message history.**
-- **Simplified custom model naming** - Use models with familiar names like "qwen2.5:3b".
+- **Model naming** - The name of the model folder is the model name, for example `qwen2.5:3b`.
 - **CPU Model Auto-detection** - Automatic detection of RK3588 or RK3576 platform.
 - **Optional Debug Mode** - Detailed debugging with `--debug` flag.
 - **Multimodal Suport** - Use Qwen2VL/Qwen2.5VL/Qwen3VL/MiniCPMV4/MiniCPMV4.5/InternVL3.5 vision models to ask questions about images (base64, local file or URL image address). More than one image in the same request is allowed.
@@ -325,7 +325,7 @@ This will automatically download the specified model file and prepare it for use
 
    *You must provide a link to a HuggingFace repository to retrieve the tokenizer and chattemplate. An internet connection is required for the tokenizer initialization (only once), and you can use a repository different from that of the model as long as the tokenizer is compatible and the chattemplate meets your needs. Tokenizer gets downloaded for the first time in the models directory*
 
-   *The first load with an internet connection saves the tokenizer in a `tokenizer/` directory inside the model directory. When that directory exists, it is used instead of the download and no internet connection is needed for the tokenizer. If you create it yourself, it must hold the tokenizer files of the HuggingFace repository including the chat template: without a chat template the prompt cannot be built. `HUGGINGFACE_PATH` is still required in the Modelfile, the model does not load without it, even when `tokenizer/` exists.*
+   *The first chat, generate or embedding request downloads the tokenizer and saves it in a `tokenizer/` directory inside the model directory. If this download fails, a chat or generate request answers an error, and an embedding request runs without a check of the input length. When that directory exists, it is used instead of the download and no internet connection is needed for the tokenizer. If you create it yourself, it must hold the tokenizer files of the HuggingFace repository including the chat template: without a chat template the prompt cannot be built. `HUGGINGFACE_PATH` is still required in the Modelfile, the model does not load without it, even when `tokenizer/` exists.*
 
    *rkllama never runs Python code of a tokenizer. A model whose tokenizer has its own code needs a `tokenizer.json` (see "Tokenizers with their own code" in the [Compatibility guide](./documentation/api/ollama-compatibility.md)).*
 
@@ -721,9 +721,6 @@ See the [Configuration Documentation](documentation/configuration.md) for comple
     ```
     pip uninstall rkllama
     ```
-**Output:**
-![Image](./documentation/ressources/uninstall.png)
-
 
 ---
 
@@ -731,7 +728,7 @@ See the [Configuration Documentation](documentation/configuration.md) for comple
 
 **Ollama API Compatibility**: RKLLAMA now implements key Ollama API endpoints, with primary focus on `/api/chat` and `/api/generate`, allowing integration with many Ollama clients. Additional endpoints are in various stages of implementation.
 
-**Enhanced Model Naming**: Simplified model naming convention allows using models with familiar names like "qwen2.5:3b" or "llama3-instruct:8b" while handling the full file paths internally.
+**Model Naming**: The name of the model folder is the model name, for example `qwen2.5:3b`.
 
 **Improved Performance and Reliability**: Enhanced streaming responses with better handling of completion signals and optimized token processing.
 
@@ -740,10 +737,9 @@ See the [Configuration Documentation](documentation/configuration.md) for comple
 **Debug Mode**: Optional debugging tools with detailed logs that can be enabled with the `--debug` flag.
 
 **Simplified Model Management**: 
-- Delete models with one command using the simplified name
+- Delete models with one command
 - Pull models directly from Hugging Face with automatic Modelfile creation
 - Custom model configurations through Modelfiles
-- Smart collision handling for models with similar names
 
 If you have already downloaded models and do not wish to reinstall everything, please follow this guide: [Rebuild Architecture](./documentation/Guide/en/Rebuild-arch.md)
 
