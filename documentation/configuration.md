@@ -112,7 +112,7 @@ debug = config.get("server", "debug")
 port = config.get("server", "port", 8080, as_type=int)
 debug = config.get("server", "debug", False, as_type=bool)
 
-# Get path values (resolved against app_root)
+# Get path values as absolute paths (see "Path Resolution")
 models_dir = config.get_path("models")
 
 # Set values
@@ -155,10 +155,19 @@ For any other key, the text decides the type:
 
 ## Path Resolution
 
-Paths are automatically resolved relative to the application root directory. The system also supports:
+The start folder of a relative path depends on its source:
 
-- Absolute paths
-- Environment variable expansion (`$HOME/data`)
-- User home expansion (`~/models`) 
+| Source | Start folder |
+|---|---|
+| `--models` and `--llamacpp` | The working directory of `rkllama_server` |
+| Configuration file | `<app_root>`, not the folder of the file |
+| Environment variable `RKLLAMA_PATHS_<KEY>` | `<app_root>` |
+| Schema default, for example `models` | `<app_root>` |
+
+"Project Configuration" explains `<app_root>`. An empty `--models` or `--llamacpp` has no effect: the value of the source with the next lower priority stays.
+
+For all sources, `~/models` starts in the home directory, and an environment variable such as `$HOME/data` is replaced. A path that starts with `/` is used as written.
+
+At each start, the server logs the full path of the models folder: `Models folder: /opt/models`.
 
 Resolved paths are cached for performance, particularly for frequently accessed paths.

@@ -31,7 +31,7 @@ This guide provides step-by-step instructions to install **RKLLama**, a solution
   rkllama_server --models <models_dir>
 ```
 
-  Give `<models_dir>` as an absolute path.
+  A relative path starts in the working directory.
 
 - **Access the Client:**
 

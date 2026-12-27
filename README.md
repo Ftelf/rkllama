@@ -142,7 +142,7 @@ docker compose up --detach --remove-orphans
 ```bash
 rkllama_server --models <models_dir> --llamacpp <bin_folder_of_build_llama.cpp_fork>
 ```
-Give `<models_dir>` as an absolute path.
+A relative path starts in the working directory.
 
 To enable debug mode:
 ```bash

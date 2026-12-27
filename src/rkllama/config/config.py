@@ -196,10 +196,18 @@ class RKLLAMAConfig:
                 self.set("platform", "processor", args.processor)
 
             if hasattr(args, "models") and args.models:
-                self.set("paths", "models", args.models)    
+                self.set("paths", "models", self._from_working_directory(args.models))
             
             if hasattr(args, "llamacpp") and args.llamacpp:
-                self.set("paths", "llamacpp", args.llamacpp)   
+                self.set("paths", "llamacpp", self._from_working_directory(args.llamacpp))
+
+    @staticmethod
+    def _from_working_directory(path: str) -> str:
+        """Make a path absolute, from the working directory and not from app_root. `~` and environment
+        variables expand as in resolve_path."""
+        if not os.path.isabs(path):
+            path = os.path.expanduser(os.path.expandvars(path))
+        return str(Path(path).absolute())
 
     def _clear_command_line_args(self):
         """Does nothing: no code stores which values came from the command line. The values of an

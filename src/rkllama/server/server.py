@@ -2440,6 +2440,7 @@ def main():
     if os.getuid() == 0:
         resource.setrlimit(resource.RLIMIT_NOFILE, (102400, 102400))
 
+    logger.info(f"Models folder: {rkllama.config.get_path('models')}")
     _warn_about_files_without_model_folder()
 
     print_color(f"Start the API at http://localhost:{port}", "blue")
