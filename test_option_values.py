@@ -103,6 +103,19 @@ def test_valid_v1_fields_reach_the_runtime(server, monkeypatch, path):
     assert (max_new_tokens, sampling.top_k, sampling.temperature) == (12, 40, 1.0)
 
 
+@pytest.mark.parametrize("path", V1_TEXT_ROUTES)
+def test_each_v1_field_changes_only_its_own_option(server, monkeypatch, path):
+    fields = {"temperature": 0.25, "top_p": 0.35, "top_k": 8, "presence_penalty": 0.45, "frequency_penalty": 0.55, "max_tokens": 12}
+    if path == "/v1/chat/completions":
+        fields["max_completion_tokens"] = 13
+    defaults = _options(server, monkeypatch, path, {})
+    for field, sent in fields.items():
+        options = _options(server, monkeypatch, path, {field: sent})
+        changed = {name: str(value) for name, value in options.items() if str(value) != str(defaults.get(name))}
+        option = "max_new_tokens" if field in ("max_tokens", "max_completion_tokens") else field
+        assert changed == {option: str(sent)}, field
+
+
 @pytest.mark.parametrize("path, body, name", [
     ("/api/embed", {"options": {"num_ctx": TOO_LARGE}}, "num_ctx"),
     ("/api/chat", {"options": {"temperature": 10 ** 400}}, "temperature"),
