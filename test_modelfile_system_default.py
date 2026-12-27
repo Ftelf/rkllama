@@ -169,7 +169,6 @@ def test_routes_use_the_system_value_api_show_reports(server, monkeypatch, tmp_p
     _write_modelfile(server, tmp_path, line)
     (tmp_path / MODEL / "m.rkllm").write_bytes(b"\0" * 16)
     monkeypatch.setattr(server, "extract_model_details", lambda model_file: {})
-    monkeypatch.setattr(server, "get_huggingface_model_info", lambda repo: None)
     monkeypatch.setattr(server, "modelfile_context_length", lambda model_name, models_dir: 2048)
     monkeypatch.setattr(server, "request", FakeRequest("/api/show", {"model": MODEL}))
     response, status = server.show_model_info()

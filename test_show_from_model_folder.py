@@ -1,8 +1,10 @@
-"""/api/show describes a model from the files in its folder. The expected `capabilities` follow Ollama
-(server/images.go, chatTemplateHasToolSupport)."""
+"""/api/show describes a model from the files in its folder. The expected values follow Ollama
+(server/images.go, chatTemplateHasToolSupport; server/routes.go, getModelInfo and selectedModelTemplate;
+api/types.go, ShowResponse)."""
 import json
 
 import pytest
+import requests
 
 from test_gguf_proxy_busy import FakeManager, FakeRequest, _load_server, _real_model_utils
 
@@ -70,7 +72,79 @@ def test_vision_is_listed_for_an_rkllm_model_with_an_encoder(server, monkeypatch
     assert ("vision" in answer["capabilities"]) is listed
 
 
+def test_an_rkllm_model_can_have_all_capabilities(server, monkeypatch, tmp_path):
+    template = TOOLS_TEMPLATE + "{% if enable_thinking %}<think>{% endif %}"
+    answer = _show(server, monkeypatch, tmp_path, {"a.rkllm": "", "e.rknn": "", **_jinja(template)})
+    assert answer["capabilities"] == ["completion", "vision", "tools", "thinking"]
+
+
 def test_a_link_without_a_target_is_no_encoder(server, monkeypatch, tmp_path):
     (tmp_path / "m").mkdir()
     (tmp_path / "m" / "e.rknn").symlink_to("missing.rknn")
     assert _show(server, monkeypatch, tmp_path, {"a.rkllm": ""})["capabilities"] == ["completion"]
+
+
+def test_show_sends_no_http_request(server, monkeypatch, tmp_path):
+    sent = []
+
+    def record(self, method, url, **kwargs):
+        sent.append(url)
+        raise requests.ConnectionError("no network")
+
+    monkeypatch.setattr(requests.Session, "request", record)
+    answer = _show(server, monkeypatch, tmp_path, {"a.rkllm": "", "Modelfile": "FROM=a.rkllm\nHUGGINGFACE_PATH=o/r\n"})
+    assert sent == []
+    assert answer["details"]["parent_model"] == "o/r"
+    assert "huggingface" not in answer
+
+
+@pytest.mark.parametrize("name, families", [("TinyLlama-1.1B", ["tinyllama", "llama"]), ("Llama-3-8B", ["llama3", "llama"]),
+                                            ("llama3.2:3b", ["llama3", "llama"]), ("Qwen2.5-3B", ["qwen2"]), ("plain-model", ["llama"]),
+                                            ("DeepSeek-R1-Distill-Qwen-1.5B", ["qwen2"]),
+                                            ("DeepSeek-R1-Distill-Llama-3-8B", ["deepseek"])])
+def test_the_families_come_from_the_model_name(server, monkeypatch, tmp_path, name, families):
+    details = _show(server, monkeypatch, tmp_path, {"a.rkllm": ""}, name)["details"]
+    assert (details["family"], details["families"]) == (families[0], families)
+
+
+def test_the_license_is_the_text_of_the_modelfile(server, monkeypatch, tmp_path):
+    answer = _show(server, monkeypatch, tmp_path, {"a.rkllm": "", "Modelfile": 'LICENSE="Use is permitted."\n'})
+    assert answer["license"] == "Use is permitted."
+
+
+@pytest.mark.parametrize("modelfile", [{}, {"Modelfile": 'FROM=a.rkllm\nTOP_K=""\nLICENSE=""\n'}],
+                         ids=["no-modelfile", "no-values"])
+def test_license_and_parameters_without_a_value_are_left_out(server, monkeypatch, tmp_path, modelfile):
+    answer = _show(server, monkeypatch, tmp_path, {"a-3b.rkllm": "", **modelfile})
+    assert not {"license", "parameters"} & set(answer)
+
+
+@pytest.mark.parametrize("limits, limit", [("MAX_NEW_TOKENS=100", "100"), ("NUM_PREDICT=200\nMAX_NEW_TOKENS=100", "200"),
+                                           ('NUM_PREDICT=""\nMAX_NEW_TOKENS=100', "100")],
+                         ids=["max_new_tokens", "num_predict-wins", "empty-num_predict"])
+def test_parameters_has_a_line_for_each_number_option(server, monkeypatch, tmp_path, limits, limit):
+    modelfile = f'FROM=a.rkllm\nSYSTEM="TOP_P=1"\nENABLE_THINKING=true\nTEMPERATURE=0.80\nNUM_CTX="4096"\n{limits}\n'
+    answer = _show(server, monkeypatch, tmp_path, {"a.rkllm": "", "Modelfile": modelfile})
+    assert answer["parameters"].splitlines() == ["temperature                    0.80",
+                                                 "num_ctx                        4096",
+                                                 "num_predict                    " + limit]
+
+
+@pytest.mark.parametrize("files, expected", [
+    ({"a.rkllm": "", **_jinja(TOOLS_TEMPLATE)}, TOOLS_TEMPLATE),
+    ({"a.rkllm": "", **_named(tool_use=TOOLS_TEMPLATE, default=PLAIN_TEMPLATE)}, PLAIN_TEMPLATE),
+    ({"a.rkllm": ""}, "{{ .Prompt }}"),
+    ({"a.gguf": "", **_jinja(TOOLS_TEMPLATE)}, "{{ .Prompt }}")],
+    ids=["rkllm", "rkllm-named-list", "rkllm-no-template", "gguf"])
+def test_template_without_a_template_line(server, monkeypatch, tmp_path, files, expected):
+    answer = _show(server, monkeypatch, tmp_path, files)
+    assert answer["template"] == expected
+    assert "TEMPLATE" not in answer["modelfile"]
+
+
+def test_the_template_line_of_the_modelfile_wins(server, monkeypatch, tmp_path):
+    answer = _show(server, monkeypatch, tmp_path,
+                   {"a.rkllm": "", "Modelfile": 'TEMPLATE="{{ .System }}"\n', **_jinja(TOOLS_TEMPLATE)})
+    assert answer["template"] == "{{ .System }}"
+    assert 'TEMPLATE """{{ .System }}"""\n' in answer["modelfile"]
+    assert "tools" in answer["capabilities"]

@@ -366,13 +366,32 @@ def test_an_unknown_size_and_quantization_is_shown_as_a_question_mark(client, mo
     details = {"parameter_size": "", "quantization_level": ""}
     _record_calls(monkeypatch, client, "get", FakeResponse(body={"models": [{"name": "m", "details": details}]}))
     _record_calls(monkeypatch, client, "post", FakeResponse(body={
-        "name": "m", "details": details, "parameters": "", "size": 1, "model_info": {"general.size_label": ""}}))
+        "name": "m", "details": details, "parameters": "num_ctx 4096", "size": 1, "model_info": {}}))
     client.list_running_models()
     running = capsys.readouterr().out
     client.show_model_info("m")
     shown = capsys.readouterr().out
     for out, labels in ((running, ("Parameter size", "Quantization")),
-                        (shown, ("Parameter size", "Quantization", "general.size_label"))):
+                        (shown, ("Parameter size", "Quantization"))):
         lines = client.re.sub(r"\033\[[0-9;]*m", "", out).splitlines()
         for label in labels:
             assert [line.strip("│").split() for line in lines if label in line] == [label.split() + ["?"]]
+
+
+def test_info_shows_the_size_of_the_details(client, monkeypatch, capsys):
+    _record_calls(monkeypatch, client, "post", FakeResponse(body={
+        "name": "m", "details": {"parameter_size": "3B"}, "parameters": "num_ctx 4096", "size": 1}))
+    assert client.show_model_info("m")
+    lines = _plain_output(client, capsys).splitlines()
+    assert [line.strip("│").split() for line in lines if "Parameter size" in line] == [["Parameter", "size", "3B"]]
+
+
+def test_info_shows_a_long_template_on_one_line(client, monkeypatch, capsys):
+    template = "{%- if tools %}\n    {{- 'x' }}\n{%- endif %}\n" * 20
+    _record_calls(monkeypatch, client, "post", FakeResponse(body={"name": "m", "template": template, "size": 1}))
+    assert client.show_model_info("m")
+    lines = _plain_output(client, capsys).splitlines()
+    shown = [line for line in lines if "Template" in line]
+    assert len(shown) == 1 and "{%- if tools %} {{- 'x' }}" in shown[0] and "..." in shown[0]
+    assert not [line for line in lines if "endif" in line and "Template" not in line]
+    assert {len(line) for line in lines if line.startswith("│")} == {82}

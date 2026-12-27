@@ -29,7 +29,6 @@ def server(monkeypatch, tmp_path, manager, utils):
     mod = _load_server(monkeypatch, tmp_path, manager)
     monkeypatch.setattr(mod, "extract_model_details", utils.extract_model_details)
     monkeypatch.setattr(mod, "modelfile_context_length", lambda model_name, models_dir: 2048)
-    monkeypatch.setattr(mod, "get_huggingface_model_info", lambda repo: None)
     return mod
 
 
@@ -109,13 +108,11 @@ def test_unknown_size_and_quantization_are_empty_on_the_model_routes(server, man
     show, tags, ps = _show(server, monkeypatch), _tags(server)["m"], _ps(server, manager)
     for answer in (show, tags, ps):
         assert (answer["details"]["parameter_size"], answer["details"]["quantization_level"]) == ("", "")
-    assert (show["parameters"], show["model_info"]["general.base_model.0.name"]) == ("", "m")
 
 
-def test_the_parameters_of_show_come_from_the_model_name_if_the_file_name_has_none(server, monkeypatch, tmp_path):
+def test_show_does_not_take_the_size_from_the_model_name(server, monkeypatch, tmp_path):
     _model(tmp_path, {"a.rkllm": 1}, name="x-7b")
-    show = _show(server, monkeypatch, name="x-7b")
-    assert (show["parameters"], show["details"]["parameter_size"]) == ("7B", "")
+    assert _show(server, monkeypatch, name="x-7b")["details"]["parameter_size"] == ""
 
 
 def test_modified_at_is_the_time_of_the_file_with_the_offset_of_the_server(server, monkeypatch, tmp_path, summer_offset):
