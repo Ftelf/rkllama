@@ -284,7 +284,7 @@ Tool calls return the standard Ollama format:
 |------------|-------------|---------------|
 | **Qwen 2.5+** | `<tool_call></tool_call>` | ✅ Native (Recommended) |
 | **Llama 3.2+** | Generic JSON | ✅ Full Support |
-| **Other Models** | JSON Fallback | ✅ Compatible |
+| **Other Models** | JSON Fallback | ⚠️ Calls in JSON form work. Calls in tags that rkllama does not know stay text (see "Answer parsers") |
 
 **Recommendation**: Use Qwen models for best tool calling performance.
 
@@ -337,7 +337,7 @@ If the download failed, send the request again. If `tokenizer.json` is missing, 
 
 This section is about `.rkllm` models. llama-server parses the answer of a `.gguf` model.
 
-As in Ollama, a model can have a parser for its family. This parser separates the thinking, the content and the tool calls. A model without one uses the generic code of rkllama (see "Thinking" and `tools.md`). rkllama has one parser, `qwen3.5`. It gives the same result as the parser of Ollama v0.40.21 (`model/parsers/qwen35.go` and `model/parsers/qwen3coder.go`).
+As in Ollama, a model can have a parser for its family. This parser separates the thinking, the content and the tool calls. A model without one uses the generic code of rkllama (see "Thinking" and `tools.md`). rkllama has the parser `qwen3.5`, also under the names `qwen4` and `ornith`, as in Ollama. It gives the same result as the parser of Ollama v0.40.21 (`model/parsers/qwen35.go` and `model/parsers/qwen3coder.go`). The other parsers of Ollama are missing, see "Parsers that rkllama does not have".
 
 **How rkllama selects the parser**
 
@@ -347,6 +347,8 @@ As in Ollama, a model can have a parser for its family. This parser separates th
 rkllama saves `config.json` together with a tokenizer that it downloads. An older version did not save it, and the download or the save of this file can fail while the tokenizer is saved. A model without this file has no derived parser, and rkllama does not download the file later. For such a Qwen3.5 model, add the line `PARSER=qwen3.5` to the Modelfile. When the tokenizer of a model loads, one line in the server log says which parser the model has, or that the file is missing. `/api/show` has the name in `parser`.
 
 **What the parser `qwen3.5` does**
+
+All texts of this documentation about the parser `qwen3.5` are also true for the names `qwen4` and `ornith`. rkllama derives `qwen4` for a Qwen4 MoE model. Only the line `PARSER=ornith` selects `ornith`.
 
 - Thinking: with thinking on, the answer starts as thinking. It ends at `</think>`, or at a `<tool_call>` tag, because the model sometimes forgets `</think>`. So a complete call that the model only drafts in its thinking is a real call. If the thinking only names the tag, the text after the tag is lost.
 - Calls: a call is found at any place in the answer. In a stream, the text before a call goes out at once, and each call is sent when it is complete. The text before, between and after the calls is the content.
@@ -359,11 +361,34 @@ rkllama saves `config.json` together with a tokenizer that it downloads. An olde
 **Differences from Ollama**
 
 - For broken XML, the error text is that of the XML parser of Python, not of Go.
-- A `number` parameter with the text `nan`, `inf` or a hexadecimal number stays a text.
+- A `number` parameter with the text `nan`, `inf`, a hexadecimal number or a number with `_` stays a text. For example, Ollama reads `1_000` as 1000.
 - A `number` parameter with a whole number outside 64 bits, for example `1e30`, keeps its value. Ollama converts it to an integer of 64 bits, and the result depends on the platform. A large whole number inside an `array` or an `object` keeps all its digits too. Ollama reads it as a float of 64 bits, so `12345678901234567890` becomes `12345678901234567000`.
 - A client that closes a stream while the parser holds text, for example during a long tool call: Ollama stops the run at once. rkllama notices it at the next line that it sends, so the run can continue until then.
 - If the last message of the request is from the assistant, Ollama continues this message. rkllama starts a new answer, so the parser also expects thinking there.
-- The name `poolside-v1` is not derived, because it depends on the chat template. rkllama does not have this parser.
+
+**Parsers that rkllama does not have**
+
+Ollama v0.40.21 has 34 parser names (`model/parsers/parsers.go`, `ParserForName`, and `model/parsers/inkling2.go`). A model of a family in this table uses the generic code. This code drops the text around a call in JSON form (see "Important Differences from Ollama", item 6). "Selected by Ollama" says if Ollama derives the name when it imports a Hugging Face model (`create/metadata.go`, `parserNameForIdentifier`). If not, a Modelfile or a published model names it.
+
+| Parser | Selected by Ollama | Effect in rkllama | Why it is missing |
+|---|---|---|---|
+| `gemma4`, `gemma4-no-thinking` | Yes, but not `gemma4-no-thinking` | The thinking and the tool calls of Gemma 4 are text in the content | Not done yet |
+| `qwen3-vl-instruct`, `qwen3-vl-thinking` | No | Calls work. A closed call that cannot be parsed, or that names an unknown tool, stays text. Ollama answers with an error or sends the call. The thinking of a Thinking model is in the content | Not done yet |
+| `qwen3` | Yes, also for Qwen3-VL and Qwen3-Coder | Qwen3 has its thinking in `thinking`. The parser of Ollama leaves it in the content | On purpose. The published `qwen3` models of Ollama have no parser and use the generic code too |
+| `qwen3-thinking` | No | The thinking is in `thinking`, as in Ollama. If the model writes a call without `</think>` before it, the call stays in the thinking. Ollama sends it as a call. If the chat template always opens the thinking and does not read `enable_thinking`, as that of Qwen3-4B-Thinking-2507, the thinking is in the content | On purpose, as `qwen3` |
+| `deepseek3` | Yes | The tool calls of DeepSeek V3 are text in the content. DeepSeek-OCR has no tool calls, so nothing changes. DeepSeek-R1-Distill has no parser in Ollama either | RKLLM does not support DeepSeek V3 |
+| `functiongemma`, `lfm2`, `lfm2-thinking` | No | The tool calls are text in the content, and for `lfm2-thinking` also the thinking | No `.rkllm` model is known |
+| `qwen3-coder` | No | A normal call works. A broken call stays text | No `.rkllm` model is known |
+| `lfm3`, `lfm3-omni`, `lfm3-audio`, `nemotron-3-nano`, `nemotron-3.5-nano` | Yes, but not `nemotron-3.5-nano` | As `qwen3-coder`. For `lfm3` and the two `nemotron` names, a call without `</think>` before it stays in the thinking. Ollama sends it as a call | RKLLM does not support the family |
+| `glm-4.7`, `glm-ocr`, `flint`, `laguna`, `poolside-v1` | Yes, but not `glm-ocr`. `poolside-v1` depends on the chat template, so rkllama does not derive it | The tool calls are text in the content | RKLLM does not support the family |
+| `ripple` | Yes | Calls work, because they have the JSON form | RKLLM does not support the family |
+| `cohere`, `glimmer`, `inkling2` | Yes, but not `inkling2` | The thinking and the tool calls are text in the content | RKLLM does not support the family |
+| `ministral`, `olmo3`, `cogito` | No | The tool calls are text in the content | RKLLM does not support the family |
+| `olmo3-think` | No | The thinking is in the content. The parser of Ollama does not read tool calls | RKLLM does not support the family |
+| `harmony` (gpt-oss) | For a GGUF model, by its template (`server/routes.go`, `shouldUseHarmony`) | The thinking and the tool calls are text in the content. For a `.gguf` model, llama-server parses the answer | RKLLM does not support the family |
+| `passthrough` | No | The generic code runs. Ollama sends the text unchanged | No model needs it |
+
+"RKLLM does not support" refers to the list of models in the Rockchip RKLLM SDK 1.3.1.
 
 ## Context length reported by the model endpoints
 
@@ -707,7 +732,7 @@ These rules hold for all chat, completion and embedding routes. The `/v1` shape 
 
 As Ollama v0.40.21 for a model without thinking metadata (`api/types.go`, `ValidateLegacyThinking`; `openai/openai.go`, `ThinkingFromReasoningEffort`; "no metadata": `docs/capabilities/thinking.mdx`, "Discover a model's thinking controls"). This applies to rkllm models: a `.gguf` request goes to its llama-server unchanged, before these checks.
 
-- Capability: an rkllm model can think when its local chat template (`tokenizer/chat_template.jinja`, else `chat_template` in `tokenizer_config.json`; of a list of named templates only the one named `default`, which transformers uses for a request without tools) reads `enable_thinking`, the switch that rkllama passes to the template. Ollama takes the capability from `Model.Capabilities()` (`server/images.go`, not in the pinned spec), separate from the thinking metadata, which rkllama models do not have. `/api/show` then lists `thinking` in `capabilities`, with no `thinking` object (no metadata, `thinking.mdx`). A model with no local template yet (its tokenizer is downloaded on the first request) has an unknown capability: no `thinking` capability, no 400 below, and the default stays the Modelfile, else off. A template that thinks without that switch (for example one that always opens `<think>`) counts as a model that cannot think, so a request to think answers 400. How Ollama detects the capability for such a model is not in the pinned spec.
+- Capability: an rkllm model can think when its local chat template (`tokenizer/chat_template.jinja`, else `chat_template` in `tokenizer_config.json`; of a list of named templates only the one named `default`, which transformers uses for a request without tools) reads `enable_thinking`, the switch that rkllama passes to the template. Ollama takes the capability from `Model.Capabilities()` (`server/images.go`), separate from the thinking metadata, which rkllama models do not have. `/api/show` then lists `thinking` in `capabilities`, with no `thinking` object (no metadata, `thinking.mdx`). A model with no local template yet (its tokenizer is downloaded on the first request) has an unknown capability: no `thinking` capability, no 400 below, and the default stays the Modelfile, else off. A template that thinks without that switch (for example one that always opens `<think>`) counts as a model that cannot think, so a request to think answers 400. Ollama also counts a template with `<think>` and `</think>` (`thinking/template.go`, `TemplateSupportsThinking`), and a model whose parser reads thinking.
 - Default (no `think`, `null`, or on `/v1` no or an empty effort): `ENABLE_THINKING` from the Modelfile when the Modelfile has the key with a value (a line `ENABLE_THINKING=` with no value counts as no key). A Modelfile that rkllama writes itself, for example on `/pull` or `/api/pull`, has the key, from `default_enable_thinking` (default `False`). `/api/create` stores the Modelfile as the client sent it, so the key is there only if the client wrote it. Without the key, thinking is on for a model that can think and off otherwise, as Ollama turns `Think` on for a model with the `thinking` capability (`server/routes.go`, `GenerateHandler` and `ChatHandler`).
 - A value that turns thinking on (`true`, a level, or a `/v1` effort other than `"none"`) for a model that cannot think answers 400 `"<model>" does not support thinking`, with the model name as the client sent it, before the model loads. The checks of the values below run first, as in Ollama.
 - `/api/chat` and `/api/generate`: `think` is `true`, `false` or a level, `"low"`, `"medium"`, `"high"` or `"max"`. A level turns thinking on: the chat template gets `true`, as Ollama's template gets its `Think` value. Ollama also passes the level (`ThinkLevel`); rkllama passes the chat template only `enable_thinking` (true or false), not the level, so all four levels think the same way. No `think` (or `null`) uses the default. Any other value answers 400 before the model loads. rkllama's own `enable_thinking` key follows the same rules and wins over `think` when both are sent, even when it is `null`.

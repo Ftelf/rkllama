@@ -139,7 +139,7 @@ RKLLama's tool calling works with multiple model formats:
 | **Qwen 2.5+** | `<tool_call></tool_call>` tags | Standard detection | ✅ Native |
 | **Qwen3.5** | `<tool_call>` with `<function=...>` XML | Answer parser `qwen3.5` | ✅ Native |
 | **Llama 3.2+** | Generic JSON | JSON pattern matching | ✅ Full |
-| **Other LLMs** | Generic JSON | Fallback parsing | ✅ Compatible |
+| **Other LLMs** | Generic JSON | Fallback parsing | ⚠️ Calls in JSON form work. Calls in tags that rkllama does not know, for example those of Gemma 4, stay text (see `ollama-compatibility.md`, "Answer parsers") |
 
 ### Qwen Models (Recommended)
 
@@ -153,7 +153,7 @@ Qwen models use built-in tool calling with `<tool_call>` tags:
 
 ### Answer Parser of a Model
 
-As in Ollama, a model can have its own parser for the thinking and the tool calls. rkllama has the parser `qwen3.5`. The line `PARSER=qwen3.5` in the Modelfile selects it. Without this line, rkllama selects it from `tokenizer/config.json` of the model. If this file is missing, add the line. `ollama-compatibility.md`, "Answer parsers", has the details and the differences from Ollama.
+As in Ollama, a model can have its own parser for the thinking and the tool calls. rkllama has the parser `qwen3.5`, also under the names `qwen4` and `ornith`. The line `PARSER=qwen3.5` in the Modelfile selects it. Without this line, rkllama selects it from `tokenizer/config.json` of the model. If this file is missing, add the line. `ollama-compatibility.md`, "Answer parsers", has the details and the differences from Ollama.
 
 With the parser `qwen3.5`:
 
