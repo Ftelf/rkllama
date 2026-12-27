@@ -986,18 +986,12 @@ def test_a_transcription_or_translation_without_a_file_is_400(server, manager, m
     assert manager.begin_calls == 0
 
 
-@pytest.mark.parametrize("handler, kwargs, message, param", [
-    ("GenerateImageEndpointHandler",
-     dict(prompt="p", stream=True, size="512x512", response_format="url", output_format="png", num_images=1, seed=1,
-          num_inference_steps=1, guidance_scale=1, base_url="http://h/"), "Streaming not supported yet for image generation", "stream"),
-    ("GenerateSpeechEndpointHandler", dict(input="i", voice="v", response_format="wav", stream_format="sse", speed=None),
-     "Streaming not supported yet for audio generation", "stream_format"),
-    ("GenerateTranscriptionsEndpointHandler", dict(file=b"f", language="en", response_format="text", stream=True),
-     "Streaming not supported yet for audio transcription", "stream"),
-], ids=["image", "speech", "transcription"])
-def test_a_stream_of_an_rknn_model_is_400(sm, handler, kwargs, message, param):
-    err = raised(sm, None, lambda: getattr(sm, handler).handle_request(model_name="m", **kwargs))
-    assert_bodies(sm, err, 400, message, {"type": "invalid_request_error", "param": param, "code": None})
+def test_a_stream_of_an_image_model_is_400(sm):
+    err = raised(sm, None, lambda: sm.GenerateImageEndpointHandler.handle_request(
+        model_name="m", prompt="p", stream=True, size="512x512", response_format="url", output_format="png",
+        num_images=1, seed=1, num_inference_steps=1, guidance_scale=1, base_url="http://h/"))
+    assert_bodies(sm, err, 400, "Streaming not supported yet for image generation",
+                  {"type": "invalid_request_error", "param": "stream", "code": None})
 
 
 MODEL_MARKERS = ["x.rkllm", "x.rknn", "x.gguf", "unet", "whisper.ini", "mms_tts.json", "omniasr.txt", "piper.json"]

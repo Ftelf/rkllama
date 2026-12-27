@@ -12,7 +12,7 @@ HANDLERS = [
     pytest.param("GenerateSpeechEndpointHandler", "generate_speech",
                  dict(input="hi", voice="v", response_format="wav", stream_format="audio", speed=None), id="speech"),
     pytest.param("GenerateTranscriptionsEndpointHandler", "generate_transcription",
-                 dict(file=b"audio", language="en", response_format="text", stream=False), id="transcription"),
+                 dict(file=b"audio", language="en", response_format="text"), id="transcription"),
     pytest.param("GenerateTranslationsEndpointHandler", "generate_translation",
                  dict(file=b"audio", language="en", response_format="text"), id="translation"),
 ]
