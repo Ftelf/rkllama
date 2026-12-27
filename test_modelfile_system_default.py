@@ -74,7 +74,7 @@ def test_api_generate_request_system_overrides_the_modelfile(server, monkeypatch
 def test_generate_reads_the_modelfile_of_the_name_without_namespace(server, monkeypatch, tmp_path):
     _modelfile(server, tmp_path, "default")
     calls = _model_route_spied(server, monkeypatch, "generate_ollama", "GenerateEndpointHandler",
-                               "/api/generate", {"model": f"ns/{MODEL}", "prompt": "P"})
+                               "/api/generate", {"model": f"library/{MODEL}", "prompt": "P"})
     server.generate_ollama()
     assert calls["handler"][0]["system"] == DEFAULT
 

@@ -28,7 +28,7 @@ def test_a_model_that_is_not_whisper_is_400_before_the_load(server, manager, mon
     (tree / "models" / "other").mkdir()
     (tree / "models" / "other" / "omniasr.txt").write_bytes(b"")
     with pytest.raises(server.ApiError) as info:
-        _call(server, monkeypatch, ROUTE, _rknn_request(PATH, "ns/other"))
+        _call(server, monkeypatch, ROUTE, _rknn_request(PATH, "library/other"))
     assert_api_error(info.value, 400, "Model 'other' cannot translate audio, only a Whisper model can",
                      "invalid_request_error", "model")
     assert manager.begin_calls == 0

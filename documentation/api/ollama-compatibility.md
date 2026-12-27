@@ -180,7 +180,7 @@ For an `.rkllm` model, these fields of Ollama have no effect on `/api/chat` and 
 
 ### Pull a model (`/api/pull`)
 
-rkllama downloads one model file from Hugging Face. `model` (or the legacy `name`, if `model` is missing, `null` or empty) is a path, not a name of the Ollama registry: `<owner>/<repo>/<file>[/<custom name>]`. The custom name is the local model name. Without it, the file name is the model name. `model_name` in the body, an extension of rkllama, replaces both.
+rkllama downloads one model file from Hugging Face. `model` (or the legacy `name`, if `model` is missing, `null` or empty) is a path, not a name of the Ollama registry: `<owner>/<repo>/<file>[/<custom name>]`. The custom name is the local model name. It can start with `library/`, but not with another namespace (`model_naming.md`, "Optional namespace"). Without it, the file name is the model name. `model_name` in the body, an extension of rkllama, replaces both.
 
 ```bash
 curl -X POST http://localhost:8080/api/pull -d '{"model": "<owner>/<repo>/<file>.rkllm/<custom name>"}'
@@ -427,7 +427,7 @@ rkllama sends these requests to the llama-server of the model and returns the an
 - As in Ollama, an embed request without its text (missing, `null` or empty) loads the model and answers **HTTP 200** with an empty `embeddings` or `embedding` list.
 - `/api/embed` and `/api/embeddings`: the model must run with embeddings on. See "Embeddings with a .gguf model" in the README. Without it, the answer is **HTTP 501**, and `error` is the message of llama-server (`This server does not support embeddings. ...`).
 - An error of llama-server has the shape of the API that the client used. See "Errors of llama-server (.gguf models)".
-- `truncate`, `dimensions`, `encoding_format`, `options` and `keep_alive` have no effect on a `/api/embed` or `/api/embeddings` request for a `.gguf` model. On `/v1/embeddings`, rkllama removes the namespace from `model` and sends all other fields to llama-server unchanged. The section "Embedding input longer than the context" applies to `.rkllm` models only.
+- `truncate`, `dimensions`, `encoding_format`, `options` and `keep_alive` have no effect on a `/api/embed` or `/api/embeddings` request for a `.gguf` model. On `/v1/embeddings`, rkllama removes `library/` from the start of `model` and sends all other fields to llama-server unchanged. The section "Embedding input longer than the context" applies to `.rkllm` models only.
 
 ## System prompt
 
@@ -559,7 +559,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | Error | Status | `type` | `param` | `code` |
 |---|---|---|---|---|
 | No model slot freed up in time (also `.gguf`), or the file type of a loaded model changed and its running requests did not end in time | 503 | `api_error` | `null` | `null` |
-| No such model: the models directory has no directory with this name (also the RKNN routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`; message `model '<name>' not found`; nothing is loaded or unloaded) | 404 | `not_found_error` | `null` | `null` |
+| No such model: the models directory has no directory with this name, or the name has another namespace than `library`, for example `alice/m` (`model_naming.md`, "Optional namespace"). `<name>` is the name as the request sent it (also the RKNN routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`; message `model '<name>' not found`; nothing is loaded or unloaded) | 404 | `not_found_error` | `null` | `null` |
 | The model directory and its subdirectories have no `.rkllm`, `.gguf`, `.rknn` or `.onnx` file (also the RKNN audio routes `/v1/audio/speech`, `/v1/audio/transcriptions` and, for a Whisper model, `/v1/audio/translations`; message `Model file not found in '<name>' directory`; nothing is loaded) | 404 | `not_found_error` | `null` | `null` |
 | The model directory exists, but the model failed to load (also `.gguf` and the RKNN audio routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`) | 500 | `api_error` | `null` | `null` |
 | The tokenizer needs its own Python code and has no `tokenizer.json` (`/v1/chat/completions`, `/v1/completions`, rkllm models; message `The tokenizer of model '<name>' needs its own Python code, ...`; see "Tokenizers with their own code") | 500 | `api_error` | `null` | `null` |
@@ -577,7 +577,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | Embedding failed, or the worker closed its connection (message then: `The model worker closed the connection without a result. Check the rkllama server log.`) | 500 | `api_error` | `null` | `null` |
 | Body that is not valid JSON, empty, cut off by the client, or JSON that is not an object (`null`, `[]`, `"x"`) (all three routes and the RKNN routes `/v1/images/generations` and `/v1/audio/speech`; message `Request body must be a JSON object`) | 400 | `invalid_request_error` | `null` | `null` |
 | No, `null`, empty (`""`) or non-string `model` (all three routes; message `Missing model name`; see below the table) | 400 | `invalid_request_error` | `"model"` | `null` |
-| A `model` whose namespace or name is not a single directory name: `"."`, `".."`, empty (`"ns/"`, `"/m"`), more than one `/`, or a model name containing a NUL byte (`"a\u0000b"`), longer than 255 bytes in UTF-8, or that cannot be encoded (a lone surrogate, `"\ud800"`) (all three routes and the RKNN routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`; message `Invalid model name`) | 400 | `invalid_request_error` | `"model"` | `null` |
+| A `model` whose namespace or name is not a single directory name: `"."`, `".."`, empty (`"ns/"`, `"/m"`), more than one `/`, a control character such as a line break or a NUL byte (`"a\u0000b"`), longer than 255 bytes in UTF-8, or not possible to encode (a lone surrogate, `"\ud800"`) (all three routes, `/v1/models/<id>` and the RKNN routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`; message `Invalid model name`) | 400 | `invalid_request_error` | `"model"` | `null` |
 | No `input`, `null` or `[]` (`/v1/embeddings`, rkllm models; message `invalid input`; the model is not loaded; `""` is embedded as one empty text) | 400 | `invalid_request_error` | `"input"` | `null` |
 | An `input` that is not a text or a list of texts, for example token ids (`/v1/embeddings`, rkllm models; message `invalid input type`; the model is not loaded; see "Token ids as input") | 400 | `invalid_request_error` | `"input"` | `null` |
 | An `encoding_format` that is not `"float"` or `"base64"` (`/v1/embeddings`, rkllm models; message `Invalid value for 'encoding_format' = <v>. Supported values: ['float', 'base64'].`, or `encoding_format must be a string`; the model is not loaded; see "Fields of the embed routes") | 400 | `invalid_request_error` | `"encoding_format"` | `null` |
@@ -614,7 +614,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | `.gguf` model unloaded right after it was loaded for this request | 500 | `api_error` | `null` | `null` |
 | `.gguf` model: the request to its llama-server failed, for example no connection (also a stream that has not started; message: `Internal server error; details are in the rkllama server log`. If llama-server crashed, the next request loads the model again. If the process needs more than 3 s to exit, that request can fail in the same way) | 500 | `api_error` | `null` | `null` |
 | `.gguf` model: llama-server answered an HTTP error (also for a stream; message: the message of llama-server) | the status of llama-server | 400: `invalid_request_error`, 404: `not_found_error`, any other: `api_error` | `null` | `null` |
-| `/v1/models/<id>`: no such model (message `model '<name>' not found`) | 404 | `not_found_error` | `null` | `null` |
+| `/v1/models/<id>`: no such model, or another namespace than `library` (message `model '<name>' not found`, with the name of the request) | 404 | `not_found_error` | `null` | `null` |
 
 The body check runs first (on the transcription and translation routes the `file` check), then the `model` checks, before any model lookup or filesystem access: such a request never reaches a `.gguf` model's llama-server and never loads a model. The checks of the model type come later: they read the model directory, and they do not load the model either. A missing directory still answers 404. The translation route checks for a Whisper model last. When both `model` and `messages` are missing, the error names `model`.
 

@@ -29,8 +29,8 @@ def test_an_audio_route_refuses_an_rkllm_and_a_gguf_model_before_the_load(server
             (folder / file).write_bytes(b"")
         for route, path, task in AUDIO_ROUTES:
             with pytest.raises(server.ApiError) as info:
-                _call(server, monkeypatch, route, _rknn_request(path, f"ns/{name}"))
-            assert_api_error(info.value, 400, f'"ns/{name}" does not support {task}', "invalid_request_error", "model")
+                _call(server, monkeypatch, route, _rknn_request(path, f"library/{name}"))
+            assert_api_error(info.value, 400, f'"library/{name}" does not support {task}', "invalid_request_error", "model")
     assert manager.begin_calls == 0
 
 
@@ -63,8 +63,8 @@ def test_chat_generate_and_embed_refuse_an_rknn_model_before_the_load(ask, tmp_p
                              ("/api/chat", {}, "chat"), ("/v1/chat/completions", MESSAGES, "chat"),
                              ("/api/embed", {"input": "hi"}, "embeddings"), ("/api/embeddings", TEXT, "embeddings"),
                              ("/v1/embeddings", {"input": "hi"}, "embeddings")]:
-        status, text = ask(path, {**body, "model": f"ns/{MODEL}"})
-        message = f'"ns/{MODEL}" does not support {task}'
+        status, text = ask(path, {**body, "model": f"library/{MODEL}"})
+        message = f'"library/{MODEL}" does not support {task}'
         error = message if path.startswith("/api/") else {"message": message, "type": "invalid_request_error",
                                                           "param": "model", "code": None}
         assert (path, status, json.loads(text)) == (path, 400, {"error": error})

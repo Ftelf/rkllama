@@ -87,12 +87,11 @@ def _victim_abs(tree):
 # UTF-8 form. Some filesystem calls raise an exception on them, and on a NUL byte
 LONG_BAD = ["a" * 256, "é" * 128, "\ud800"]
 
-# The namespace ends at the first "/", so "a/../.." is the model "../..", and "x/{victim}" is an
-# absolute path, for which os.path.join drops the models directory
+# In "x/{victim}", the text after the first "/" is an absolute path, for which os.path.join drops the
+# models directory
 API_BAD = [".", "..", "ns/.", "ns/..", "a/../..", "a/../victim", "ns/../nope", "x/{victim}",
            "a\0b", "ns/a\0b"] + LONG_BAD
-# /rm has no namespaces
-RM_BAD = ["", ".", "..", "../victim", "../nope", "{victim}", "a/b", 5, "a\0b"] + LONG_BAD
+RM_BAD = ["", ".", "..", "../victim", "../nope", "{victim}", "a/b/c", 5, "a\0b"] + LONG_BAD
 
 
 def _ids(values):
@@ -312,7 +311,7 @@ def test_api_delete_of_a_missing_model_is_still_404(server, monkeypatch):
 
 
 def test_api_create_still_writes_a_namespaced_tagged_model(server, monkeypatch, tree):
-    _, status = _call(server, monkeypatch, "create_model", "/api/create", {"name": "ns/new:tag", "modelfile": MODELFILE})
+    _, status = _call(server, monkeypatch, "create_model", "/api/create", {"name": "library/new:tag", "modelfile": MODELFILE})
     assert status == 200
     assert (tree / "models" / "new:tag" / "Modelfile").read_text() == MODELFILE
 

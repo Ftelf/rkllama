@@ -323,7 +323,8 @@ def pull_model(model):
         model_name = input(f"{CYAN}Custom Model Name{RESET} ( example: tinyllama-chat:1.1b ): ")
         model = repo.strip() + "/" + filename.strip()
     else:
-        model, model_name = model.rsplit("/", 1)
+        *path, model_name = model.split("/", 3)
+        model = "/".join(path)
 
     try:
         response = requests.post(API_URL + "pull", json={"model": model, "model_name": model_name}, stream=True)

@@ -107,7 +107,7 @@ Content-Type: application/json
   }
   ```
 
-- **400 Bad Request**: The name is not a model directory name (not a string, empty, `.`, `..`, containing `/` or a NUL byte, longer than 255 bytes in UTF-8, or not encodable, such as a lone surrogate).
+- **400 Bad Request**: The name is not a text, is empty, `.` or `..`, has a control character (for example a line break or a NUL byte) or more than one `/`, is longer than 255 bytes in UTF-8, or is not encodable, such as a lone surrogate. `library/m` is the model `m` (`model_naming.md`, "Optional namespace").
   ```json
   {
     "error": "Invalid model name"
@@ -137,7 +137,7 @@ Content-Type: application/json
 
 - **400 Bad Request**: The load failed. The `error` text says why: no `Modelfile` (and no `from` / `huggingface_path`), no `FROM` or `HUGGINGFACE_PATH` in the `Modelfile`, or the model could not be loaded into memory.
 
-- **404 Not Found**: The model directory does not exist (or is a plain file).
+- **404 Not Found**: The model directory does not exist (or is a plain file), or the name has another namespace than `library`, for example `alice/m`. The error has the name as the request sent it.
   ```json
   {
     "error": "model '<model_name>' not found"
@@ -176,26 +176,59 @@ If the model still loads, these calls also wait for the end of the load and of t
 #### **Request**
 ```http
 POST /unload_model
+Content-Type: application/json
 ```
+
+##### **Parameters**
+```json
+{
+  "model_name": "qwen2.5:3b"
+}
+```
+
+- `model_name` (required): the model to unload. If it is missing, `model` is read.
 
 #### **Response**
 - **200 OK**: Success.
   ```json
   {
-    "message": "Model unloaded successfully."
+    "message": "Model <name> successfully unloaded!"
   }
   ```
 
-- **400 Bad Request**: No model is loaded.
+- **400 Bad Request**: The request has no model name.
   ```json
   {
-    "error": "No model is currently loaded."
+    "error": "Please enter the name of the model to be unloaded."
+  }
+  ```
+
+- **400 Bad Request**: The model is not loaded. This is also the answer for a model that does not exist.
+  ```json
+  {
+    "error": "No model <name> are currently loaded."
+  }
+  ```
+
+- **400 Bad Request**: The name is invalid, as for `/load_model`.
+  ```json
+  {
+    "error": "Invalid model name"
+  }
+  ```
+
+- **404 Not Found**: The name has another namespace than `library`. `library/m` is the model `m`, and the two texts above that have `<name>` show it as `m`.
+  ```json
+  {
+    "error": "model 'alice/m' not found"
   }
   ```
 
 #### **Example**
 ```bash
-curl -X POST http://localhost:8080/unload_model
+curl -X POST http://localhost:8080/unload_model \
+-H "Content-Type: application/json" \
+-d '{"model_name": "qwen2.5:3b"}'
 ```
 
 `/api/generate` without `prompt` and `/api/chat` without `messages` unload the model too, if `keep_alive` is `0`. Without `keep_alive` they load it. Details: `ollama-compatibility.md`, "Load or unload a model".
@@ -266,7 +299,7 @@ Content-Type: application/json
 }
 ```
 - `model`: required. Hugging Face path `<owner>/<repo>/<file>` (at least three segments; the repo is the first two, the file the third).
-- `model_name`: optional. Name of the model directory. Default: the last segment of `model`, so a fourth segment `/<custom name>` sets the name too. `model_name` wins over it.
+- `model_name`: optional. Name of the model directory. Default: the text after `<file>/` in `model`, or the file name if there is none. The name can start with `library/`, but not with another namespace (`model_naming.md`, "Optional namespace"). `model_name` wins over it.
 
 #### **Response**
 - **200 OK**: Download in progress.
@@ -326,14 +359,14 @@ Content-Type: application/json
   }
   ```
 
-- **400 Bad Request**: The name is not a model directory name (not a string, empty, `.`, `..`, containing `/` or a NUL byte, longer than 255 bytes in UTF-8, or not encodable, such as a lone surrogate).
+- **400 Bad Request**: The name is not a text, is empty, `.` or `..`, has a control character (for example a line break or a NUL byte) or more than one `/`, is longer than 255 bytes in UTF-8, or is not encodable, such as a lone surrogate. `library/m` is the model `m` (`model_naming.md`, "Optional namespace").
   ```json
   {
     "error": "Invalid model name"
   }
   ```
 
-- **404 Not Found**: Model not found.
+- **404 Not Found**: Model not found, or the name has another namespace than `library`, for example `alice/m`. The error has the name as the request sent it.
   ```json
   {
     "error": "model '{model}' not found"
@@ -485,10 +518,10 @@ curl -X GET http://localhost:8080/
 
 ## **Error Handling**
 - **400**: Bad Request due to incorrect parameters, e.g. a prompt longer than the model's context, an embedding input longer than the context with `"truncate": false`, or a context length that has no room for an embedding input (details in `ollama-compatibility.md`, "Embedding input longer than the context"), token ids instead of text (`ollama-compatibility.md`, "Token ids as input"), an invalid `truncate`, `dimensions` or `encoding_format` value in an embedding request, or an embedding vector with NaN or Inf (`ollama-compatibility.md`, "Fields of the embed routes"), an invalid `keep_alive` value on `/api/generate` or `/api/chat`, a `prompt` that is not a text on `/api/generate` (`ollama-compatibility.md`, "Load or unload a model"), for an `.rkllm` model a chat message whose `content`, `role` or `images` has a wrong type, on `/v1/chat/completions` also a message without `content` and without `tool_calls`, a `system` that is not a text or null or an `images` that is not a list of texts or null on `/api/chat` or `/api/generate` (`ollama-compatibility.md`, "Fields of a chat message"), an image for an `.rkllm` model without a vision encoder (`ollama-compatibility.md`, "Errors on /v1"), an invalid `think` or `reasoning_effort` value, a message `reasoning` that is not a string or null on `/v1/chat/completions`, a tool call whose `arguments` are neither a JSON object nor a string that holds one, in a message on `/v1/chat/completions` (`ollama-compatibility.md`, "Errors on /v1"), an invalid `stream_options` on `/v1/chat/completions` or `/v1/completions`, for an `.rkllm` model an invalid `response_format` on `/v1/chat/completions`, or a JSON schema with a wrong structure, in `format` on `/api/chat` and `/api/generate` or in `response_format` (`ollama-compatibility.md`, "Ask for JSON"), an `options` that is not an object or null, a number option that is too large, or a number field of a wrong type on `/v1` (`ollama-compatibility.md`, "Number options of a request"), an invalid `n`, `seed` or `output_format` on `/v1/images/generations` (`ollama-compatibility.md`, "Image generation", which also describes the other fields), or a request to think sent to a model that cannot think (`ollama-compatibility.md`, "Thinking").
-- **400 `Invalid model name`**: on every route that takes a model name (chat, generate, embed, `/api/show`, `/load_model`, `/rm`, create, delete, `/api/pull`, the audio and image routes, and `GET /files/<model>/images/<file>`), when the namespace or the model name is not a single directory name: `.`, `..`, empty, or more than one `/`, or when the model name contains a NUL byte (`\u0000`), is longer than 255 bytes (counted in UTF-8, so `é` counts twice) or cannot be encoded (a lone surrogate such as `\ud800`). One `namespace/` before the name is accepted, and ignored, on the chat, generate, embed, `/api/show`, create, delete, audio and image routes. `/load_model`, `/rm` and the local model name of a pull reject every `/`. The request is rejected before anything is read, loaded or written, so delete and `/rm` answer 400, not 404, for such a name. `/pull` rejects an invalid local model name the same way, but not with an HTTP 400: it answers 200 with the text stream line `Error: Invalid model name` and downloads nothing.
+- **400 `Invalid model name`**: on every route that takes a model name (chat, generate, embed, `/api/show`, `/load_model`, `/unload_model`, `/rm`, create, delete, `/api/pull`, `/v1/models/<id>`, the audio and image routes, and `GET /files/<model>/images/<file>`), when the namespace or the model name is not a single directory name: `.`, `..`, empty, or more than one `/`, or when one of them contains a control character (for example a line break or a NUL byte, `\u0000`), is longer than 255 bytes (counted in UTF-8, so `é` counts twice) or cannot be encoded (a lone surrogate such as `\ud800`). `library/` before the name is accepted on each of these routes except `GET /files`, and `library/m` is the model `m`. With another namespace, for example `alice/m`, create and the local model name of a pull answer this 400, and the other routes answer 404 (`model_naming.md`, "Optional namespace"). The request is rejected before anything is read, loaded or written, so delete and `/rm` answer 400, not 404, for such a name. `/pull` rejects an invalid local model name the same way, but not with an HTTP 400: it answers 200 with the text stream line `Error: Invalid model name` and downloads nothing.
 - **400** on `/api/create`, `/api/pull`, `/api/delete`, `/api/show`, `/api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings`, `/v1/images/generations`, `/v1/audio/speech` and `/load_model`: `Request body must be a JSON object` for invalid JSON, an empty body, a body that the client cut off or JSON that is not an object (`/api/show` no longer rewrites `'` to `"`, so a body in single quotes is invalid JSON); `Missing model name` (create, pull, delete and show) when a request has no usable model name. These four routes take `model`. They take the legacy `name` only if `model` is missing, null or an empty text, as in Ollama. A `model` of another type, for example a number, answers 400 also with a `name`. `/api/create` also answers 400 `Invalid Modelfile: missing FROM or HUGGINGFACE_PATH` when `modelfile` is missing, null, not a string, or has no `FROM=` or no `HUGGINGFACE_PATH=` line with a value; it writes nothing then. It answers 400 `Invalid Modelfile: FROM must name a file in the model directory` and writes nothing when `FROM` is an absolute path or has a `..` part, but the file does not need to exist yet. It answers 400 `Invalid Modelfile: the text cannot be encoded as UTF-8` and writes nothing when the text has a lone surrogate such as `\ud800`. `/api/create` reads only `model` (or `name`) and `modelfile`: when `modelfile` is missing, null, not a string, empty or only whitespace, a non-null Ollama field it does not implement (`from`, `files`, `template`, `system`, `parameters`, `messages`, `license`, `quantize`, `renderer`, `parser`, `draft_files`, `draft_quantize`, `requires`, `capabilities`) answers 400 `Unsupported field: <name>` instead, naming the first one in that order, and writes nothing; with a `modelfile` these fields are ignored. `/api/pull` also answers 400 for a name of the Ollama registry (fewer than three parts) and for a path that cannot stand in a Modelfile. For an `.rkllm` model, `/api/generate` also answers 400 `raw must be a boolean`, and `raw mode does not support template, system, or context` when a raw request has one of these fields with a value. For an `.rkllm` model, `/api/generate` and `/v1/completions` answer 400 `<model> does not support insert` when `suffix` is not empty, and `suffix must be a string` when it is not a text or null (`ollama-compatibility.md`, "Text after the answer"). `/api/chat`, `/api/generate`, `/v1/chat/completions` and `/v1/completions` answer 400 `stream must be a boolean` when `stream` is not a boolean or null. For a `.gguf` model, this does not apply to `/v1/chat/completions` and to `/v1/completions` with a `prompt`, because rkllama sends the fields of these requests to llama-server unchanged. `/v1/audio/translations` answers 400 when the model is not a Whisper model. The chat, generate and embed routes on `/api` and `/v1` answer 400 `"<model>" does not support chat` (or `generate`, `embeddings`) for an RKNN model. The audio routes answer 400 `"<model>" does not support speech` (or `audio input`) for an `.rkllm` or `.gguf` model. No model is loaded then.
 - **404**: Resource not found.  
-- **404 `model '<name>' not found`**: `/api/show`, `/load_model`, the chat, generate and embed routes on `/api` and `/v1`, and the audio and image routes on `/v1`, when the model directory does not exist (or is a plain file). Also `/api/delete` and `/rm`, when the models directory has nothing with this name. Also `/v1/models/<id>`, when `/v1/models` does not list the model.
+- **404 `model '<name>' not found`**: `/api/show`, `/load_model`, the chat, generate and embed routes on `/api` and `/v1`, and the audio and image routes on `/v1`, when the model directory does not exist (or is a plain file). Also `/api/delete` and `/rm`, when the models directory has nothing with this name. Also `/v1/models/<id>`, when `/v1/models` does not list the model. Also each of these routes and `/unload_model`, when the name has another namespace than `library`, for example `alice/m`. `<name>` is the name as the request sent it, for example `library/x`.
 - **404 `Model file not found in '<name>' directory`**: `/load_model`, the chat, generate and embed routes on `/api` and `/v1`, and the audio routes on `/v1` (`/v1/audio/translations` only for a Whisper model), when the model directory and its subdirectories have no `.rkllm`, `.gguf`, `.rknn` or `.onnx` file. No model is loaded. Also `/api/show`, when it finds no `.rkllm` or `.gguf` file.
 - **404** on `/api/pull`: the file or the repository does not exist at Hugging Face, or is not accessible (HTTP 401, 403 or 404 of Hugging Face).
 - **404 `Image not found`**: `GET /files/<model>/images/<file>` when the model has no such image file (missing, a directory, `.` or `..`, a name with a NUL byte or longer than 255 bytes), or has no directory or no `images/` folder. An invalid model name is the 400 above, not this 404. How rkllama builds this URL from the `Host` header, and that the files stay until the model is deleted, is in `ollama-compatibility.md`, "Image generation".

@@ -60,7 +60,7 @@ def test_delete_prefers_model_over_name(server, monkeypatch, tree):
     assert (tree / "models" / "good").exists()
 
 
-@pytest.mark.parametrize("body, written", [({"model": "ns/new:tag"}, "new:tag"),
+@pytest.mark.parametrize("body, written", [({"model": "library/new:tag"}, "new:tag"),
                                            ({"model": "new", "name": "other"}, "new"),
                                            ({"name": "legacy"}, "legacy"), ({"model": "", "name": "legacy"}, "legacy")])
 def test_create_takes_model_and_falls_back_to_name(server, monkeypatch, tree, body, written):
