@@ -25,6 +25,8 @@ http://localhost:8080/
 #### **Description**
 Retourne la liste des modèles disponibles dans le répertoire `~/RKLLAMA/models`.
 
+La requête ne modifie aucun fichier. Un fichier `.rkllm` ou `.gguf` placé directement dans le répertoire des modèles n'est pas dans la liste. Chaque modèle a besoin de son propre dossier : `<models>/<nom du modèle>/<fichier>`. À son démarrage, le serveur écrit dans son journal un avertissement qui nomme les fichiers sans dossier.
+
 #### **Requête**
 ```http
 GET /models

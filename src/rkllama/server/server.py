@@ -352,16 +352,6 @@ def list_models():
         logger.error(f"The models directory {models_dir} is not found.")
         raise ApiError(500, "The models directory is not found.")
 
-    direct_models = [f for f in os.listdir(models_dir) if f.endswith(".rkllm") or f.endswith(".gguf")]
-
-    for model in direct_models:
-        model_name = os.path.splitext(model)[0]
-        model_dir = os.path.join(models_dir, model_name)
-        
-        os.makedirs(model_dir, exist_ok=True)
-        
-        shutil.move(os.path.join(models_dir, model), os.path.join(model_dir, model))
-    
     model_dirs = []
     for subdir in os.listdir(models_dir):
         subdir_path = os.path.join(models_dir, subdir)
@@ -2392,6 +2382,22 @@ def default_route():
     # The text of Ollama for this path (server/routes.go, GenerateRoutes)
     return Response("Ollama is running", status=200, mimetype="text/plain")
 
+def _warn_about_files_without_model_folder():
+    """Log one warning that names the .rkllm and .gguf files directly in the models directory."""
+    models_dir = rkllama.config.get_path("models")
+    if not models_dir or not os.path.isdir(models_dir):
+        return
+    try:
+        names = os.listdir(models_dir)
+    except OSError as e:
+        logger.warning(f"The models directory cannot be listed: {e}")
+        return
+    files = sorted(f for f in names if f.endswith((".rkllm", ".gguf")) and os.path.isfile(os.path.join(models_dir, f)))
+    if files:
+        logger.warning(f"Model files directly in the models directory are not available as models: {files}. "
+                       f"The right place of a model file is {models_dir}/<model name>/<file>")
+
+
 def main():
     parser = argparse.ArgumentParser(description="RKLLM server initialization with configurable options.")
     parser.add_argument('--processor', type=str, help="Processor: rk3588/rk3576.")
@@ -2433,6 +2439,8 @@ def main():
 
     if os.getuid() == 0:
         resource.setrlimit(resource.RLIMIT_NOFILE, (102400, 102400))
+
+    _warn_about_files_without_model_folder()
 
     print_color(f"Start the API at http://localhost:{port}", "blue")
 

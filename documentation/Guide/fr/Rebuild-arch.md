@@ -36,17 +36,17 @@ Avant la mise à jour, l'organisation était la suivante :
 
 ---
 
-## Réorganisation Automatique
+## Déplacer les fichiers des modèles
 
-Pour remettre en place la nouvelle architecture, il vous suffit d'exécuter la commande suivante :
+rkllama ne déplace pas les fichiers des modèles. Créez un dossier pour chaque modèle et déplacez-y son fichier `.rkllm`. Le nom du dossier est le nom du modèle. Par exemple :
 
 ```bash
-rkllama_client list
+cd ~/RKLLAMA/models
+mkdir llama3-7b
+mv llama3-7b.rkllm llama3-7b/
 ```
 
-Cette commande va :
-- Créer un dossier dédié pour chaque modèle.
-- Déplacer le fichier `.rkllm` correspondant dans le dossier du modèle.
+Si des fichiers de modèle sont encore directement dans `models`, le serveur écrit à son démarrage un avertissement avec leurs noms dans son journal.
 
 ---
 
@@ -99,7 +99,7 @@ HuggingFace Path: c01zaut/deepseek-llm-7b-chat-rk3588-1.1.1
 ## En Résumé
 
 - **Nouvelle organisation** : Chaque modèle dispose désormais de son propre dossier avec un Modelfile et le fichier `.rkllm` à l'intérieur.
-- **Mise à jour automatique** : La commande `rkllama_client list` recrée l'arborescence pour les modèles existants.
+- **Déplacement manuel** : Créez le dossier de chaque modèle existant et déplacez-y son fichier `.rkllm`.
 - **Création du Modelfile** : Si le Modelfile n'est pas présent, créez-le dans le dossier du modèle (cette opération est nécessaire une seule fois pour chaque modèle mis à jour).
 - **Intégration avec HuggingFace** : Le tokenizer et le chattemplate proviennent du dossier `tokenizer/` du modèle quand il existe ; sinon ils sont téléchargés une seule fois depuis le chemin HuggingFace et enregistrés dans ce dossier. `HUGGINGFACE_PATH` est obligatoire dans les deux cas.
   
