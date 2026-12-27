@@ -196,6 +196,7 @@ def _load_server(monkeypatch, tmp_path, manager):
                  model_digest=model_utils.model_digest,
                  check_number_options=model_utils.check_number_options,
                  modelfile_value_error=model_utils.modelfile_value_error)
+    _stub_module(monkeypatch, "rkllama.api.parsers", derived_parser_name=lambda model_name: "")
     _stub_module(monkeypatch, "rkllama.api.worker", WorkerManager=lambda: manager,
                  ModelSlotsBusy=type("ModelSlotsBusy", (RuntimeError,), {}))
 
@@ -215,6 +216,8 @@ def _load_server(monkeypatch, tmp_path, manager):
     mod = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, mod)
     spec.loader.exec_module(mod)
+    # The real server_utils of some tests needs the real module
+    monkeypatch.delitem(sys.modules, "rkllama.api.parsers")
     assert variables.worker_manager_rkllm is manager
     return mod
 

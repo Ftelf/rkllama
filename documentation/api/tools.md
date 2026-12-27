@@ -137,7 +137,7 @@ RKLLama's tool calling works with multiple model formats:
 | Model Type | Format | Detection Method | Support Level |
 |------------|--------|------------------|---------------|
 | **Qwen 2.5+** | `<tool_call></tool_call>` tags | Standard detection | ✅ Native |
-| **Qwen3.5** | `<tool_call>` with `<function=...>` XML | XML parser | ✅ Native |
+| **Qwen3.5** | `<tool_call>` with `<function=...>` XML | Answer parser `qwen3.5` | ✅ Native |
 | **Llama 3.2+** | Generic JSON | JSON pattern matching | ✅ Full |
 | **Other LLMs** | Generic JSON | Fallback parsing | ✅ Compatible |
 
@@ -150,6 +150,20 @@ Qwen models use built-in tool calling with `<tool_call>` tags:
 {"name": "get_weather", "arguments": {"location": "Tokyo"}}
 </tool_call>
 ```
+
+### Answer Parser of a Model
+
+As in Ollama, a model can have its own parser for the thinking and the tool calls. rkllama has the parser `qwen3.5`. The line `PARSER=qwen3.5` in the Modelfile selects it. Without this line, rkllama selects it from `tokenizer/config.json` of the model. If this file is missing, add the line. `ollama-compatibility.md`, "Answer parsers", has the details and the differences from Ollama.
+
+With the parser `qwen3.5`:
+
+- A call is found at any place in the answer, with and without a stream. The text around the calls is the `content`. In a stream, it goes out at once, and each call is one chunk.
+- A call also counts if the model wrote no `</think>` before it. So a complete call that the model only drafts in its thinking is a real call.
+- A closed call that cannot be parsed, also a call in JSON form, is an error: **HTTP 500**, or an error line if the stream has started.
+- An unfinished call at the end of the answer is not sent. The server log says so.
+- `null` is a JSON `null`, and a parameter with `boolean` as its only type that is not `true` or `false` is `false`.
+
+The rules in the rest of this page about how rkllama finds calls (the XML form, JSON calls, streaming, detection methods and calls in the thinking) are for a model without a parser. The other rules hold for each model, for example to send the `thinking` of an assistant message back in a tool loop.
 
 ### Qwen3.5 Models (XML form)
 
@@ -165,8 +179,10 @@ Paris
 </tool_call>
 ```
 
-RKLLama returns this as the same `tool_calls` entry as the JSON form:
+RKLLama returns this as a `tool_calls` entry:
 `{"id": "call_9b1c4e7a", "function": {"index": 0, "name": "get_weather", "arguments": {"city": "Paris"}}}`.
+
+For a model without a parser:
 
 - **Grammar**: a block counts only when it holds exactly one `<function=NAME>`, then zero or more `<parameter=NAME>VALUE</parameter>` separated only by whitespace, then `</function>`. A block whose text starts with `<function=` is read by the XML parser only; every other block by the JSON parser.
 - **Values** are text. A string value loses exactly one leading and one trailing line break, `\n` or `\r\n` (the model writes the value on its own line); other whitespace is kept.
@@ -255,7 +271,7 @@ rkllama gives the arguments to the chat template as an object, as Ollama does. A
 
 ### Streaming Tool Calls
 
-With streaming, the server looks for a call only in the first 100 tokens of the answer (thinking text not counted) and holds those tokens back while it looks (thinking text is not held, it is sent as it arrives):
+For a model with an answer parser, see "Answer Parser of a Model". For the other models, the server looks for a call in a stream only in the first 100 tokens of the answer (thinking text not counted) and holds those tokens back while it looks (thinking text is not held, it is sent as it arrives):
 
 - A `<tool_call>` tag within those 100 tokens, or an answer shorter than 100 tokens that holds a call: the call is sent as one chunk with `tool_calls` and `content: ""`, followed by the final chunk with `done_reason: "stop"`, as in Ollama. On `/v1/chat/completions` the `finish_reason` is `tool_calls`. If the token limit cut the answer, both are `length`.
 - A `<tool_call>` tag but no call that can be parsed from it: the answer is sent as text and ends with `done_reason: "stop"`, or `length` if the token limit cut it.
@@ -275,7 +291,7 @@ curl -X POST http://localhost:8080/api/chat \
 
 ### Tool Call Detection Methods
 
-RKLLama uses a multi-stage detection system:
+For a model without an answer parser, RKLLama uses a multi-stage detection system:
 
 1. **Standard Format Detection**: Looks for `<tool_call>...</tool_call>` tags; a block starting with `<function=` is parsed as the XML form, any other block as JSON
 2. **Generic JSON Extraction**: When no block gives a call, searches the whole answer for JSON objects that are a call of a declared tool, see "Rules for JSON Calls" (skipped when the answer holds an XML block, so a parameter value that looks like JSON is never taken for a call)
@@ -285,9 +301,9 @@ RKLLama uses a multi-stage detection system:
 
 With thinking on (`think` / `enable_thinking` in the request, `true` or a level such as `"high"`, a `/v1` reasoning effort that turns thinking on, `ENABLE_THINKING` in the Modelfile, or, with none of these, a model whose chat template reads `enable_thinking`; see `ollama-compatibility.md`, "Thinking"), the thinking text is split from the answer as Ollama does, and calls are searched only in the answer, streamed or not:
 
-- The thinking starts when the rendered prompt ends with `<think>`, or when the model writes `<think>` before any other text. Its text is in `message.thinking` (`reasoning` on `/v1/chat/completions`), not in `content`, and its `<think>` and `</think>` tags are not sent. A model that writes no `<think>` after a prompt that does not end with it gives no thinking: its whole text is the answer. The field is left out when there is no thinking.
-- A call the model only drafts inside `<think>` is not a call: no `tool_calls`, `done_reason: "stop"`, or `length` if the token limit cut the answer.
-- An answer whose thinking started and that ends without `</think>` (for example cut by the token limit while thinking, with the end reason `length`) is all thinking and has no calls.
+- For a model without an answer parser, the thinking starts when the rendered prompt ends with `<think>`, or when the model writes `<think>` before any other text. With the parser `qwen3.5`, the answer always starts as thinking. The text of the thinking is in `message.thinking` (`reasoning` on `/v1/chat/completions`), not in `content`, and its `<think>` and `</think>` tags are not sent. Without an answer parser, a model that writes no `<think>` after a prompt that does not end with it gives no thinking: its whole text is the answer. The field is left out when there is no thinking.
+- For a model without an answer parser, a call the model only drafts inside `<think>` is not a call: no `tool_calls`, `done_reason: "stop"`, or `length` if the token limit cut the answer.
+- An answer whose thinking started and that ends without `</think>` (for example cut by the token limit while thinking, with the end reason `length`) is all thinking and has no calls. With the parser `qwen3.5`, a `<tool_call>` tag also ends the thinking.
 - A tool-call answer keeps its thinking in `message.thinking`. Its `content` follows the rules above: empty for the JSON form, and in a non-streamed answer the text around the XML blocks.
 - With streaming, the thinking is sent in `thinking` chunks as it arrives, before the tool chunk.
 - A client that sends an assistant message back with its `thinking` keeps that reasoning in the prompt: rkllama passes it to the chat template as `reasoning_content`, which a template such as Qwen3.5's renders for the turns of a tool loop.
