@@ -38,9 +38,8 @@ def test_an_audio_route_leaves_a_folder_without_a_model_file_to_the_load(server,
                                                                         rknn_handlers):
     (tree / "models" / "empty").mkdir()
     for route, path, _ in AUDIO_ROUTES[:2]:
-        for name in ("empty", "missing"):
-            _call(server, monkeypatch, route, _rknn_request(path, name))
-    assert manager.begin_calls == 4
+        _call(server, monkeypatch, route, _rknn_request(path, "empty"))
+    assert manager.begin_calls == 2
 
 
 @pytest.fixture

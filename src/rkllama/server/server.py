@@ -336,8 +336,15 @@ def handle_api_error(e):
 app.register_error_handler(ApiError, handle_api_error)
 
 
+def _error_type(status):
+    """The type of an OpenAI error for a status (Ollama openai/openai.go, NewError)."""
+    return {400: "invalid_request_error", 404: "not_found_error"}.get(status, "api_error")
+
+
 def _unexpected_error_is_500(route):
-    """Answer 500 with a fixed text for an exception that is not an ApiError, and log its traceback."""
+    """Answer 500 with a fixed text for an exception that is not an ApiError, and log its traceback. A 4xx
+    HTTPException of Werkzeug keeps its status and its text, for example 413 for a form field that is too
+    large (werkzeug/exceptions.py, RequestEntityTooLarge)."""
     @functools.wraps(route)
     def wrapper(*args, **kwargs):
         try:
@@ -345,6 +352,9 @@ def _unexpected_error_is_500(route):
         except ApiError:
             raise
         except Exception as e:
+            status, description = getattr(e, "code", None), getattr(e, "description", None)
+            if isinstance(status, int) and 400 <= status < 500 and isinstance(description, str):
+                raise ApiError(status, description, type=_error_type(status)) from e
             logger.exception(f"Error in {route.__name__}")
             raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
     return wrapper
@@ -1108,8 +1118,10 @@ def _invalid_reasoning(value):
 
 def _refuse_rkllm_and_gguf_model(requested_name, model_name, task):
     """Raise ApiError 400 if an audio request names an .rkllm or a .gguf model, because their workers
-    cannot run the task. A missing folder and a folder without a model file pass: the load answers 404
-    for them."""
+    cannot run the task, and 404 if the model folder is missing. A folder without a model file passes:
+    the load answers 404 for it."""
+    if not os.path.isdir(_model_dir(model_name)):
+        raise _model_not_found(model_name)
     if is_rkllm_model(model_name) or is_gguf_model(model_name):
         raise _unsupported_task(requested_name, task)
 
@@ -1531,17 +1543,44 @@ def get_generated_image(model_name, file_name):
     return send_file(file_path, as_attachment=True)
 
 
+def _speech_fields(data):
+    """The fields of a speech request for the handler. Null counts as missing. A missing response_format or
+    stream_format gets the default of OpenAI. Raises ApiError 400 for a value outside of the OpenAI API
+    (openapi.yaml, CreateSpeechRequest), and for an empty input, `sse` and a custom voice object, which
+    rkllama does not support."""
+    def refuse(param, message):
+        raise ApiError(400, message, type="invalid_request_error", param=param)
+
+    text = data.get('input')
+    if not isinstance(text, str) or not 1 <= len(text) <= 4096:
+        refuse("input", "input must be a string of 1 to 4096 characters")
+    voice = data.get('voice')
+    if voice is not None and not isinstance(voice, str):
+        refuse("voice", "voice must be a string")
+    response_format = data.get('response_format')
+    if response_format is None:
+        response_format = "mp3"
+    if response_format not in ("mp3", "opus", "aac", "flac", "wav", "pcm"):
+        refuse("response_format", "response_format must be one of mp3, opus, aac, flac, wav, pcm")
+    speed = data.get('speed')
+    if speed is not None and (type(speed) not in (int, float) or not 0.25 <= speed <= 4):
+        refuse("speed", "speed must be a number from 0.25 to 4.0")
+    stream_format = data.get('stream_format')
+    if stream_format is None:
+        stream_format = "audio"
+    if stream_format == "sse":
+        refuse("stream_format", "Streaming not supported yet for audio generation")
+    if stream_format != "audio":
+        refuse("stream_format", "stream_format must be audio")
+    return dict(input=text, voice=voice, response_format=response_format, stream_format=stream_format, speed=speed)
+
+
 @app.route('/v1/audio/speech', methods=['POST'])
 @_unexpected_error_is_500
 def generate_speech_openai():
     data = _json_object_body()
     
-    input = data.get('input')
     model_name = data.get('model', None)
-    voice = data.get('voice', None)        
-    response_format = data.get('response_format', 'mp3')
-    stream_format = data.get('stream_format', 'audio')
-    speed = data.get('speed', None)
     
     # An OpenAI parameter without an effect here
     instructions = data.get('instructions', None)
@@ -1552,6 +1591,7 @@ def generate_speech_openai():
         logger.debug(f"API OpenAI Generate Speech request data: {data}")
 
     _refuse_rkllm_and_gguf_model(data.get("model"), model_name, "speech")
+    fields = _speech_fields(data)
 
     from rkllama.api.server_utils import load_and_begin_request_or_error
     load_and_begin_request_or_error(model_name)
@@ -1559,11 +1599,7 @@ def generate_speech_openai():
         from rkllama.api.server_utils import GenerateSpeechEndpointHandler
         return GenerateSpeechEndpointHandler.handle_request(
               model_name=model_name,
-              input=input,
-              voice=voice,
-              response_format=response_format,
-              stream_format=stream_format,
-              speed=speed)
+              **fields)
     finally:
         variables.worker_manager_rkllm.end_request(model_name)
 
@@ -1603,6 +1639,9 @@ def generate_transcriptions_openai():
         logger.debug(f"API OpenAI Generate Transcription request data: {form}")
 
     _refuse_rkllm_and_gguf_model(form.get("model"), model_name, "audio input")
+    if stream:
+        raise ApiError(400, "Streaming not supported yet for audio transcription", type="invalid_request_error",
+                       param="stream")
 
     from rkllama.api.server_utils import load_and_begin_request_or_error
     load_and_begin_request_or_error(model_name)
@@ -1612,8 +1651,7 @@ def generate_transcriptions_openai():
               model_name=model_name,
               file=file,
               language=language,
-              response_format=response_format,
-              stream=stream)
+              response_format=response_format)
     finally:
         variables.worker_manager_rkllm.end_request(model_name)
 
@@ -1637,14 +1675,10 @@ def generate_translations_openai():
     
     model_name = _request_model_name(model_name)
 
-    model_dir = _model_dir(model_name)
-    if not os.path.isdir(model_dir):
-        raise _model_not_found(model_name)
-
     _refuse_rkllm_and_gguf_model(form.get("model"), model_name, "audio input")
 
     from rkllama.api.stt import WHISPER, check_stt_model_type
-    if check_stt_model_type(model_dir) != WHISPER:
+    if check_stt_model_type(_model_dir(model_name)) != WHISPER:
         raise ApiError(400, f"Model '{model_name}' cannot translate audio, only a Whisper model can",
                        type="invalid_request_error", param="model")
 
@@ -2065,15 +2099,13 @@ def _llama_server_error_message(text):
 
 
 def _llama_server_api_error(response, model_name):
-    """The ApiError for an HTTP error answer of llama-server, with the same status. The type is that of
-    Ollama for this status (openai/openai.go, NewError). Logs the whole body, because the client gets
-    only the message."""
+    """The ApiError for an HTTP error answer of llama-server, with the same status. Logs the whole body,
+    because the client gets only the message."""
     status = response.status_code
     body = response.content.decode("utf-8", errors="replace")
     logger.error(f"llama-server answered HTTP {status} for model '{model_name}': {body}")
     message = _llama_server_error_message(body) or body.strip() or f"llama-server answered HTTP {status} without a message"
-    error_type = {400: "invalid_request_error", 404: "not_found_error"}.get(status, "api_error")
-    return ApiError(status, message, type=error_type)
+    return ApiError(status, message, type=_error_type(status))
 
 
 class LlamaServerStreamError(Exception):

@@ -1640,24 +1640,17 @@ class GenerateSpeechEndpointHandler(EndpointHandler):
         if DEBUG_MODE:
             logger.debug(f"GenerateSpeechEndpointHandler: processing request for {model_name}")
         
-        if stream_format == "sse":
-
-            raise ApiError(400, "Streaming not supported yet for audio generation", type="invalid_request_error",
-                           param="stream_format")
+        audio_bytes, media_type =  cls.handle_complete(model_name,input,voice,response_format,stream_format,speed)
         
+        response = Response(
+            response=stream_bytes(audio_bytes),
+            mimetype=media_type
+        )
 
-        else:
-            audio_bytes, media_type =  cls.handle_complete(model_name,input,voice,response_format,stream_format,speed)
+        response.headers["Content-Length"] = str(len(audio_bytes))
+        response.headers["Accept-Ranges"] = "bytes"
         
-            response = Response(
-                response=stream_bytes(audio_bytes),
-                mimetype=media_type
-            )
-
-            response.headers["Content-Length"] = str(len(audio_bytes))
-            response.headers["Accept-Ranges"] = "bytes"
-            
-            return response
+        return response
     
     @classmethod
     def handle_complete(cls, model_name,input,voice,response_format,stream_format,speed):
@@ -1690,20 +1683,13 @@ class GenerateTranscriptionsEndpointHandler(EndpointHandler):
         return response
     
     @classmethod
-    def handle_request(cls, model_name,file, language, response_format, stream):
+    def handle_request(cls, model_name,file, language, response_format):
         if DEBUG_MODE:
             logger.debug(f"GenerateTranscriptionsEndpointHandler: processing request for {model_name}")
         
-        if stream:
+        transcription_text =  cls.handle_complete(model_name,file, language, response_format)
 
-            raise ApiError(400, "Streaming not supported yet for audio transcription", type="invalid_request_error",
-                           param="stream")
-        
-
-        else:
-            transcription_text =  cls.handle_complete(model_name,file, language, response_format)
-        
-            return cls.format_complete_response(transcription_text, response_format)
+        return cls.format_complete_response(transcription_text, response_format)
     
     @classmethod
     def handle_complete(cls, model_name,file, language, response_format):
