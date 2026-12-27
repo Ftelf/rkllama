@@ -1,6 +1,8 @@
 import datetime
 import json
 import os
+import re
+import shutil
 import types
 
 import pytest
@@ -353,3 +355,78 @@ def test_ps_answers_while_another_model_loads(server, manager, monkeypatch):
     response, status = server.get_current_models()
     assert status == 200
     assert [m["name"] for m in json.loads(response.response)["models"]] == ["m"]
+
+
+SHA256_TEXT = re.compile("[0-9a-f]{64}")
+
+
+def test_tags_and_ps_give_the_same_digest_after_a_restart_and_a_rename(server, manager, monkeypatch, tmp_path):
+    walk = os.walk
+    _model(tmp_path, dict.fromkeys(["b.rkllm", "vision.rknn"], 1), name="rkllm", Modelfile="FROM=b.rkllm\n")
+    _model(tmp_path, dict.fromkeys(["m.gguf", "mmproj.gguf"], 1), name="gguf")
+    _model(tmp_path, dict.fromkeys(["decoder.rknn", "encoder.onnx", "unet/model.rknn"], 1), name="rknn")
+    ps = {}
+    for name in ("rkllm", "gguf", "rknn"):
+        manager.workers.clear()
+        ps[name] = _ps(server, manager, name)["digest"]
+    tags = {name: entry["digest"] for name, entry in _tags(server).items()}
+
+    assert all(SHA256_TEXT.fullmatch(digest) for digest in ps.values())
+    assert len(set(ps.values())) == 3
+    assert tags == {name: ps[name] for name in ("rkllm", "gguf")}
+
+    monkeypatch.setattr(os, "walk", lambda top: [(root, dirs, files[::-1]) for root, dirs, files in walk(top)][::-1])
+    restarted = _real_model_utils()
+    for name in ps:
+        (tmp_path / name).rename(tmp_path / f"new-{name}")
+    assert {name: restarted.model_digest(f"new-{name}") for name in ps} == ps
+
+
+def test_the_digest_changes_with_a_model_file_or_the_modelfile(server, utils, tmp_path):
+    folder, time_ns = tmp_path / "m", 1_700_000_000_000_000_000
+    _model(tmp_path, dict.fromkeys(["a.rkllm", "a.rknn", "a.onnx", "a.gguf", "sub/b.rknn"], 1))
+    files = [path for path in folder.rglob("*") if path.is_file()]
+    for path in files:
+        os.utime(path, ns=(time_ns, time_ns))
+    digests = [utils.model_digest("m")]
+    for path in files:
+        os.utime(path, ns=(time_ns, time_ns + 1000))
+        digests.append(utils.model_digest("m"))
+        path.write_bytes(b"22")
+        os.utime(path, ns=(time_ns, time_ns + 1000))
+        digests.append(utils.model_digest("m"))
+    (folder / "sub").rename(folder / "other")
+    digests.append(utils.model_digest("m"))
+    for modelfile in (b"NUM_CTX=1\n", b"NUM_CTX=2\n", b"\xff", b"\xfe"):
+        (folder / "Modelfile").write_bytes(modelfile)
+        digests.append(utils.model_digest("m"))
+
+    assert len(set(digests)) == len(digests) == 16
+
+
+def test_the_files_that_rkllama_writes_do_not_change_the_digest(server, utils, tmp_path):
+    _model(tmp_path, {"a.rkllm": 1}, Modelfile="FROM=a.rkllm\n")
+    before = utils.model_digest("m")
+    _model(tmp_path, dict.fromkeys(["cache/Zm9v_003", "tokenizer/tokenizer.json", "images/out_image_1.png",
+                                    "0a1b.part", "speech.wav"], 1))
+    assert utils.model_digest("m") == before
+
+
+def test_a_file_or_folder_that_is_gone_still_gives_a_digest(server, manager, utils, monkeypatch, tmp_path):
+    def walk_then_delete(top, walk=os.walk):
+        entries = list(walk(top))
+        shutil.rmtree(top)
+        return entries
+
+    _model(tmp_path, {"b.rkllm": 1})
+    before = utils.model_digest("m")
+    (tmp_path / "m" / "a.rkllm").symlink_to(tmp_path / "gone.rkllm")
+    assert utils.model_digest("m") == before
+    with monkeypatch.context() as patch:
+        patch.setattr(utils, "read_data_from_file", lambda path: (_ for _ in ()).throw(PermissionError(path)))
+        assert utils.model_digest("m") == before
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "walk", walk_then_delete)
+        assert SHA256_TEXT.fullmatch(utils.model_digest("m"))
+    assert SHA256_TEXT.fullmatch(_ps(server, manager)["digest"])

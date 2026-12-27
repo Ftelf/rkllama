@@ -21,7 +21,7 @@ from rkllama.api.model_utils import (
     extract_model_details, 
     get_huggingface_model_info,
     read_modelfile, get_property_modelfile, check_number_options, get_model_full_options, modelfile_context_length, modelfile_value_error, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, leaves_model_dir, rkllm_file,
-    unparsed_modelfile_lines, get_rknn_onnx_files_from_model
+    unparsed_modelfile_lines, get_rknn_onnx_files_from_model, model_digest
 )
 from rkllama.api.worker import ModelSlotsBusy, WorkerManager
 from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI, INTERNAL_ERROR_MESSAGE
@@ -574,7 +574,7 @@ def get_current_models():
                     "size": worker_model_info.size,
                     # The NPU uses the system memory, so there is no separate value
                     "size_vram": worker_model_info.size,
-                    "digest": "",  # Ollama always sends it (api/types.go, ProcessModelResponse)
+                    "digest": model_digest(model),
                     "details": {
                         "parent_model": "",
                         "format": _model_format(file_path) if file_path else "rknn",
@@ -663,7 +663,7 @@ def list_ollama_models():
                 "model": subdir,
                 "modified_at": _rfc3339(datetime.datetime.fromtimestamp(os.path.getmtime(file_path))),
                 "size": os.path.getsize(file_path),
-                "digest": "",  # Ollama always sends it (api/types.go, ListModelResponse)
+                "digest": model_digest(subdir),
                 "details": {
                     "format": _model_format(file_path),
                     "family": "llama",

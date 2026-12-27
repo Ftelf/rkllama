@@ -221,7 +221,7 @@ GET /current_models
         "model": "qwen2.5:3b",
         "size": 3606720000,
         "size_vram": 3606720000,
-        "digest": "",
+        "digest": "4c1f0e6a9b7d25838e0c5fd1a2b6937740d8e5c1f3a96b2e7d04c8515ea3f96b",
         "details": {
           "parent_model": "",
           "format": "rkllm",

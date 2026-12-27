@@ -1,3 +1,4 @@
+import hashlib
 import json
 import math
 import os
@@ -452,6 +453,32 @@ def get_model_size(model_name) -> int:
                     size = size + os.path.getsize(file_path)
 
     return size
+
+
+def model_digest(model_name) -> str:
+    """An identifier of the model as 64 hexadecimal characters, no checksum of its contents: the SHA-256
+    of the path in the model folder, the size and the modification time of each .rkllm, .rknn, .onnx and
+    .gguf file, also in subfolders, and of the text of the Modelfile.
+
+    A model file that is gone and a Modelfile that cannot be read do not count. Without any file the result still has 64
+    characters, because the client reads the first 12 without a check (Ollama cmd/cmd.go, ListHandler and
+    ListRunningHandler)."""
+    model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
+    paths = [os.path.join(root, file) for root, dirs, files in os.walk(model_dir) for file in files
+             if file.endswith((".rkllm", ".rknn", ".onnx", ".gguf"))]
+
+    digest = hashlib.sha256()
+    for path in sorted(paths):
+        try:
+            status = os.stat(path)
+        except OSError:
+            continue
+        digest.update(os.fsencode(f"{os.path.relpath(path, model_dir)}\0{status.st_size}\0{status.st_mtime_ns}\0"))
+    try:
+        digest.update(read_data_from_file(os.path.join(model_dir, "Modelfile")))
+    except OSError:
+        pass
+    return digest.hexdigest()
 
 
 def get_rknn_onnx_files_from_model(model_dir) -> int:
