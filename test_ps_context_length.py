@@ -91,6 +91,5 @@ def test_an_rknn_entry_has_text_for_its_unknown_values(server, manager, tmp_path
 
     entry = _running(server)["piper-tts"]
 
-    assert entry["digest"] == ""
     assert entry["details"]["parameter_size"] == ""
     assert entry["details"]["quantization_level"] == ""

@@ -345,7 +345,11 @@ If the download failed, send the request again. If `tokenizer.json` is missing, 
 
 - `expires_at`, `loaded_at` and `last_call` are RFC 3339 times with the UTC offset of the server. `loaded_at`, `last_call`, `base_domain_id` and `loaded_by` are rkllama fields.
 - `size_vram` always equals `size`. The NPU uses the system memory, so there is no separate value to report. For a `.gguf` model, rkllama does not know which part of the model runs on the NPU.
-- `digest` is always an empty string. The commands `ollama ps` and `ollama list` of Ollama v0.40.21 read its first 12 characters, so they do not work with rkllama while a model is listed.
+- `digest` is an identifier of the model and no checksum, also in `/api/tags`. It has 64 hexadecimal characters, and both routes give the same value for a model.
+  - It is the SHA-256 of a text with the path, the size and the modification time of each `.rkllm`, `.rknn`, `.onnx` and `.gguf` file in the model folder and its subfolders, and with the text of the Modelfile. rkllama does not read the contents of the model files, and it does not enter a subfolder that is a symbolic link.
+  - It changes when a model file is replaced, copied, touched or renamed, or when the Modelfile changes. So two equal models can have different digests. A new file with the same path, size and modification time as the old one does not change it.
+  - It stays the same after a restart and when the model folder is renamed. Other files in the folder, such as `config.ini`, the tokenizer or the prompt cache, do not change it.
+  - In Ollama, the digest is the SHA-256 of the manifest and depends only on the contents of the model. Do not compare a digest of rkllama with one of Ollama.
 - `parameter_size` and `quantization_level` are `""` if rkllama does not know the value, also in `/api/tags` and `/api/show`. It never knows them for an RKNN model.
 
 ## Fields of the embed routes
