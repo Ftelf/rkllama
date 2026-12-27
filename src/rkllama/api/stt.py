@@ -52,3 +52,15 @@ def check_stt_model_type(model_path: str) -> str:
         return WHISPER
     else:    
         return OMNI_ASR
+
+
+def whisper_language(value):
+    """The Whisper code of a language code ("fr"), a language tag ("fr-CA") or an English language name
+    ("French"), in any letter case. None if Whisper does not know the language."""
+    from transformers.models.whisper.tokenization_whisper import LANGUAGES, TO_LANGUAGE_CODE
+
+    name = value.strip().lower()
+    code = TO_LANGUAGE_CODE.get(name) or name.split("-")[0]
+    # Whisper has only the old code of Javanese, and one code for Norwegian and its form Bokmål
+    code = {"jv": "jw", "nb": "no"}.get(code, code)
+    return code if code in LANGUAGES else None

@@ -1619,6 +1619,21 @@ def _audio_text_format(form):
     return response_format
 
 
+def _audio_language(form, model_name):
+    """The `language` of a transcription or translation form: the Whisper code for a Whisper model, and
+    the unchanged value for any other model, which ignores it. Raises ApiError 400 for a language that
+    Whisper does not know."""
+    from rkllama.api.stt import WHISPER, check_stt_model_type, whisper_language
+    language = form.get('language')
+    if not language or check_stt_model_type(_model_dir(model_name)) != WHISPER:
+        return language
+    code = whisper_language(language)
+    if code is None:
+        raise ApiError(400, f'unsupported language {_quote(language)}, use an ISO 639-1 code such as "en"',
+                       type="invalid_request_error", param="language")
+    return code
+
+
 @app.route('/v1/audio/transcriptions', methods=['POST'])
 @_unexpected_error_is_500
 def generate_transcriptions_openai():
@@ -1629,7 +1644,6 @@ def generate_transcriptions_openai():
     
     file = request.files["file"]
     model_name = form.get('model', None)
-    language = form.get('language', None)        
     stream = form.get('stream', False)
     
     # OpenAI parameters without an effect here
@@ -1657,6 +1671,10 @@ def generate_transcriptions_openai():
         raise ApiError(400, "Streaming not supported yet for audio transcription", type="invalid_request_error",
                        param="stream")
     response_format = _audio_text_format(form)
+    language = _audio_language(form, model_name)
+    if form.get('to_language'):
+        raise ApiError(400, "to_language is only supported for translations", type="invalid_request_error",
+                       param="to_language")
 
     from rkllama.api.server_utils import load_and_begin_request_or_error
     load_and_begin_request_or_error(model_name)
@@ -1681,7 +1699,6 @@ def generate_translations_openai():
     
     file = request.files["file"]
     model_name = form.get('model', None)
-    language = form.get('language', None)        
     
     # OpenAI parameters without an effect here
     prompt = form.get('prompt', None)
@@ -1691,11 +1708,16 @@ def generate_translations_openai():
 
     _refuse_rkllm_and_gguf_model(form.get("model"), model_name, "audio input")
 
-    from rkllama.api.stt import WHISPER, check_stt_model_type
+    from rkllama.api.stt import WHISPER, check_stt_model_type, whisper_language
     if check_stt_model_type(_model_dir(model_name)) != WHISPER:
         raise ApiError(400, f"Model '{model_name}' cannot translate audio, only a Whisper model can",
                        type="invalid_request_error", param="model")
     response_format = _audio_text_format(form)
+    language = _audio_language(form, model_name)
+    to_language = form.get('to_language')
+    if to_language and whisper_language(to_language) != "en":
+        raise ApiError(400, f"unsupported to_language {_quote(to_language)}, a Whisper model translates only to English",
+                       type="invalid_request_error", param="to_language")
 
     file = file.read()
 

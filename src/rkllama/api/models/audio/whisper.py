@@ -344,10 +344,10 @@ class WhisperSTTModelRKNN:
 
     def get_transcription(self,file,language, is_translation=False) -> str:
         """Returns the text. file is the content of an audio file. language is a Whisper code, for
-        example "en". An unknown code gives a wrong token without an error. Without language, LANGUAGE
-        of whisper.ini counts. If INSTRUCTIONS of whisper.ini is set, language and is_translation have
-        no effect. TRANSLATE_TOKEN_ID and TRANSCRIBE_TOKEN_ID of whisper.ini are not used, because the
-        ids differ between Whisper models."""
+        example "en". Without language, LANGUAGE of whisper.ini counts. Raises ValueError if the model
+        has no token for the language. If INSTRUCTIONS of whisper.ini is set, language and
+        is_translation have no effect. TRANSLATE_TOKEN_ID and TRANSCRIBE_TOKEN_ID of whisper.ini are not
+        used, because the ids differ between Whisper models."""
         
         
         
@@ -356,8 +356,10 @@ class WhisperSTTModelRKNN:
         logger.debug(f"Is it a translation?: {is_translation}")
         task_token_id = self.tokenizer.convert_tokens_to_ids("<|translate|>" if is_translation else "<|transcribe|>")
         
+        language_source = "the request"
         if not language:
             language = self.configuration["DEFAULT"]["LANGUAGE"]
+            language_source = "LANGUAGE in whisper.ini"
 
         instructions_str = self.configuration["DEFAULT"]["INSTRUCTIONS"]
         instructions = ast.literal_eval(instructions_str) if instructions_str else None
@@ -365,7 +367,9 @@ class WhisperSTTModelRKNN:
         if not instructions:
 
             if language:
-                language_token_id = self.tokenizer.encode(f"<|{language.lower()}|>", add_special_tokens = False)[0]
+                language_token_id = self.tokenizer.convert_tokens_to_ids(f"<|{language.lower()}|>")
+                if language_token_id == self.tokenizer.unk_token_id:
+                    raise ValueError(f"The model has no token for the language '{language}' of {language_source}")
 
                 instructions = [start_token_id,language_token_id,task_token_id]
             

@@ -4,7 +4,7 @@ import json
 import pytest
 
 from test_api_errors import assert_api_error
-from test_gguf_proxy_busy import flask_answer
+from test_gguf_proxy_busy import _stub_module, flask_answer
 from test_model_path_containment import manager, server, tree  # noqa: F401 (fixtures)
 from test_model_path_containment_reads import FakeRequest, _call, _rknn_request, rknn_handlers  # noqa: F401 (fixture)
 from test_tool_calls import _server_utils
@@ -104,6 +104,14 @@ def audio_text(server, monkeypatch, rknn_handlers):
     return send
 
 
+@pytest.fixture
+def whisper_languages(monkeypatch):
+    """A part of the tables of transformers."""
+    _stub_module(monkeypatch, "transformers.models.whisper.tokenization_whisper",
+                 LANGUAGES={"en": "english", "fr": "french", "jw": "javanese", "no": "norwegian", "yue": "cantonese"},
+                 TO_LANGUAGE_CODE={"english": "en", "french": "fr", "javanese": "jw", "cantonese": "yue"})
+
+
 def _refused(server, send):
     with pytest.raises(server.ApiError) as info:
         send()
@@ -133,15 +141,65 @@ def test_the_answer_is_json_with_only_the_text_or_the_plain_text(monkeypatch):
     server_utils = _server_utils(monkeypatch, [])
     for handler, task in (("GenerateTranscriptionsEndpointHandler", "generate_transcription"),
                           ("GenerateTranslationsEndpointHandler", "generate_translation")):
-        monkeypatch.setattr(server_utils.variables.worker_manager_rkllm, task, lambda *args: "Hall\u00e5!", raising=False)
+        languages = []
+
+        def run_task(model_name, model_dir, file, language, response_format):
+            languages.append(language)
+            return "Hall\u00e5!"
+
+        monkeypatch.setattr(server_utils.variables.worker_manager_rkllm, task, run_task, raising=False)
 
         def answer(response_format):
             return getattr(server_utils, handler).handle_request(
-                model_name="audio", file=b"audio", language=None, response_format=response_format)
+                model_name="audio", file=b"audio", language="fr", response_format=response_format)
 
         assert answer("json") == {"text": "Hall\u00e5!"}
         plain = answer("text")
         assert (plain.response, plain.mimetype) == ("Hall\u00e5!", "text/plain")
+        assert languages == ["fr", "fr"]
+
+
+def test_a_known_language_reaches_the_handler_as_its_whisper_code(audio_text, whisper_languages):
+    for route in AUDIO_TEXT_ROUTES:
+        for code, values in {"fr": ["fr", "FR", "French", " french ", "fr-CA"], "jw": ["jv", "jv-ID", "jw", "Javanese"],
+                             "no": ["nb", "nb-NO", "no"], "yue": ["yue"]}.items():
+            for value in values:
+                assert audio_text(route, language=value)["language"] == code
+        assert not audio_text(route)["language"]
+        assert not audio_text(route, language="")["language"]
+
+
+def test_a_language_that_whisper_does_not_know_is_400_before_the_load(server, manager, audio_text, whisper_languages):
+    for route in AUDIO_TEXT_ROUTES:
+        for value in ("zz", "not a language", "zu", "null", " "):
+            assert_api_error(_refused(server, lambda: audio_text(route, language=value)), 400,
+                             f'unsupported language "{value}", use an ISO 639-1 code such as "en"',
+                             "invalid_request_error", "language")
+        error = _refused(server, lambda: audio_text(route, response_format="srt", language="zz"))
+        assert error.param == "response_format"
+        assert _refused(server, lambda: audio_text(route, language="zz", to_language="zz")).param == "language"
+        error = _refused(server, lambda: audio_text(route, model="missing", language="zz", to_language="zz"))
+        assert_api_error(error, 404, "model 'missing' not found", "not_found_error", None)
+    assert manager.begin_calls == 0
+
+
+def test_a_model_that_is_not_whisper_takes_any_language(audio_text, tree):
+    (tree / "models" / "omni").mkdir()
+    (tree / "models" / "omni" / "omniasr.txt").write_bytes(b"")
+    assert audio_text("generate_transcriptions_openai", model="omni", language="zz")["language"] == "zz"
+
+
+def test_to_language_is_only_for_translations_to_english(server, manager, audio_text, whisper_languages):
+    for value in ("fr", "zz"):
+        assert_api_error(_refused(server, lambda: audio_text("generate_translations_openai", to_language=value)), 400,
+                         f'unsupported to_language "{value}", a Whisper model translates only to English',
+                         "invalid_request_error", "to_language")
+    assert_api_error(_refused(server, lambda: audio_text("generate_transcriptions_openai", to_language="en")), 400,
+                     "to_language is only supported for translations", "invalid_request_error", "to_language")
+    assert manager.begin_calls == 0
+    for value in ("", "en", "EN", "en-US", "English"):
+        audio_text("generate_translations_openai", to_language=value)
+    audio_text("generate_transcriptions_openai", to_language="")
 
 
 def test_a_wrong_model_is_named_before_a_wrong_field(server, manager, monkeypatch, speech):

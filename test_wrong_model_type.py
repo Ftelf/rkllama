@@ -172,3 +172,17 @@ def test_a_worker_ends_also_when_the_release_of_its_model_fails(run, monkeypatch
     monkeypatch.setattr(runtime, "release", release)
     assert run((None, run.mod.WORKER_TASK_UNLOAD_MODEL)) == 1
     assert failures == []
+
+
+def test_the_rknn_worker_logs_the_cause_of_a_failed_transcription(worker, monkeypatch, caplog):
+    def fail(model_runtime, model_input):
+        raise ValueError("The model has no token for the language 'zz' of LANGUAGE in whisper.ini")
+
+    monkeypatch.setattr(worker.mod, "run_transcription_generator", fail)
+    reader, writer = multiprocessing.Pipe()
+    task_queue = TaskQueue()
+    task_queue.put((writer, worker.mod.WORKER_TASK_GENERATE_TRANSCRIPTION, None))
+    task_queue.put((None, worker.mod.WORKER_TASK_UNLOAD_MODEL, None))
+    worker.mod.run_rknn_worker("m", task_queue, queue.Queue(), "unused")
+    assert _received(reader) == [worker.mod.WORKER_TASK_ERROR]
+    assert "the language 'zz' of LANGUAGE in whisper.ini" in caplog.text
