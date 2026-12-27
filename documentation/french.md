@@ -68,7 +68,7 @@ python -m pip install .
 ```bash
 rkllama_server --models <dossier_des_modèles>
 ```
-Donnez `<dossier_des_modèles>` comme chemin absolu.
+Un chemin relatif part du répertoire courant.
 
 **Résultat :**
 ![Image](./ressources/server.png)

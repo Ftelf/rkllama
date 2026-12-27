@@ -146,11 +146,11 @@ def test_a_chat_works_with_a_wrong_worker_timeout(load, monkeypatch, sm):  # noq
 
 def test_the_llama_server_folder_stays_a_text(load, monkeypatch):
     assert load().get_path("llamacpp") is None
-    for text, path in (("/opt/a,b", "/opt/a,b"), ("1", "{app}/1"), ("123", "{app}/123")):
+    for text in ("/opt/a,b", "1", "123"):
         config = load()
-        expected = path.format(app=config.app_root)
         config.load_args(_args(llamacpp=text))
-        assert (config.get("paths", "llamacpp"), config.get_path("llamacpp")) == (text, expected)
+        assert config.get_path("llamacpp") == str(Path.cwd() / text)
         monkeypatch.setenv("RKLLAMA_PATHS_LLAMACPP", text)
-        assert load().get_path("llamacpp") == expected
+        config = load()
+        assert (config.get("paths", "llamacpp"), config.get_path("llamacpp")) == (text, str(config.app_root / text))
         monkeypatch.delenv("RKLLAMA_PATHS_LLAMACPP")
