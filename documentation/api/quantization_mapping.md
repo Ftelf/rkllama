@@ -30,12 +30,6 @@ In Ollama, the quantization format follows patterns like `Q4_0`, `Q8_0`, `Q4_K_M
 - `K` represents special handling for keys and values
 - `M` represents a multi-group approach that's similar to RKLLM's group sizes
 
-## Hybrid Quantization
-
-Some RKLLM models use hybrid quantization, indicated by "hybrid-ratio" in their names. This means a portion of the layers use one quantization type, while the rest use another type.
-
-In the Ollama API, these are represented with a "-hybrid" suffix (e.g., `Q4_0-hybrid`).
-
 ## Parameter Size
 
 The parameter size is extracted from the model name when available (like "3B", "7B", etc.) and represented consistently in the API responses. If the name does not have a size or a quantization type, the value is `""`.

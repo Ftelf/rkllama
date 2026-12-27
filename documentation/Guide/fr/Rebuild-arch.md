@@ -65,7 +65,7 @@ rkllama_client run model_name
 ```
 
 ### Remarques :
-- **HUGGINGFACE_PATH** : Le dépôt HuggingFace est obligatoire même quand le dossier du modèle contient un dossier `tokenizer/`. Au premier chargement, le tokenizer et le chattemplate y sont téléchargés une seule fois et enregistrés dans `tokenizer/` à l'intérieur du dossier du modèle. Quand ce dossier existe, il est utilisé à la place du téléchargement et aucune connexion internet n'est nécessaire (voir le README). Vous pouvez utiliser un dépôt différent de celui du modèle, à condition que le tokenizer corresponde et que le chattemplate convienne à vos besoins.
+- **HUGGINGFACE_PATH** : Le dépôt HuggingFace est obligatoire même quand le dossier du modèle contient un dossier `tokenizer/`. À la première requête de chat, de génération ou d'embedding, le tokenizer et le chattemplate y sont téléchargés une seule fois et enregistrés dans `tokenizer/` à l'intérieur du dossier du modèle. Quand ce dossier existe, il est utilisé à la place du téléchargement et aucune connexion internet n'est nécessaire (voir le README). Vous pouvez utiliser un dépôt différent de celui du modèle, à condition que le tokenizer corresponde et que le chattemplate convienne à vos besoins.
 - Pour la version quantisée du modèle `Qwen2.5-3B`, vous pouvez utiliser le dépôt officiel comme **HUGGINGFACE_PATH** (exemple : [https://huggingface.co/Qwen/Qwen2.5-3B](https://huggingface.co/Qwen/Qwen2.5-3B)).
 
 ---

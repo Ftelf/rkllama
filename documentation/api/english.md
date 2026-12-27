@@ -37,9 +37,9 @@ GET /models
   ```json
   {
     "models": [
-      "model1.rkllm",
-      "model2.rkllm",
-      "model3.rkllm"
+      "qwen2.5:3b",
+      "tinyllama-chat:1.1b",
+      "qwen3.5-4b:q8_0"
     ]
   }
   ```
@@ -71,11 +71,11 @@ Content-Type: application/json
 ##### **Parameters**
 ```json
 {
-  "model_name": "model_name.rkllm"
+  "model_name": "qwen2.5:3b"
 }
 ```
 
-- `model_name` (required): the model to load.
+- `model_name` (required): the model to load. It is the name of the model folder.
 - `from` and `huggingface_path` (optional, both or neither): the `.rkllm` file name and the Hugging Face repo for the tokenizer. With both, the server writes a new `Modelfile` for an `.rkllm` model from these values and the default settings (it replaces an existing one), then loads the model. Sending only one of them is a 400. Two `null` values count as neither.
 
 #### **Response**
@@ -162,7 +162,7 @@ Content-Type: application/json
 ```bash
 curl -X POST http://localhost:8080/load_model \
 -H "Content-Type: application/json" \
--d '{"model_name": "model1.rkllm"}'
+-d '{"model_name": "qwen2.5:3b"}'
 ```
 
 ---
@@ -525,7 +525,7 @@ curl -X GET http://localhost:8080/
 - **404 `Model file not found in '<name>' directory`**: `/load_model`, the chat, generate and embed routes on `/api` and `/v1`, and the audio routes on `/v1` (`/v1/audio/translations` only for a Whisper model), when the model directory and its subdirectories have no `.rkllm`, `.gguf`, `.rknn` or `.onnx` file. No model is loaded. Also `/api/show`, when it finds no `.rkllm` or `.gguf` file.
 - **404** on `/api/pull`: the file or the repository does not exist at Hugging Face, or is not accessible (HTTP 401, 403 or 404 of Hugging Face).
 - **404 `Image not found`**: `GET /files/<model>/images/<file>` when the model has no such image file (missing, a directory, `.` or `..`, a name with a NUL byte or longer than 255 bytes), or has no directory or no `images/` folder. An invalid model name is the 400 above, not this 404. How rkllama builds this URL from the `Host` header, and that the files stay until the model is deleted, is in `ollama-compatibility.md`, "Image generation".
-- **499**: the client closed its connection before the answer was complete, and the request was aborted (chat, completion and embedding requests of rkllm models: non-stream `/api/chat`, `/api/generate`, `/v1/chat/completions` and `/v1/completions`; a stream only before its first token; `/api/embed`, `/api/embeddings` and `/v1/embeddings`. `.gguf` models are not checked. `/api/pull` with `"stream": false` is checked too, and its download stops). Nobody reads this answer; details in `ollama-compatibility.md`, "A client that disconnects before the answer is complete".
+- **499**: the client closed its connection before the answer was complete, and the request was aborted (chat, completion and embedding requests of rkllm models: non-stream `/api/chat`, `/api/generate`, `/v1/chat/completions` and `/v1/completions`; a stream only before its first token; `/api/embed`, `/api/embeddings` and `/v1/embeddings`. `.gguf` models are not checked. `/api/pull` with `"stream": false` is checked too, and its download stops). A client that closed only its sending side can still read this answer; details in `ollama-compatibility.md`, "A client that disconnects before the answer is complete".
 - **500**: Internal server error. Also a number in `options` of a wrong type on the `/api` routes, for example `option "num_ctx" must be of type integer` (`ollama-compatibility.md`, "Number options of a request"), for an `.rkllm` model a `format` (or a `schema` in `response_format`) that is not `"json"`, an object, `""` or null, with the message `invalid format: ...` (`ollama-compatibility.md`, "Ask for JSON"), and a wrong value in the Modelfile, also on `/load_model` (`ollama-compatibility.md`, "Wrong values in a Modelfile").
 - **500 `Internal server error; details are in the rkllama server log`**: an unexpected error on an `/api` or `/v1` route, on `/load_model` or on `/current_models`, for example `/api/show` for a model whose Modelfile is not UTF-8. The answer is JSON, and the server log has the details. Ollama sends the text of the error instead (`ollama-compatibility.md`, "Errors on /v1"). `/rm`, `/unload_model`, `/unload_models` and `/models` answer an HTML page for such an error.
 - **500 `Model '<name>' is not loaded (it may have been unloaded for another model). Try again.`**: a chat, generate or embed request of an `.rkllm` model, or a request on an audio route, whose model was unloaded after its load and before its task. This is rare, for example an unload over the API that reached its time limit.
