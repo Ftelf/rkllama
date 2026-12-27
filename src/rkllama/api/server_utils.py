@@ -1782,25 +1782,14 @@ class GenerateSpeechEndpointHandler(EndpointHandler):
     
 
 
+def _audio_text_answer(text, response_format):
+    """The answer of a transcription or translation: plain text for "text", JSON for "json"."""
+    if response_format == "text":
+        return Response(text, mimetype="text/plain")
+    return {"text": text}
+
+
 class GenerateTranscriptionsEndpointHandler(EndpointHandler):
-    @staticmethod
-    def format_complete_response(text, response_format):
-        response ={
-            "text": text,
-            "usage": {
-                "type": "tokens",
-                "input_tokens": 0,
-                "input_token_details": {
-                "text_tokens": 0,
-                "audio_tokens": 0
-                },
-                "output_tokens": 0,
-                "total_tokens": 0
-            }
-        }
-        
-        return response
-    
     @classmethod
     def handle_request(cls, model_name,file, language, response_format):
         if DEBUG_MODE:
@@ -1808,7 +1797,7 @@ class GenerateTranscriptionsEndpointHandler(EndpointHandler):
         
         transcription_text =  cls.handle_complete(model_name,file, language, response_format)
 
-        return cls.format_complete_response(transcription_text, response_format)
+        return _audio_text_answer(transcription_text, response_format)
     
     @classmethod
     def handle_complete(cls, model_name,file, language, response_format):
@@ -1821,14 +1810,6 @@ class GenerateTranscriptionsEndpointHandler(EndpointHandler):
     
 
 class GenerateTranslationsEndpointHandler(EndpointHandler):
-    @staticmethod
-    def format_complete_response(text, response_format):
-        response ={
-            "text": text,
-        }
-        
-        return response
-    
     @classmethod
     def handle_request(cls, model_name,file, language, response_format):
         if DEBUG_MODE:
@@ -1836,7 +1817,7 @@ class GenerateTranslationsEndpointHandler(EndpointHandler):
         
         translation_text =  cls.handle_complete(model_name,file, language, response_format)
     
-        return cls.format_complete_response(translation_text, response_format)
+        return _audio_text_answer(translation_text, response_format)
     
     @classmethod
     def handle_complete(cls, model_name,file, language, response_format):

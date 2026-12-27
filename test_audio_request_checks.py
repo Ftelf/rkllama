@@ -7,9 +7,14 @@ from test_api_errors import assert_api_error
 from test_gguf_proxy_busy import flask_answer
 from test_model_path_containment import manager, server, tree  # noqa: F401 (fixtures)
 from test_model_path_containment_reads import FakeRequest, _call, _rknn_request, rknn_handlers  # noqa: F401 (fixture)
+from test_tool_calls import _server_utils
 
 SPEECH = "/v1/audio/speech"
 TRANSCRIPTIONS = "/v1/audio/transcriptions"
+AUDIO_TEXT_ROUTES = {
+    "generate_transcriptions_openai": (TRANSCRIPTIONS, "GenerateTranscriptionsEndpointHandler"),
+    "generate_translations_openai": ("/v1/audio/translations", "GenerateTranslationsEndpointHandler"),
+}
 
 INPUT = "input must be a string of 1 to 4096 characters"
 VOICE = "voice must be a string"
@@ -67,19 +72,76 @@ def test_a_valid_speech_field_reaches_the_handler_unchanged(speech):
             assert speech(**{"input": "x", field: value})[field] == value
 
 
-def _transcription(server, monkeypatch, model, stream):
+def _transcription(server, monkeypatch, model, stream, **fields):
     monkeypatch.setattr(server, "strtobool", {"true": True, "false": False}.__getitem__)
     request = _rknn_request(TRANSCRIPTIONS, model)
-    request.form["stream"] = stream
+    request.form.update(fields, stream=stream)
     return _call(server, monkeypatch, "generate_transcriptions_openai", request)
 
 
 def test_a_streamed_transcription_is_400_before_the_load(server, manager, monkeypatch, rknn_handlers):
     with pytest.raises(server.ApiError) as info:
-        _transcription(server, monkeypatch, "audio", "true")
+        _transcription(server, monkeypatch, "audio", "true", response_format="srt")
     assert_api_error(info.value, 400, "Streaming not supported yet for audio transcription", "invalid_request_error", "stream")
     assert manager.begin_calls == 0
     assert _transcription(server, monkeypatch, "audio", "false") == "handled"
+
+
+@pytest.fixture
+def audio_text(server, monkeypatch, rknn_handlers):
+    """Sends a transcription or translation form and returns the arguments that the handler gets."""
+    given = []
+    for _, handler in AUDIO_TEXT_ROUTES.values():
+        monkeypatch.setattr(rknn_handlers[handler], "handle_request",
+                            classmethod(lambda cls, **kwargs: given.append(kwargs)))
+
+    def send(route, model="audio", **fields):
+        request = _rknn_request(AUDIO_TEXT_ROUTES[route][0], model)
+        request.form.update(fields)
+        _call(server, monkeypatch, route, request)
+        return given.pop()
+
+    return send
+
+
+def _refused(server, send):
+    with pytest.raises(server.ApiError) as info:
+        send()
+    return info.value
+
+
+def test_a_response_format_other_than_json_and_text_is_400_before_the_load(server, manager, audio_text, tree):
+    for route in AUDIO_TEXT_ROUTES:
+        for value in ("verbose_json", "srt", "vtt", "diarized_json", "null", "JSON", "x"):
+            assert_api_error(_refused(server, lambda: audio_text(route, response_format=value)), 400,
+                             f'response_format "{value}" is not supported, use json or text',
+                             "invalid_request_error", "response_format")
+    (tree / "models" / "other").mkdir()
+    error = _refused(server, lambda: audio_text("generate_translations_openai", model="other", response_format="srt"))
+    assert error.param == "model"
+    assert manager.begin_calls == 0
+
+
+def test_the_handler_gets_the_response_format_and_json_by_default(audio_text):
+    for route in AUDIO_TEXT_ROUTES:
+        assert audio_text(route)["response_format"] == "json"
+        for value, given in (("", "json"), ("json", "json"), ("text", "text")):
+            assert audio_text(route, response_format=value)["response_format"] == given
+
+
+def test_the_answer_is_json_with_only_the_text_or_the_plain_text(monkeypatch):
+    server_utils = _server_utils(monkeypatch, [])
+    for handler, task in (("GenerateTranscriptionsEndpointHandler", "generate_transcription"),
+                          ("GenerateTranslationsEndpointHandler", "generate_translation")):
+        monkeypatch.setattr(server_utils.variables.worker_manager_rkllm, task, lambda *args: "Hall\u00e5!", raising=False)
+
+        def answer(response_format):
+            return getattr(server_utils, handler).handle_request(
+                model_name="audio", file=b"audio", language=None, response_format=response_format)
+
+        assert answer("json") == {"text": "Hall\u00e5!"}
+        plain = answer("text")
+        assert (plain.response, plain.mimetype) == ("Hall\u00e5!", "text/plain")
 
 
 def test_a_wrong_model_is_named_before_a_wrong_field(server, manager, monkeypatch, speech):
@@ -103,8 +165,7 @@ class FormError(Exception):
         self.description = description
 
 
-@pytest.mark.parametrize("route, path", [("generate_transcriptions_openai", TRANSCRIPTIONS),
-                                         ("generate_translations_openai", "/v1/audio/translations")])
+@pytest.mark.parametrize("route, path", [(route, path) for route, (path, _) in AUDIO_TEXT_ROUTES.items()])
 def test_only_a_4xx_of_werkzeug_with_a_text_keeps_its_status(server, manager, monkeypatch, caplog, route, path):
     class Request:
         @property
