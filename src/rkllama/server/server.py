@@ -794,7 +794,6 @@ def show_model_info():
         "modelfile": ollama_modelfile,
         # Ollama server/routes.go, selectedModelTemplate
         "template": template or chat_template or "{{ .Prompt }}",
-        "system": system_prompt,
         "name": model_name,
         "details": {
             "parent_model": modelfile_values.get("HUGGINGFACE_PATH", ""),
@@ -816,6 +815,8 @@ def show_model_info():
         response["parameters"] = parameters
     if license_text:
         response["license"] = license_text
+    if system_prompt:
+        response["system"] = system_prompt
     
     return jsonify(response), 200
 

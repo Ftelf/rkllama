@@ -112,11 +112,11 @@ def test_the_license_is_the_text_of_the_modelfile(server, monkeypatch, tmp_path)
     assert answer["license"] == "Use is permitted."
 
 
-@pytest.mark.parametrize("modelfile", [{}, {"Modelfile": 'FROM=a.rkllm\nTOP_K=""\nLICENSE=""\n'}],
+@pytest.mark.parametrize("modelfile", [{}, {"Modelfile": 'FROM=a.rkllm\nTOP_K=""\nLICENSE=""\nSYSTEM=""\n'}],
                          ids=["no-modelfile", "no-values"])
-def test_license_and_parameters_without_a_value_are_left_out(server, monkeypatch, tmp_path, modelfile):
+def test_license_parameters_and_system_without_a_value_are_left_out(server, monkeypatch, tmp_path, modelfile):
     answer = _show(server, monkeypatch, tmp_path, {"a-3b.rkllm": "", **modelfile})
-    assert not {"license", "parameters"} & set(answer)
+    assert not {"license", "parameters", "system"} & set(answer)
 
 
 @pytest.mark.parametrize("limits, limit", [("MAX_NEW_TOKENS=100", "100"), ("NUM_PREDICT=200\nMAX_NEW_TOKENS=100", "200"),

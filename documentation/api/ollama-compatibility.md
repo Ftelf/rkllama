@@ -351,6 +351,7 @@ rkllama reads the answer from the model folder. It sends no request to Hugging F
 - `parameters`: one line `<name> <value>` for each number option that rkllama reads and that has a value in the Modelfile. If the Modelfile has an option twice, the last line counts. The number is as written, without quotes and without a comment. `MAX_NEW_TOKENS` has the name `num_predict` of Ollama, and a `NUM_PREDICT` line wins over it. Without such a line the field is left out, as in Ollama. For a `.gguf` model these lines have no effect, because llama-server does not get them.
 - `template`: the `TEMPLATE="value"` text of the Modelfile, else the chat template of the local tokenizer of an `.rkllm` model (the same one as for `thinking`, see "Thinking"), else `{{ .Prompt }}`. rkllama only reports a `TEMPLATE` value and does not use it for a prompt.
 - `license`: the `LICENSE="value"` text of the Modelfile. Without it the field is left out, as in Ollama. A `TEMPLATE` or `LICENSE` value without double quotes does not count.
+- `system`: the `SYSTEM` text of the Modelfile (see "System prompt"). Without a text (no `SYSTEM` line or `SYSTEM=""`), the field is left out, as in Ollama.
 - `details.parameter_size` and `details.quantization_level` come from the name of the model file, and `details.parent_model` is the `HUGGINGFACE_PATH` of the Modelfile.
 
 ## Other fields of /api/ps
