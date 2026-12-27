@@ -174,7 +174,8 @@ def test_routes_use_the_system_value_api_show_reports(server, monkeypatch, tmp_p
     response, status = server.show_model_info()
     assert status == 200
     shown = json.loads(response.response)
-    assert shown["system"] == expected
+    assert ("system" in shown) == bool(expected)
+    assert shown.get("system", "") == expected
     assert (f'SYSTEM """{expected}"""\n' in shown["modelfile"]) == bool(expected)
 
     assert _handler_kwargs(server, monkeypatch, "/api/generate", {"prompt": "P"})["system"] == expected
