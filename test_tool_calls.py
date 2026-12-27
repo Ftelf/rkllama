@@ -20,6 +20,7 @@ SERVER_UTILS = SRC / "rkllama" / "api" / "server_utils.py"
 class FakeResponse:
     def __init__(self, response=None, status=None, mimetype=None, content_type=None, **kwargs):
         self.response = response
+        self.mimetype = mimetype
         self.headers = {}
 
     def get_data(self):

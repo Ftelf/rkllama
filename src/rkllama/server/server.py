@@ -1608,6 +1608,17 @@ def generate_speech_openai():
         variables.worker_manager_rkllm.end_request(model_name)
 
 
+def _audio_text_format(form):
+    """The `response_format` of a transcription or translation form, "json" if it is missing or empty
+    (Ollama server/transcription.go, parseAudioTextForm). Raises ApiError 400 for any other value than
+    "json" and "text"."""
+    response_format = form.get('response_format') or "json"
+    if response_format not in ("json", "text"):
+        raise ApiError(400, f"response_format {_quote(response_format)} is not supported, use json or text",
+                       type="invalid_request_error", param="response_format")
+    return response_format
+
+
 @app.route('/v1/audio/transcriptions', methods=['POST'])
 @_unexpected_error_is_500
 def generate_transcriptions_openai():
@@ -1619,7 +1630,6 @@ def generate_transcriptions_openai():
     file = request.files["file"]
     model_name = form.get('model', None)
     language = form.get('language', None)        
-    response_format = form.get('response_format', 'text')
     stream = form.get('stream', False)
     
     # OpenAI parameters without an effect here
@@ -1646,6 +1656,7 @@ def generate_transcriptions_openai():
     if stream:
         raise ApiError(400, "Streaming not supported yet for audio transcription", type="invalid_request_error",
                        param="stream")
+    response_format = _audio_text_format(form)
 
     from rkllama.api.server_utils import load_and_begin_request_or_error
     load_and_begin_request_or_error(model_name)
@@ -1671,7 +1682,6 @@ def generate_translations_openai():
     file = request.files["file"]
     model_name = form.get('model', None)
     language = form.get('language', None)        
-    response_format = form.get('response_format', 'text')
     
     # OpenAI parameters without an effect here
     prompt = form.get('prompt', None)
@@ -1685,6 +1695,7 @@ def generate_translations_openai():
     if check_stt_model_type(_model_dir(model_name)) != WHISPER:
         raise ApiError(400, f"Model '{model_name}' cannot translate audio, only a Whisper model can",
                        type="invalid_request_error", param="model")
+    response_format = _audio_text_format(form)
 
     file = file.read()
 
