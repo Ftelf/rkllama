@@ -357,6 +357,40 @@ def load_tokenizer_as_data(model_name, source):
     return PreTrainedTokenizerFast.from_pretrained(source, trust_remote_code=False, tokenizer_file=tokenizer_file)
 
 
+def is_template_refusal(error):
+    """Whether ``error`` comes from raise_exception in a chat template. It raises TemplateError itself
+    (transformers 4.57.6, utils/chat_template_utils.py), and a broken template raises a subclass."""
+    return f"{type(error).__module__}.{type(error).__name__}" == "jinja2.exceptions.TemplateError"
+
+
+def refuses_system_role(render):
+    """Whether the chat template refuses a system message in front of a user message. For any other
+    error, the render of the real messages decides."""
+    try:
+        render([{"role": "system", "content": "System message"}, {"role": "user", "content": "User message"}])
+    except Exception as e:
+        return is_template_refusal(e)
+    return False
+
+
+def system_in_next_message(system, messages):
+    """``messages`` with the system prompt in front of the text of the first one, as llama.cpp b12973,
+    common/chat.cpp, system_message_not_supported. Without a message, the system prompt becomes a user
+    message, but llama.cpp drops it."""
+    if isinstance(system, list):
+        system = "\n\n".join(str(part["text"]) for part in system if isinstance(part, dict) and part.get("text"))
+    if not messages:
+        return [{"role": "user", "content": system or ""}]
+    if not system:
+        return messages
+    content = messages[0].get("content") or ""
+    if isinstance(content, list):
+        content = [{"type": "text", "text": f"{system}\n"}] + content
+    else:
+        content = f"{system}\n{content}"
+    return [{**messages[0], "content": content}] + messages[1:]
+
+
 def json_or_unchanged(model_name, text, format_spec):
     """Returns the JSON in the answer ``text`` if it fits ``format_spec``, else ``text``."""
     success, _, error, json_text = validate_format_response(text, format_spec)
@@ -508,23 +542,25 @@ class EndpointHandler:
     
     @staticmethod
     def prepare_prompt(model_name, messages, system="", tools=None, enable_thinking=False, images= None):
-        """Returns (token ids, name of the prompt cache file, rendered text). If the chat template
-        contains ``raise_exception('System role not supported')``, ``system`` is dropped without a log
-        line."""
+        """Returns (token ids, name of the prompt cache file, rendered text). Raises ApiError 500 with the
+        text of the chat template if the template refuses the messages."""
 
         tokenizer = EndpointHandler.get_tokenizer(model_name)
-        # None if the tokenizer has no chat template. apply_chat_template then raises an error for it
-        template = tokenizer.chat_template
-        supports_system_role = not (isinstance(template, str)
-                                    and "raise_exception('System role not supported')" in template)
-        
-        if system and supports_system_role:
-            prompt_messages = [{"role": "system", "content": system}] + messages
-        else:
-            prompt_messages = messages
-        
+        render = functools.partial(tokenizer.apply_chat_template, tools=tools, tokenize=False,
+                                   add_generation_prompt=True, enable_thinking=enable_thinking)
+
         if images:
-            prompt_messages = EndpointHandler.add_image_tag_to_last_user_message(prompt_messages,len(images))
+            messages = EndpointHandler.add_image_tag_to_last_user_message(messages, len(images))
+
+        chat = prompt_messages = messages
+        # The route takes the system messages out of the list. If `system` is empty too, the chat has only
+        # an empty system message
+        if system or not messages:
+            chat = prompt_messages = [{"role": "system", "content": system or ""}] + messages
+            if refuses_system_role(render):
+                logger.debug(f"The chat template of model {model_name} refuses the system role. The system "
+                             f"prompt goes in front of the next message")
+                prompt_messages = system_in_next_message(system, messages)
 
         # A client sends the reasoning of an earlier answer back as thinking (Ollama api/types.go,
         # Message). The chat template of Qwen3.5 reads it as reasoning_content (chat_template.jinja)
@@ -533,7 +569,14 @@ class EndpointHandler:
                            and not message.get("reasoning_content") else message
                            for message in prompt_messages]
 
-        final_prompt = tokenizer.apply_chat_template(prompt_messages, tools=tools, tokenize=False, add_generation_prompt=True, enable_thinking=enable_thinking)
+        try:
+            final_prompt = render(prompt_messages)
+        except Exception as e:
+            if not is_template_refusal(e):
+                raise
+            message = f"The chat template of model '{model_name}' refused the request: {e}"
+            logger.error(message)
+            raise ApiError(500, message) from e
         logger.debug(f"Chat Template generated:\n{final_prompt}")
 
         tokenized = tokenizer(
@@ -541,7 +584,9 @@ class EndpointHandler:
             add_special_tokens=False,
         )["input_ids"]
 
-        prompt_cache_file = EndpointHandler.build_prompt_chat_session_file_id(prompt_messages)
+        # Not from prompt_messages: the name does not cover the text of an assistant message, and the system
+        # prompt can be in one
+        prompt_cache_file = EndpointHandler.build_prompt_chat_session_file_id(chat)
         logger.debug(f"Prompt Cache File expected for the model {model_name} in this session:\n{prompt_cache_file}")
 
         return tokenized, prompt_cache_file, final_prompt
