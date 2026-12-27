@@ -32,6 +32,16 @@ RKLLAMA searches for configuration files in the following locations:
 - `<app_root>/rkllama.ini`
 - `<app_root>/config/rkllama.ini`
 
+`<app_root>` is the folder of the Python package `rkllama.config`. This command prints it:
+
+```bash
+python -c "import rkllama.config; print(rkllama.config.config.app_root)"
+```
+
+rkllama does not create the folder `<app_root>/config` or an `rkllama.ini` at the start. Create them yourself. If you cannot write to `<app_root>`, use `~/.config/rkllama/rkllama.ini` or `/etc/rkllama/rkllama.ini`.
+
+In Docker, `<app_root>` is inside the container, so a file there is lost when the container is created again. Mount your file, for example to `/etc/rkllama/rkllama.ini`, or set `RKLLAMA_<SECTION>_<KEY>` variables.
+
 ## Configuration Format
 
 RKLLAMA uses standard INI format with sections and key-value pairs:
@@ -142,12 +152,3 @@ Paths are automatically resolved relative to the application root directory. The
 - User home expansion (`~/models`) 
 
 Resolved paths are cached for performance, particularly for frequently accessed paths.
-
-## Shell Integration
-
-The configuration system generates a shell environment file at `<app_root>/config/config.env` that exports all settings as environment variables. This file can be sourced in shell scripts:
-
-```bash
-source /path/to/rkllama/config/config.env
-echo $RKLLAMA_SERVER_PORT
-```

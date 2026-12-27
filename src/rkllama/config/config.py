@@ -3,7 +3,6 @@ import sys
 import configparser
 import argparse
 import logging
-import datetime
 from typing import Any, Dict, Optional, Union, List, TypeVar, Type, Generic, cast, Callable, Tuple
 from pathlib import Path
 
@@ -16,12 +15,9 @@ T = TypeVar('T')
 class RKLLAMAConfig:
     def __init__(self):
         self.app_root = self._determine_app_root()
-        self.config_dir = self.app_root / "config"
         self.config = {}
         self._path_cache = {}
         self._type_cache = {}
-        
-        os.makedirs(self.config_dir, exist_ok=True)
         
         # A later source overrides an earlier one. The server applies its command-line arguments after
         # all of them (load_args)
@@ -30,8 +26,6 @@ class RKLLAMAConfig:
         self._load_user_ini()
         self._load_project_ini()
         self._load_env_vars()
-        
-        self._generate_shell_config()
     
     def _get_field_info(self, section: str, key: str) -> Tuple[Optional[FieldType], Any]:
         cache_key = f"{section}.{key}"
@@ -100,23 +94,12 @@ class RKLLAMAConfig:
         return app_path
     
     def _load_defaults(self):
-        """Load the defaults of the schema and write them to default.ini, if that file does not exist.
-        rkllama does not read default.ini, so a change in it has no effect."""
         default_config = {}
         
         for section_name, section_schema in RKLLAMA_SCHEMA.sections.items():
             default_config[section_name] = {}
             for field_name, field in section_schema.fields.items():
                 default_config[section_name][field_name] = field.default
-        
-        default_ini_path = self.config_dir / "default.ini"
-        if not default_ini_path.exists():
-            config = configparser.ConfigParser()
-            for section, values in default_config.items():
-                config[section] = {k: str(v) for k, v in values.items()}
-                
-            with open(default_ini_path, "w") as f:
-                config.write(f)
         
         self.config.update(default_config)
     
@@ -259,9 +242,9 @@ class RKLLAMAConfig:
         self._path_cache = {}
     
     def set(self, section: str, key: str, value: Any):
-        """Store a value and write config.env. If the value does not convert to the type of its schema
-        field, log a warning and store the schema default, not the old value. Only
-        RKLLAMAConfig.validate checks the options and the range of the field."""
+        """Store a value. If the value does not convert to the type of its schema field, log a warning
+        and store the schema default, not the old value. Only RKLLAMAConfig.validate checks the options
+        and the range of the field."""
         if section not in self.config:
             self.config[section] = {}
         
@@ -288,8 +271,6 @@ class RKLLAMAConfig:
         
         if invalidate_path_cache:
             self._clear_path_cache()
-            
-        self._generate_shell_config()
     
     def get(self, section: str, key: str, default: Any = None, as_type: Optional[Union[FieldType, type]] = None) -> Any:
         """The stored value, or `default` if the key does not exist. With `as_type`, convert the stored
@@ -375,47 +356,6 @@ class RKLLAMAConfig:
         path = self.get("paths", key, default)
         return self.resolve_path(path) if path else None
     
-    def _generate_shell_config(self):
-        """Write all values to config.env as shell variables, without `export`. rkllama does not read
-        the file."""
-        config_env_path = self.config_dir / "config.env"
-        
-        lines = [
-            "#!/bin/sh",
-            "# Auto-generated shell configuration for RKLLAMA",
-            f"# Generated at: {datetime.datetime.now().isoformat()}",
-            "",
-            "# Application root",
-            f"RKLLAMA_ROOT=\"{self.app_root}\"",
-            ""
-        ]
-        
-        for section, values in self.config.items():
-            lines.append(f"# {section.upper()} configuration")
-            for key, value in values.items():
-                env_var = f"RKLLAMA_{section.upper()}_{key.upper()}"
-                str_value = str(value)
-                
-                if isinstance(value, bool):
-                    str_value = "1" if value else "0"
-                elif isinstance(value, list):
-                    str_value = ",".join(str(item) for item in value)
-                
-                lines.append(f"{env_var}=\"{str_value}\"")
-                
-                if section == "paths":
-                    resolved_path = self.resolve_path(str_value)
-                    lines.append(f"{env_var}_RESOLVED=\"{resolved_path}\"")
-            
-            lines.append("")
-        
-        with open(config_env_path, "w") as f:
-            f.write("\n".join(lines))
-            
-        os.chmod(config_env_path, 0o755)
-        
-        logger.debug(f"Generated shell configuration: {config_env_path}")
-        
     def display(self):
         logger.info("Current RKLLAMA Configuration:")
         for section, values in self.config.items():
@@ -473,8 +413,6 @@ class RKLLAMAConfig:
             config.write(f)
             
         logger.info(f"Saved configuration to {project_config_path}")
-        
-        self._generate_shell_config()
     
     def is_debug_mode(self) -> bool:
         return self.get("server", "debug", False, as_type=bool)
@@ -504,8 +442,6 @@ class RKLLAMAConfig:
                 self.config[section] = {}
             for key, value in values.items():
                 self.config[section][key] = value
-        
-        self._generate_shell_config()
         
         logger.debug("Configuration reloaded")
 
