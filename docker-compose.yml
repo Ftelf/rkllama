@@ -1,7 +1,6 @@
 services:
   rkllama:
     container_name: rkllama
-    image: ghcr.io/notpunchnox/rkllama:main
     build: .
     privileged: true
     volumes:
@@ -9,5 +8,5 @@ services:
     ports:
       # Host:Container
       - "8080:8080"
-      - "11432:8080"
+      - "11434:8080"
     restart: unless-stopped

@@ -51,7 +51,7 @@ Un serveur permettant d'exécuter et d'interagir avec des modèles LLM optimisé
 ## Installation
 1. Téléchargez RKLLama :
 ```bash
-git clone https://github.com/notpunchnox/rkllama
+git clone https://github.com/Ftelf/rkllama
 cd rkllama
 ```
 
@@ -59,6 +59,28 @@ cd rkllama
 ```bash
 python -m pip install .
 ```
+
+### Mise à jour
+Exécutez ces commandes dans le dossier `rkllama` de votre copie du dépôt, dans le même environnement virtuel. Redémarrez ensuite le serveur.
+
+Si `git remote -v` affiche un autre dépôt que `Ftelf/rkllama`, remplacez votre copie au lieu de la mettre à jour :
+1. Arrêtez le serveur. Avec Docker Compose, exécutez `docker compose down`. Cela supprime le conteneur : copiez d'abord un `rkllama.ini` qui n'existe que dans le conteneur.
+2. Renommez l'ancien dossier, par exemple en `rkllama-old`.
+3. Clonez ce dépôt et installez-le. Si votre environnement virtuel était dans l'ancien dossier, créez-en un nouveau.
+4. Déplacez vos modèles et votre `rkllama.ini` vers la nouvelle installation. Ils peuvent être dans l'ancienne copie, dans le paquet Python installé, ou dans le dossier indiqué avec `--models`. Docker écrit les modèles en tant que root, donc le déplacement peut nécessiter `sudo`.
+5. Comparez le nouveau dossier de modèles avec l'ancien. Supprimez l'ancien dossier seulement quand la nouvelle installation a tous vos modèles et votre configuration.
+
+Installation avec pip :
+```bash
+git pull
+python -m pip install .
+```
+Avec Docker Compose :
+```bash
+git pull
+docker compose up --build --detach --remove-orphans
+```
+Le [README](../README.md#docker-installation) (en anglais) décrit l'installation avec Docker et ses ports.
 
 ## Utilisation
 
@@ -86,7 +108,6 @@ rkllama_client help
 ```
 Available commands:
 help                     : Displays this help menu.
-update                   : Checks for available updates and upgrades.
 list                     : Lists all available models on the server.
 info <model_name>        : Show informations for a specific model.
 pull [<owner>/<repo>/<file>/<model_name>] : Downloads a model via a file from Hugging Face. Asks for each part if you give none.
@@ -160,18 +181,9 @@ Cela téléchargera automatiquement le fichier modèle spécifié et le prépare
 
 ## Désinstallation
 
-1. Allez dans le dossier `~/RKLLAMA/` :
+1. Supprimez le paquet Python rkllama :
     ```bash
-    cd ~/RKLLAMA/
-    cp ./uninstall.sh ../
-    cd ../ && chmod +x ./uninstall.sh && ./uninstall.sh
-    ```
-
-2. Si vous n'avez pas le fichier `uninstall.sh` :
-    ```bash
-    wget https://raw.githubusercontent.com/NotPunchnox/rkllama/refs/heads/main/uninstall.sh
-    chmod +x ./uninstall.sh
-    ./uninstall.sh
+    pip uninstall rkllama
     ```
 
 **Résultat :**
