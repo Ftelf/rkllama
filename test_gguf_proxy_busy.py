@@ -150,6 +150,7 @@ def _load_server(monkeypatch, tmp_path, manager):
     monkeypatch.setattr(logging, "basicConfig", lambda *a, **k: None)  # no file handler on the root logger
 
     _stub_module(monkeypatch, "huggingface_hub", hf_hub_url=None, HfFileSystem=None)
+    _stub_module(monkeypatch, "huggingface_hub.utils", build_hf_headers=dict)
     _stub_module(monkeypatch, "flask", Flask=FakeApp, request=None, jsonify=_jsonify, Response=FakeResponse,
                  stream_with_context=lambda gen: gen, send_file=None)
     _stub_module(monkeypatch, "flask_cors", CORS=lambda app: None)

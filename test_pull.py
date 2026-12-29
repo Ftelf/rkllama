@@ -455,6 +455,9 @@ def test_the_client_sends_each_path_in_which_the_server_finds_a_file_and_a_name(
     assert [path for path in good + bad if server_finds_a_name(path)] == good
 
 
+TOKEN = "hf_invented"
+
+
 @pytest.fixture
 def hub_with_redirect(server, monkeypatch):
     """A local Hugging Face that redirects a download to a signed address on another host, with the real
@@ -483,6 +486,19 @@ def hub_with_redirect(server, monkeypatch):
         threading.Thread(target=hub.serve_forever, daemon=True).start()
         yield seen
         hub.shutdown()
+
+
+@pytest.mark.parametrize("pull", [_api_pull, _legacy_pull], ids=["/api/pull", "/pull"])
+@pytest.mark.parametrize("token", [TOKEN, None], ids=["token", "no token"])
+def test_only_hugging_face_gets_the_token(server, monkeypatch, hub_with_redirect, caplog, models, pull, token):
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(server, "DEBUG_MODE", True)
+    headers = {"authorization": f"Bearer {token}"} if token else {}
+    monkeypatch.setattr(server, "build_hf_headers", lambda: headers)
+    answer = "".join(pull(server, monkeypatch).response)
+    assert hub_with_redirect == [("/f.rkllm", headers.get("authorization")), ("/signed", None)]
+    _assert_pulled(models / "m")
+    assert TOKEN not in answer + caplog.text + (models / "m" / "Modelfile").read_text()
 
 
 def test_the_debug_log_of_a_pull_has_no_credential(server, monkeypatch, hub_with_redirect, caplog):
