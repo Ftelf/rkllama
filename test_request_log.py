@@ -11,7 +11,7 @@ ERROR_SENTINEL = "<RKLLM_TASK_ERROR>"
 
 START = re.compile(r"request (?P<id>[0-9a-f]{8}) start endpoint=(?P<endpoint>\w+) api=(?P<api>\w+) model=(?P<model>.*)")
 END = re.compile(r"request (?P<id>[0-9a-f]{8}) end outcome=(?P<outcome>[a-z ]+) duration_ms=(?P<ms>\d+) tokens=(?P<tokens>\S+)"
-                 r"(?: prompt_tokens=(?P<prompt_tokens>\d+) prompt_ms=(?P<prompt_ms>\d+) answer_ms=(?P<answer_ms>\d+)"
+                 r"(?: prompt_tokens=(?P<prompt_tokens>\d+|-) prompt_ms=(?P<prompt_ms>\d+) answer_ms=(?P<answer_ms>\d+)"
                  r" tokens_per_second=(?P<per_second>\d+\.\d\d|-))?")
 
 
@@ -419,10 +419,10 @@ def test_no_prompt_or_answer_text_reaches_the_log(sm, caplog, monkeypatch, name,
     if name == "chat":
         result = answer_of(sm, lambda: sm.ChatEndpointHandler.handle_request(
             "qwen-test", [{"role": "user", "content": f"q {MARKER}"}], system=f"system {MARKER}", stream=stream,
-            options={"stop": [MARKER]}))
+            options={"stop": [f"stop {MARKER}"]}))
     else:
         result = answer_of(sm, lambda: sm.GenerateEndpointHandler.handle_request(
-            "qwen-test", f"q {MARKER}", system=f"system {MARKER}", stream=stream, options={"stop": [MARKER]}))
+            "qwen-test", f"q {MARKER}", system=f"system {MARKER}", stream=stream, options={"stop": [f"stop {MARKER}"]}))
     body = drain(result, stream)
 
     leaked = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO and MARKER in r.getMessage()]

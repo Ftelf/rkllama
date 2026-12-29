@@ -70,7 +70,7 @@ def test_each_number_option_refuses_any_other_type():
     for option in INTEGERS + FLOATS:
         for value in ("hot", "40", "", True, [1], {}):
             with pytest.raises(model_utils.ApiError) as info:
-                model_utils.check_number_options({option: value}, 500)
+                model_utils.check_options({option: value}, 500)
             kind = "integer" if option in INTEGERS else "float32"
             assert (info.value.status, info.value.message) == (500, f'option "{option}" must be of type {kind}'), value
 

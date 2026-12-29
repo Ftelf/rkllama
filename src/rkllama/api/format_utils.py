@@ -226,6 +226,15 @@ def validate_format_response(text, format_spec):
     return True, parsed_data, None, json_text
 
 
+def _stop_texts(openai_payload):
+    """The ``stop`` of a /v1 request as a list, without the items that are not a text. [] if there is no
+    text, which counts as not sent (Ollama openai/openai.go, FromChatRequest: the list is then nil)."""
+    stop = openai_payload.get("stop")
+    if isinstance(stop, str):
+        return [stop]
+    return [text for text in stop if isinstance(text, str)] if isinstance(stop, list) else []
+
+
 def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
     """Changes the messages of `openai_payload` in place and returns a payload that shares them."""
     messages = openai_payload.get("messages", [])
@@ -242,7 +251,6 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
         "top_k": "top_k",
         "presence_penalty": "presence_penalty",
         "frequency_penalty": "frequency_penalty",
-        "stop": "stop",
         "max_tokens": "max_new_tokens",
         "max_completion_tokens": "max_new_tokens",
         "seed": "seed",
@@ -253,6 +261,8 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
     for openai_key, ollama_key in supported_option_mappings.items():
         if openai_payload.get(openai_key) is not None:
             ollama_payload.setdefault("options", {})[ollama_key] = openai_payload[openai_key]
+    if stop := _stop_texts(openai_payload):
+        ollama_payload.setdefault("options", {})["stop"] = stop
 
     # Of these fields, chat_ollama reads only tools
     for passthrough_key in ["tools", "tool_choice", "functions", "function_call", "n"]:
@@ -319,7 +329,6 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
         "top_k": "top_k",
         "presence_penalty": "presence_penalty",
         "frequency_penalty": "frequency_penalty",
-        "stop": "stop",
         "max_tokens": "max_new_tokens",
         "seed": "seed",
         "logit_bias": "logit_bias",
@@ -328,6 +337,8 @@ def openai_to_ollama_generate_request(openai_payload: dict) -> dict:
     for openai_key, ollama_key in supported_option_mappings.items():
         if openai_key in openai_payload:
             ollama_payload.setdefault("options", {})[ollama_key] = openai_payload[openai_key]
+    if stop := _stop_texts(openai_payload):
+        ollama_payload.setdefault("options", {})["stop"] = stop
 
     # generate_ollama reads none of these fields
     for passthrough_key in ["n", "best_of", "logprobs", "echo", "user"]:
