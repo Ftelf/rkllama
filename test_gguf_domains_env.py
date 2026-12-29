@@ -1,4 +1,5 @@
 import io
+import logging
 import types
 
 import pytest
@@ -234,3 +235,18 @@ def test_success_on_the_last_offered_domain_still_loads(launched, monkeypatch):
 
     assert worker.create_worker_process([9, 8], str(launched.model_dir / "m.gguf"), str(launched.model_dir)) is True
     assert worker.worker_model_info.base_domain_id == [9, 8]
+
+
+def test_the_launch_log_has_the_names_of_the_model_config_but_no_value(launched, caplog):
+    caplog.set_level(logging.DEBUG)
+    (launched.model_dir / "config.ini").write_text(
+        "[ENV]\nHF_TOKEN = marked-env\n[ARGS]\napi-key = marked-arg\nmmproj = marked-file.gguf\n")
+
+    _run(launched, [9])
+
+    assert launched.envs[0]["HF_TOKEN"] == "marked-env"
+    assert launched.cmds[0][-4:] == ["--api-key", "marked-arg", "--mmproj", str(launched.model_dir / "marked-file.gguf")]
+    for text in ("HF_TOKEN", "--api-key", "--mmproj", "/fake/bin/llama-server", str(launched.model_dir / "m.gguf"),
+                 "--port 19990", "domain [9]"):
+        assert text in caplog.text
+    assert "marked" not in caplog.text

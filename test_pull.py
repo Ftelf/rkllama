@@ -1,7 +1,9 @@
 """/api/pull and /pull with a fake Hugging Face: no test uses the network."""
+import http.server
 import json
 import logging
 import sys
+import threading
 
 import pytest
 
@@ -451,3 +453,42 @@ def test_the_client_sends_each_path_in_which_the_server_finds_a_file_and_a_name(
         _exit_code(client, monkeypatch, "pull", path)
     assert sent == good
     assert [path for path in good + bad if server_finds_a_name(path)] == good
+
+
+@pytest.fixture
+def hub_with_redirect(server, monkeypatch):
+    """A local Hugging Face that redirects a download to a signed address on another host, with the real
+    requests.get. Its value is the list of (path without the query, Authorization header)."""
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            path, _, query = self.path.partition("?")
+            seen.append((path, self.headers["Authorization"]))
+            self.send_response(200 if query else 302)
+            if not query:
+                self.send_header("Location", f"http://localhost:{hub.server_port}/signed?X-Amz-Signature=secret")
+            self.send_header("Content-Length", str(len(CONTENT) if query else 0))
+            self.end_headers()
+            self.wfile.write(CONTENT if query else b"")
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setattr(server, "HfFileSystem", HuggingFace().file_system)
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as hub:
+        monkeypatch.setattr(server, "hf_hub_url",
+                            lambda repo_id, filename: f"http://127.0.0.1:{hub.server_port}/{filename}")
+        threading.Thread(target=hub.serve_forever, daemon=True).start()
+        yield seen
+        hub.shutdown()
+
+
+def test_the_debug_log_of_a_pull_has_no_credential(server, monkeypatch, hub_with_redirect, caplog):
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(server, "DEBUG_MODE", True)
+    list(_api_pull(server, monkeypatch, username="marked-user", password="marked-password").response)
+    [line] = [r.getMessage() for r in caplog.records if "pull request" in r.getMessage()]
+    assert "o/r/f.rkllm/m" in line and "'password'" in line and "'username'" in line
+    assert "marked" not in caplog.text and "secret" not in caplog.text

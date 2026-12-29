@@ -782,7 +782,7 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
                 var = var.upper()
                 var_value = configuration["ENV"][var]
                 if var not in ["RKNPU_DOMAINS", "LLAMA_ARG_ALIAS"]:
-                    logger.debug(f"Setting custom environment var to llama.cpp {var} with value {var_value}")
+                    logger.debug(f"Setting custom environment var to llama.cpp {var}")
                     rk_llama_cpp_env[var] = var_value
 
         processor = rkllama.config.get("platform", "processor", None)
@@ -794,6 +794,9 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
               "--threads" , "4",
               # The ``model`` of the /v1 chat and completion answers (rk-llama.cpp, tools/server/server-context.cpp, oaicompat_model)
               "--alias" , model_name]
+
+        # Each value of config.ini can be a credential, so this line does not have them
+        logger.debug(f"Subprocess to initiate, without the arguments of config.ini: {' '.join(cmd)}")
         
         if configuration is not None and "ARGS" in configuration.keys():
             for arg in configuration["ARGS"].keys():
@@ -806,15 +809,14 @@ def run_llama_cpp_model_server(model_name, gguf_model_dir, gguf_model_path, port
                 if arg not in ["--port", "--model", "--cpu-list", "--alias"]:
 
                     if arg in ["--log-file", *GGUF_FILE_ARGS] and not arg_value.startswith("/"):
-                        logger.debug(f"Adding model directory to argument '{arg}' because currently relative path specified '{arg_value}'")
+                        logger.debug(f"Adding model directory to argument '{arg}' because its path is relative")
                         arg_value = os.path.join(gguf_model_dir, arg_value)
 
-                    logger.debug(f"Adding custom argument to llama.cpp '{arg}' with value '{arg_value}'")
+                    logger.debug(f"Adding custom argument to llama.cpp '{arg}'")
                     cmd.append(arg)
                     if arg_value is not None and arg_value:
                         cmd.append(arg_value)
 
-        logger.debug(f"Subprocess to initiate: {' '.join(cmd)}")
         server_process = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
