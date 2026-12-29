@@ -206,17 +206,25 @@ NUMBER_OPTIONS = {
 }
 
 
-def check_number_options(options: dict, status: int) -> dict:
+def check_options(options: dict, status: int) -> dict:
     """The options of a request, with a float of an integer option cut to an integer (Ollama
-    api/types.go, Options.FromMap). Null counts as not sent. An option that is not in NUMBER_OPTIONS is
-    not checked.
+    api/types.go, Options.FromMap). Null counts as not sent. Only ``stop`` and the options in
+    NUMBER_OPTIONS are checked.
 
-    Raises ApiError with ``status`` for a value that is not a number, also for a number as text, and
-    with 400 for a number that is too large for a float64: Ollama cannot decode that JSON."""
+    Raises ApiError with ``status`` for a ``stop`` that is not a list of texts and for a number option
+    whose value is not a number, also for a number as text. A number that is too large for a float64
+    raises it with 400: Ollama cannot decode that JSON."""
     checked = dict(options)
     for option, value in options.items():
         name = option.lower().strip()
-        if value is None or name not in NUMBER_OPTIONS:
+        if value is None:
+            continue
+        if name == "stop":
+            if not isinstance(value, list):
+                raise ApiError(status, 'option "stop" must be of type array', type="invalid_request_error", param=name)
+            if not all(isinstance(text, str) for text in value):
+                raise ApiError(status, 'option "stop" must be of an array of strings', type="invalid_request_error", param=name)
+        if name not in NUMBER_OPTIONS:
             continue
         kind = NUMBER_OPTIONS[name]
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -263,11 +271,11 @@ def _modelfile_number(model_name, key, value):
 
 def get_model_full_options(model_name: str, models_path: str = "models", request_options: dict = None) -> dict:
     """The configured defaults, overridden by the Modelfile and then by the request. An empty value
-    overrides nothing.
+    overrides nothing, but an empty ``stop`` list does.
 
-    The keys are lower case. The values from the Modelfile and the request are strings.
-    check_number_options checks the options of a request. A wrong number in the Modelfile raises
-    ApiError 500, but not if the request has a value for this option. Each
+    The keys are lower case. The values from the Modelfile and the request are strings, but ``stop`` is
+    a list of texts. A STOP line is one text. check_options checks the options of a request. A wrong
+    number in the Modelfile raises ApiError 500, but not if the request has a value for this option. Each
     Modelfile key with a value becomes an option, also FROM. num_predict becomes max_new_tokens,
     the name in the RKLLM runtime. A NUM_PREDICT line wins over a MAX_NEW_TOKENS line at each place,
     because it is the name of Ollama (docs/modelfile.mdx)."""
@@ -293,14 +301,17 @@ def get_model_full_options(model_name: str, models_path: str = "models", request
                 if option.lower().strip() == "num_predict":
                     option = "max_new_tokens"
                 
-                request[option.lower().strip()] = str(value).strip()
+                option = option.lower().strip()
+                request[option] = value if option == "stop" else str(value).strip()
 
     lines = _modelfile_lines(model_name, models_path)
     if "num_predict" in lines:
         lines["max_new_tokens"] = lines.pop("num_predict")
     for option, (key, value) in lines.items():
         if option not in request:
-            default_options[option] = _modelfile_number(model_name, key, value) if option in NUMBER_OPTIONS else value
+            if option in NUMBER_OPTIONS:
+                value = _modelfile_number(model_name, key, value)
+            default_options[option] = [value] if option == "stop" else value
 
     default_options.update(request)
     return default_options

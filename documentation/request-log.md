@@ -15,20 +15,21 @@ Only categories, numbers and the model name are logged. Prompt text, answer text
 |---|---|
 | `finished` | the worker finished the answer. A request without text (an embed request on `/api`, `/api/generate` and `/v1/completions` without `prompt`, `/api/chat` without `messages`) only loads the model and ends with `tokens=0` |
 | `token limit` | the answer was cut by `max_new_tokens` (the limit of the request or the Modelfile, or the free context if that is smaller or if there is no limit), and its `done_reason` or `finish_reason` is `length`. The worker reports no finish reason, and on RK3588 (rkllm 1.3.x) the runtime counts one token less than the limit at a cut (limits 6, 8, 12, 16 gave 5, 7, 11, 15), so this is `tokens >= max_new_tokens - 1`; a model that ends by itself on exactly that count looks the same |
+| `stop text` | the answer reached a text of `stop` (the request) or `STOP` (the Modelfile), and rkllama aborted the run. Its `done_reason` or `finish_reason` is `stop` |
 | `client gone` | the client closed its connection before the answer was complete. A non-stream chat or completion request and an embed request of an rkllm model show it too: the server checks the client socket while it waits for the worker (it needs the built-in werkzeug server). `.gguf` requests are never checked. `tokens` is what was read so far. For an embed request, it is the input tokens of the texts that were embedded before the server saw the drop |
 | `aborted` | the worker reported empty stats although this request did not time out. A request's timeout aborts only its own run (issue #37), so this is not expected; an unverified possible cause is a run that reports all-zero stats by itself (e.g. a prompt-cache hit) |
 | `timed out` | no worker message within `max_seconds_waiting_worker_response`. `tokens` is what was read before the timeout: the answer tokens of a generate or chat, or the input tokens of the entries an embed request had already embedded; `0` when nothing was read. The timeout itself is never counted |
 | `worker dead` | the worker process exited or closed the pipe without a result |
 | `error` | anything else: the worker reported an error, the model directory does not exist or has no model file (HTTP 404), the model could not be loaded (HTTP 500/503), the prompt was longer than the context (HTTP 400), an embed request that the context has no room for or that `truncate` does not allow to cut (HTTP 400), `dimensions` of an embed request was above the length of the vector (HTTP 400), a vector with NaN or Inf (HTTP 400, on `/api/embeddings` HTTP 500), an exception in the load or in the handler |
 
-After `tokens`, the end line of a chat or generate request has four more fields from the worker's own stats:
+After `tokens`, the end line of a chat or generate request has four more fields from the worker's own stats. For the outcome `stop text`, rkllama counted and measured them itself:
 
-- `prompt_tokens`: the tokens of the prompt that the runtime evaluated in `prompt_ms`, without those from the prompt cache. For a request without images, the `prompt_eval_count` and `usage.prompt_tokens` of the answer count the cached tokens too. If the runtime evaluated only one token, it reports `0`.
-- `prompt_ms`: the time for the prompt.
+- `prompt_tokens`: the tokens of the prompt that the runtime evaluated in `prompt_ms`, without those from the prompt cache. For a request without images, the `prompt_eval_count` and `usage.prompt_tokens` of the answer count the cached tokens too. If the runtime evaluated only one token, it reports `0`. For the outcome `stop text` it is `-` (not known).
+- `prompt_ms`: the time for the prompt. For the outcome `stop text`, it includes the wait in the queue.
 - `answer_ms`: the time for the answer tokens.
 - `tokens_per_second`: `tokens` divided by the answer time, or `-` if the runtime reported no answer time.
 
-The fields are absent if the worker sent no stats (an error, a timeout, a client that left, an aborted run), if the request only loaded the model, and on embed requests. `duration_ms` is the whole request, with the load of the model and the wait in the queue.
+The fields are absent if the worker sent no stats (an error, a timeout, a client that left, the outcome `aborted`), if the request only loaded the model, and on embed requests. `duration_ms` is the whole request, with the load of the model and the wait in the queue.
 
 `tokens=-` means that the count is not known, for example if the model could not be loaded or the worker of a chat request died before the first token. An embed request that fails in or after a run shows the input tokens of the texts that were embedded, `0` if none.
 
@@ -53,7 +54,7 @@ This example is a stream whose client left after 12 tokens. The server aborts th
 
 A worker handles one task at a time, so every worker line between `run started` and `run ended` of an id belongs to that request. If the worker dies, the request also logs `request <id> worker exited exitcode=<n>`.
 
-A request that timed out (or whose client left) while its task was still queued is not run: the worker logs `request <id> run skipped outcome=aborted` (or `outcome=client gone`) instead of `run started` / `run ended`. The worker's `run ended outcome=aborted` means that the request's own reader aborted the run. The reader does this on a timeout, after its client left, or when rkllama's own code failed in a stream (an exception in the stream, or a failure of the `/v1` converter). The request's end line then says `timed out`, `client gone` or `error`.
+A request that timed out (or whose client left) while its task was still queued is not run: the worker logs `request <id> run skipped outcome=aborted` (or `outcome=client gone`) instead of `run started` / `run ended`. The worker's `run ended outcome=aborted` means that the request's own reader aborted the run. The reader does this on a timeout, after its client left, after a stop text, or when rkllama's own code failed in a stream (an exception in the stream, or a failure of the `/v1` converter). The request's end line then says `timed out`, `client gone`, `stop text` or `error`. After a stop text, the worker logs the same lines as in the example above, also the WARNING about a client that disconnected, although the client got its answer.
 
 ## Model lifecycle
 

@@ -7,7 +7,8 @@ start line and at most one end line, with the same short random id:
     request 3fa9c21e end outcome=finished duration_ms=1840 tokens=57 prompt_tokens=214 prompt_ms=310 answer_ms=1420 tokens_per_second=40.14
 
 The fields after ``tokens`` are there only for a chat or generate run whose worker reported stats
-that are not all zero.
+that are not all zero, and for a run that a stop text ended. StopTextPipe measures the fields of
+such a run, and its ``prompt_tokens`` is ``-``.
 The ``request <id>`` lines of the worker and the worker manager carry the same id.
 
 This module logs only categories, numbers and the model name: never prompt text, response text,
@@ -28,6 +29,7 @@ FINISHED = "finished"
 TOKEN_LIMIT = "token limit"
 CLIENT_GONE = "client gone"
 ABORTED = "aborted"
+STOP_TEXT = "stop text"
 TIMED_OUT = "timed out"          # no worker message within max_seconds_waiting_worker_response, also in mid-answer
 WORKER_DEAD = "worker dead"      # the worker process exited or closed the pipe without a result
 ERROR = "error"
@@ -58,8 +60,11 @@ def hit_token_limit(options, token_count):
 def outcome_of_final_stats(options, prompt_token_count, token_count, prompt_eval, eval_time):
     """The outcome for the final message of a run that was not reported as an error.
 
+    ``prompt_token_count`` is None only if a stop text ended the answer (StopTextPipe).
     All-zero stats are the worker's report of an aborted run (run_rkllm_worker). Only the reader
     of the request can abort it, and that reader stops reading, so ABORTED here is unexpected."""
+    if prompt_token_count is None:
+        return STOP_TEXT
     if not any((prompt_token_count, token_count, prompt_eval, eval_time)):
         return ABORTED
     if hit_token_limit(options, token_count):
@@ -102,12 +107,12 @@ class RequestTrace:
 
     def set_stats(self, prompt_tokens, tokens, prompt_ns, answer_ns):
         """The all-zero stats of an aborted run say nothing about its speed, so the end line has
-        only ``tokens`` of them."""
+        only ``tokens`` of them. A ``prompt_tokens`` of None is not known."""
         self.tokens = tokens
         if not any((prompt_tokens, tokens, prompt_ns, answer_ns)):
             return
         per_second = f"{(tokens or 0) * 1e9 / answer_ns:.2f}" if answer_ns else "-"
-        self.speed = (f" prompt_tokens={prompt_tokens or 0} prompt_ms={(prompt_ns or 0) // 1_000_000}"
+        self.speed = (f" prompt_tokens={'-' if prompt_tokens is None else prompt_tokens} prompt_ms={(prompt_ns or 0) // 1_000_000}"
                       f" answer_ms={(answer_ns or 0) // 1_000_000} tokens_per_second={per_second}")
 
     def end(self, outcome=None):

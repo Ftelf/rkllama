@@ -20,7 +20,7 @@ from rkllama.api.format_utils import strtobool, _strict_json_loads, openai_to_ol
 from rkllama.api.json_schema import check_schema
 from rkllama.api.model_utils import (
     extract_model_details, 
-    read_modelfile, get_property_modelfile, check_number_options, get_model_full_options, NUMBER_OPTIONS, modelfile_context_length, modelfile_value_error, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, get_encoder_model_path, leaves_model_dir, rkllm_file,
+    read_modelfile, get_property_modelfile, check_options, get_model_full_options, NUMBER_OPTIONS, modelfile_context_length, modelfile_value_error, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, get_encoder_model_path, leaves_model_dir, rkllm_file,
     unparsed_modelfile_lines, get_rknn_onnx_files_from_model, model_digest
 )
 from rkllama.api.parsers import derived_parser_name
@@ -1199,7 +1199,7 @@ def _model_options(model_name, options):
     type answers 500 on /api, as in Ollama (server/routes.go, scheduleRunner and scheduleError). On /v1
     it answers 400, because the fields there have a type (Ollama openai/openai.go,
     ChatCompletionRequest)."""
-    options = check_number_options(options, 400 if protocol_of(request.path) == OPENAI else 500)
+    options = check_options(options, 400 if protocol_of(request.path) == OPENAI else 500)
     return get_model_full_options(model_name, rkllama.config.get_path("models"), options)
 
 
@@ -1219,6 +1219,21 @@ def _check_token_limits(data, *fields):
         value = data.get(field)
         if value is not None and (type(value) is not int or not -2 ** 63 <= value < 2 ** 63):
             raise ApiError(400, f'option "{field}" must be of type integer', type="invalid_request_error", param=field)
+
+
+def _go_type(value):
+    """The type of a JSON value, but not of a text, as Go's %T prints it."""
+    return {type(None): "<nil>", bool: "bool", list: "[]interface {}", dict: "map[string]interface {}"}.get(
+        type(value), "float64")
+
+
+def _check_stop_texts(data):
+    """Raise ApiError 400 for a `stop` list of /v1/completions with an item that is not a text (Ollama
+    openai/openai.go, FromCompleteRequest). /v1/chat/completions skips such an item."""
+    stop = data.get("stop")
+    for text in stop if isinstance(stop, list) else []:
+        if not isinstance(text, str):
+            raise ApiError(400, f"invalid type for 'stop' field: {_go_type(text)}", type="invalid_request_error", param="stop")
 
 
 def _has_no_prompt(data):
@@ -1930,6 +1945,7 @@ def _completions_to_rkllm(data, model_name):
     stream = _request_stream(data, default=False)
     include_usage = _include_usage(data)
     _check_token_limits(data, "max_tokens")
+    _check_stop_texts(data)
     data = openai_to_ollama_generate_request(data)
     data['suffix'] = suffix
     return Exchange(data, stream=stream,
@@ -1975,8 +1991,7 @@ def _chat_completions_to_rkllm(data, model_name):
         content = message.get('content')
         if not isinstance(content, (str, list, dict)):
             if message.get('tool_calls') is None:
-                kind = {type(None): "<nil>", bool: "bool"}.get(type(content), "float64")
-                raise ApiError(400, f"invalid message content type: {kind}", type="invalid_request_error", param="messages")
+                raise ApiError(400, f"invalid message content type: {_go_type(content)}", type="invalid_request_error", param="messages")
             message['content'] = ""
     _parse_tool_call_arguments(messages)
     think = _think_from_reasoning(data)

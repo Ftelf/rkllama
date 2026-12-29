@@ -11,7 +11,7 @@ import shutil
 import socket
 import tempfile
 import rkllama.api.variables as variables
-from .worker import worker_error_message, WORKER_TASK_ERROR
+from .worker import worker_error_message, WORKER_TASK_ERROR, WORKER_TASK_FINISHED
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 from transformers.utils import cached_file
 from flask import jsonify, Response
@@ -20,7 +20,7 @@ from .model_utils import get_property_modelfile, context_length_from_options, pr
 from .worker import ModelSlotsBusy
 from .parsers import GenericParser, new_answer_parser, log_parser_selection, ParserError
 from .errors import ApiError, OLLAMA, INTERNAL_ERROR_MESSAGE
-from .request_log import (RequestTrace, NULL_TRACE, traced_stream, outcome_of_final_stats, done_reason_of,
+from .request_log import (RequestTrace, NULL_TRACE, traced_stream, outcome_of_final_stats, done_reason_of, hit_token_limit,
                           TIMED_OUT, WORKER_DEAD, ERROR, FINISHED, CLIENT_GONE)
 import rkllama.config
 
@@ -184,6 +184,71 @@ PREFILL_DROP_UNLOAD_REASON = "prefill drop"
 _prefill_drop = contextvars.ContextVar("prefill_drop", default=None)
 
 
+class StopTextPipe:
+    """The request pipe of an answer that ends before the first of the texts ``stops``, as llama.cpp
+    b12973, tools/server/server-context.cpp, process_token.
+
+    While the end of the text can still become a stop text, recv() holds back all text that it has not
+    given yet, and gives "" for the token. The held text comes with a later token or before the final
+    message. It is dropped if the token limit cut the answer or if the run failed.
+
+    After a match, the run is aborted, and recv() gives a final message with the tokens and the times
+    that this object measured. Its prompt count is None, because an aborted run reports only zeros."""
+
+    def __init__(self, pipe, stops, options, request_id):
+        self._pipe = pipe
+        self._request_id = request_id
+        self._stops = stops
+        self._options = options
+        self._held = ""
+        self._final = None
+        self._tokens = 0
+        self._started = self._first_token = time.monotonic_ns()
+
+    def __getattr__(self, name):
+        return getattr(self._pipe, name)
+
+    def poll(self, timeout=0.0):
+        return self._final is not None or self._pipe.poll(timeout)
+
+    def recv(self):
+        if self._final is not None:
+            return self._final
+        message = self._pipe.recv()
+        if worker_error_message(message) is not None:
+            return message
+        if isinstance(message, tuple):
+            if not self._held:
+                return message
+            if hit_token_limit(self._options, message[2]):
+                logger.info(f"request {self._request_id}: the answer ends with the start of a stop text, which is not sent")
+                return message
+            self._final = message
+            return self._held
+
+        if not self._tokens:
+            self._first_token = time.monotonic_ns()
+        self._tokens += 1
+        text = self._held + message
+        matches = [text.index(stop) for stop in self._stops if stop in text]
+        if matches:
+            self._pipe.request_abort()
+            self._final = (WORKER_TASK_FINISHED, None, self._tokens, self._first_token - self._started,
+                           time.monotonic_ns() - self._first_token)
+            return text[:min(matches)]
+        if any(text.endswith(stop[:length]) for stop in self._stops for length in range(1, len(stop))):
+            self._held = text
+            return ""
+        self._held = ""
+        return text
+
+
+def with_stop_texts(parent_pipe, options, request_id):
+    """``parent_pipe``, in a StopTextPipe if the ``stop`` option has a text that is not empty."""
+    stops = [stop for stop in (options or {}).get("stop", []) if stop]
+    return StopTextPipe(parent_pipe, stops, options, request_id) if stops else parent_pipe
+
+
 def prompt_tokens_of(final_prompt, images):
     """The token count of a chat or generate prompt. None for a request with images, because its
     final_prompt is a text and not a list of tokens."""
@@ -192,10 +257,13 @@ def prompt_tokens_of(final_prompt, images):
 
 def prompt_counts(final_prompt, images, evaluated):
     """The metrics of the prompt of a chat or generate answer. ``evaluated`` is the token count of the
-    runtime, without the tokens from the prompt cache. It is the only count of a request with images."""
+    runtime, without the tokens from the prompt cache, or None if it is not known. It is the only count of
+    a request with images."""
     length = prompt_tokens_of(final_prompt, images)
     if length is None:
         return {"prompt_tokens": evaluated}
+    if evaluated is None:
+        return {"prompt_tokens": length}
     # RKLLM runtime 1.3.1 reports 0 if it evaluated one token
     return {"prompt_tokens": length, "cached_prompt_tokens": max(length - max(evaluated, 1), 0)}
 
@@ -926,6 +994,7 @@ class ChatEndpointHandler(EndpointHandler):
             parent_pipe = variables.worker_manager_rkllm.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
         else:
             parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
+        parent_pipe = with_stop_texts(parent_pipe, options, trace.id)
         
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
@@ -1046,6 +1115,7 @@ class ChatEndpointHandler(EndpointHandler):
             parent_pipe = variables.worker_manager_rkllm.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
         else:
             parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
+        parent_pipe = with_stop_texts(parent_pipe, options, trace.id)
 
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
@@ -1246,6 +1316,7 @@ class GenerateEndpointHandler(EndpointHandler):
             parent_pipe = variables.worker_manager_rkllm.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
         else:
             parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
+        parent_pipe = with_stop_texts(parent_pipe, options, trace.id)
         
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
@@ -1308,6 +1379,10 @@ class GenerateEndpointHandler(EndpointHandler):
                 if not thread_finished:
                     count += 1
                     trace.tokens = count
+                    # StopTextPipe holds the token back. An empty text gives no chunk (Ollama
+                    # llm/llama_server.go, Completion)
+                    if not token:
+                        continue
 
                     thinking_text = ""
                     if answer_parser is not None:
@@ -1373,6 +1448,7 @@ class GenerateEndpointHandler(EndpointHandler):
             parent_pipe = variables.worker_manager_rkllm.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
         else:
             parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
+        parent_pipe = with_stop_texts(parent_pipe, options, trace.id)
         
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
