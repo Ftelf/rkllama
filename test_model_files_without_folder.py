@@ -1,4 +1,5 @@
 import json
+import threading
 import types
 
 import pytest
@@ -24,7 +25,13 @@ def _list(server, monkeypatch):
     return status, sorted(json.loads(response.response)["models"])
 
 
-def _start(server, monkeypatch):
+def _join_cleanup():
+    for thread in threading.enumerate():
+        if thread.name == "part-file-cleanup":
+            thread.join(10)
+
+
+def _start(server, monkeypatch, at_run=_join_cleanup):
     """Run main() of the server up to app.run, and return the warnings that it logged before."""
     import rkllama.config
     warnings = []
@@ -36,7 +43,7 @@ def _start(server, monkeypatch):
     monkeypatch.setattr(rkllama.config, "get", lambda section, key, default=None: settings.get(key, default))
     monkeypatch.setattr(server.os, "getuid", lambda: 1000)
     monkeypatch.setattr(server.logger, "warning", lambda message: warnings.append(message))
-    monkeypatch.setattr(server, "app", types.SimpleNamespace(run=lambda **kwargs: runs.append(list(warnings))))
+    monkeypatch.setattr(server, "app", types.SimpleNamespace(run=lambda **kwargs: (at_run(), runs.append(list(warnings)))))
     server.main()
     [before_run] = runs
     assert warnings == before_run

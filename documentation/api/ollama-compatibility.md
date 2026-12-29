@@ -203,6 +203,7 @@ The answer has the shape of Ollama (`docs/api.md`, "Pull a Model"): one JSON obj
 - An error before the download starts answers `{"error": "..."}` with a status. **HTTP 400**: a wrong body, a name of the Ollama registry, an invalid path or an invalid local name. **HTTP 404**: the repository or the file does not exist at Hugging Face, or is not accessible. **HTTP 500**: any other error.
 - An error during the download is a last line `{"error": "..."}`. With `"stream": false` it is an **HTTP 500**.
 - After an error or a disconnect of the client, an existing model with the same name is unchanged. A new pull starts from the beginning, but Ollama continues a cancelled pull.
+- If the server stops during a pull, the unfinished file stays in the model directory. As in Ollama, the server removes unfinished files at its start, if they did not change for one hour. After a restart within one hour, the file stays until a later start. The log names each removed file.
 - With `"stream": false`, a disconnect also stops the download (**HTTP 499**).
 - A successful pull replaces a file with the same name and writes a new Modelfile with the defaults of the configuration. Other files of the model directory stay. A model directory with two `.gguf` files loads only one of them, so delete the old model first if the new file has another name. If the pull puts an `.rkllm` file into the directory of a `.gguf` model, the `.rkllm` file wins. If the model is loaded, the next request waits for its running requests, unloads it and loads the `.rkllm` file.
 

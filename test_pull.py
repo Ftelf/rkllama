@@ -2,13 +2,16 @@
 import http.server
 import json
 import logging
+import os
 import sys
 import threading
+import time
 
 import pytest
 
 from test_client_cli_errors import _exit_code, client  # noqa: F401 (fixture)
 from test_gguf_proxy_busy import FakeRequest
+from test_model_files_without_folder import _start
 from test_model_path_containment import (_fill_disk, _snapshot_with_content, manager, server, tree)  # noqa: F401 (fixtures)
 
 SIGNED_URL = "https://cdn.example/f.rkllm?X-Amz-Signature=secret"
@@ -508,3 +511,86 @@ def test_the_debug_log_of_a_pull_has_no_credential(server, monkeypatch, hub_with
     [line] = [r.getMessage() for r in caplog.records if "pull request" in r.getMessage()]
     assert "o/r/f.rkllm/m" in line and "'password'" in line and "'username'" in line
     assert "marked" not in caplog.text and "secret" not in caplog.text
+
+
+HEX = "0123456789abcdef"
+
+
+def _age(path, seconds):
+    os.utime(path, (time.time() - seconds,) * 2)
+
+
+def test_the_start_removes_what_a_stopped_server_left(server, monkeypatch, caplog, hub, models, tmp_path):
+    caplog.set_level(logging.INFO)
+    stopped = _api_pull(server, monkeypatch).response
+    for _ in range(5):
+        next(stopped)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (models / "linked").symlink_to(elsewhere)
+    parts = [*(models / "m").iterdir(), *(type(models)(server._write_modelfile_part(str(folder), "x"))
+                                          for folder in (models / "good", models / "linked"))]
+    assert len(parts) == 3
+    for part in parts:
+        _age(part, 3601)
+    _start(server, monkeypatch)
+    assert not [part for part in parts if part.exists()]
+    assert all(str(part) in caplog.text for part in parts)
+
+
+def test_the_start_keeps_each_other_file(server, monkeypatch, models, tmp_path):
+    names = [f"{HEX}.part.txt", f"{HEX}0.part", f"{HEX[1:]}.part", f"{'A' * 16}.part", f"{HEX}.part.part",
+             f"{HEX}.other.part", "Modelfile.part", "model.part", "f.rkllm.part", "Modelfile", "f.rkllm"]
+    (models / "good" / "sub").mkdir()
+    old = [models / f"{HEX}.part", models / "good" / "sub" / f"{HEX}.part", *(models / "good" / n for n in names)]
+    new = [models / "good" / f"{HEX}.part", models / "good" / f"{HEX}.Modelfile.part"]
+    for path in old + new:
+        path.write_text("x")
+        _age(path, 86400 if path in old else 3500)
+    before = _snapshot_with_content(tmp_path)
+    _start(server, monkeypatch)
+    assert _snapshot_with_content(tmp_path) == before
+
+
+def test_the_start_does_not_wait_for_the_cleanup(server, monkeypatch, models):
+    serving, done, released, daemon = threading.Event(), threading.Event(), [], []
+
+    def cleanup_that_hangs():
+        daemon.append(threading.current_thread().daemon)
+        released.append(serving.wait(10))
+        done.set()
+
+    monkeypatch.setattr(server, "_remove_old_part_files", cleanup_that_hangs)
+    _start(server, monkeypatch, at_run=serving.set)
+    assert done.wait(10) and released == [True] and daemon == [True]
+
+
+def test_an_error_in_one_place_does_not_stop_the_cleanup(server, monkeypatch, models):
+    # unlink() refuses a folder, also for root
+    not_removable, removable = models / "b" / f"{HEX}.part", models / "c" / f"{HEX}.part"
+    not_removable.mkdir(parents=True)
+    for folder in (models / "a", removable.parent):
+        folder.mkdir()
+    removable.write_text("x")
+    for part in (not_removable, removable):
+        _age(part, 7200)
+    listdir = os.listdir
+
+    def sorted_or_error(path):
+        if os.fspath(path) == str(models / "a"):
+            raise OSError(5, "Input/output error", str(path))
+        return sorted(listdir(path))
+
+    monkeypatch.setattr(server.os, "listdir", sorted_or_error)
+    not_searched, not_removed = _start(server, monkeypatch)
+    assert str(models / "a") in not_searched and "Input/output error" in not_searched
+    assert str(not_removable) in not_removed
+    assert not_removable.exists() and not removable.exists()
+
+
+def test_a_pull_removes_no_unfinished_file_of_another_one(server, monkeypatch, hub, old_model):
+    part = old_model / f"{HEX}.part"
+    part.write_text("x")
+    _age(part, 7200)
+    list(_api_pull(server, monkeypatch).response)
+    assert part.read_text() == "x"
