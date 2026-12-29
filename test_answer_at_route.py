@@ -134,7 +134,7 @@ GOLDEN = {
     'chat-ollama-complete': (200, (
         b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", '
         b'"message": {"role": "assistant", "content": "ab"}, "done_reason": "stop", "done": true, '
-        b'"total_duration": 0, "load_duration": 0, "prompt_eval_count": 7, '
+        b'"total_duration": 0, "load_duration": 0, "prompt_eval_count": 3, "prompt_eval_cached_count": 0, '
         b'"prompt_eval_duration": 10, "eval_count": 5, "eval_duration": 20}'
     ), None),
     'chat-ollama-stream': (200, (
@@ -144,7 +144,7 @@ GOLDEN = {
         b'"message": {"role": "assistant", "content": "b"}, "done": false}\n'
         b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", '
         b'"message": {"role": "assistant", "content": ""}, "done": true, "done_reason": "stop", '
-        b'"total_duration": 0, "load_duration": 0, "prompt_eval_count": 7, '
+        b'"total_duration": 0, "load_duration": 0, "prompt_eval_count": 3, "prompt_eval_cached_count": 0, '
         b'"prompt_eval_duration": 10, "eval_count": 5, "eval_duration": 20}\n'
     ), {'content_type': 'application/x-ndjson'}),
     'chat-openai-complete': (200, (
@@ -152,7 +152,8 @@ GOLDEN = {
         b'"created": 1700000000, "model": "qwen-test", "system_fingerprint": "fp_ollama", '
         b'"choices": [{"index": 0, '
         b'"message": {"role": "assistant", "content": "ab"}, "finish_reason": "stop"}], '
-        b'"usage": {"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 12}}'
+        b'"usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8, '
+        b'"prompt_tokens_details": {"cached_tokens": 0}}}'
     ), None),
     'chat-openai-stream': (200, (
         b'data: {"id": "chatcmpl-00000000000000000000000000000000", "object": "chat.completion.chunk", '
@@ -176,7 +177,8 @@ GOLDEN = {
     'generate-ollama-complete': (200, (
         b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", "response": "ab", '
         b'"done_reason": "stop", "done": true, "total_duration": 0, "load_duration": 0, '
-        b'"prompt_eval_count": 7, "prompt_eval_duration": 10, "eval_count": 5, "eval_duration": 20, '
+        b'"prompt_eval_count": 3, "prompt_eval_cached_count": 0, "prompt_eval_duration": 10, '
+        b'"eval_count": 5, "eval_duration": 20, '
         b'"context": []}'
     ), None),
     'generate-ollama-stream': (200, (
@@ -186,14 +188,15 @@ GOLDEN = {
         b'"done": false}\n'
         b'{"model": "qwen-test", "created_at": "2026-01-02T03:04:05.678901Z", "response": "", '
         b'"done": true, "done_reason": "stop", "total_duration": 0, "load_duration": 0, '
-        b'"prompt_eval_count": 7, "prompt_eval_duration": 10, "eval_count": 5, "eval_duration": 20}\n'
+        b'"prompt_eval_count": 3, "prompt_eval_cached_count": 0, "prompt_eval_duration": 10, '
+        b'"eval_count": 5, "eval_duration": 20}\n'
     ), {'content_type': 'application/x-ndjson'}),
     'generate-openai-complete': (200, (
         b'{"id": "cmpl-00000000000000000000000000000000", "object": "text_completion", '
         b'"created": 1700000000, "model": "qwen-test", "system_fingerprint": "fp_ollama", '
         b'"choices": [{"text": "ab", "index": 0, '
-        b'"logprobs": null, "finish_reason": "stop"}], "usage": {"prompt_tokens": 7, '
-        b'"completion_tokens": 5, "total_tokens": 12}}'
+        b'"logprobs": null, "finish_reason": "stop"}], "usage": {"prompt_tokens": 3, '
+        b'"completion_tokens": 5, "total_tokens": 8, "prompt_tokens_details": {"cached_tokens": 0}}}'
     ), None),
     'generate-openai-stream': (200, (
         b'data: {"id": "cmpl-00000000000000000000000000000000", "object": "text_completion", '

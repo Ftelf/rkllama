@@ -405,15 +405,18 @@ def _openai_tool_calls(tool_calls):
 
 
 def _openai_usage(ollama_answer):
-    """The usage of a /v1 answer (Ollama openai/openai.go, ToUsage and ToUsageGenerate), without the
-    optional prompt_tokens_details. A missing count is 0."""
+    """The usage of a /v1 answer (Ollama openai/openai.go, ToUsage and ToUsageGenerate). A missing
+    cached count gives no prompt_tokens_details, and any other missing count is 0."""
     prompt_tokens = ollama_answer.get("prompt_eval_count", 0)
     completion_tokens = ollama_answer.get("eval_count", 0)
-    return {
+    usage = {
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": prompt_tokens + completion_tokens
     }
+    if "prompt_eval_cached_count" in ollama_answer:
+        usage["prompt_tokens_details"] = {"cached_tokens": ollama_answer["prompt_eval_cached_count"]}
+    return usage
 
 
 def _openai_timings(ollama_answer):

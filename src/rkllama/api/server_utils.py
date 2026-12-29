@@ -190,6 +190,16 @@ def prompt_tokens_of(final_prompt, images):
     return None if images else len(final_prompt)
 
 
+def prompt_counts(final_prompt, images, evaluated):
+    """The metrics of the prompt of a chat or generate answer. ``evaluated`` is the token count of the
+    runtime, without the tokens from the prompt cache. It is the only count of a request with images."""
+    length = prompt_tokens_of(final_prompt, images)
+    if length is None:
+        return {"prompt_tokens": evaluated}
+    # RKLLM runtime 1.3.1 reports 0 if it evaluated one token
+    return {"prompt_tokens": length, "cached_prompt_tokens": max(length - max(evaluated, 1), 0)}
+
+
 def note_prefill_drop(parent_pipe, prompt_tokens):
     """For a client that left before the first answer token: ask _with_loaded_model to kill the worker
     of the request, if the prompt has at least ``prefill_drop_kill_min_tokens`` tokens (0 turns it
@@ -792,6 +802,7 @@ class ChatEndpointHandler(EndpointHandler):
                     "total_duration": metrics.get("total", 0)  if metrics.get("total", 0) is not None else 0,
                     "load_duration": metrics.get("load", 0)  if metrics.get("load", 0) is not None else 0,
                     "prompt_eval_count": metrics.get("prompt_tokens", 0) if metrics.get("prompt_tokens", 0) is not None else 0,
+                    **({"prompt_eval_cached_count": metrics["cached_prompt_tokens"]} if "cached_prompt_tokens" in metrics else {}),
                     "prompt_eval_duration": metrics.get("prompt_eval", 0) if metrics.get("prompt_eval", 0) is not None else 0,
                     "eval_count": metrics.get("token_count", 0) if metrics.get("token_count", 0) is not None else 0,
                     "eval_duration": metrics.get("eval", 0) if metrics.get("eval", 0) is not None else 0
@@ -814,6 +825,7 @@ class ChatEndpointHandler(EndpointHandler):
             "total_duration": metrics.get("total", 0)  if metrics.get("total", 0) is not None else 0,
             "load_duration": metrics.get("load", 0)  if metrics.get("load", 0) is not None else 0,
             "prompt_eval_count": metrics.get("prompt_tokens", 0) if metrics.get("prompt_tokens", 0) is not None else 0,
+            **({"prompt_eval_cached_count": metrics["cached_prompt_tokens"]} if "cached_prompt_tokens" in metrics else {}),
             "prompt_eval_duration": metrics.get("prompt_eval", 0) if metrics.get("prompt_eval", 0) is not None else 0,
             "eval_count": metrics.get("token_count", 0) if metrics.get("token_count", 0) is not None else 0,
             "eval_duration": metrics.get("eval", 0) if metrics.get("eval", 0) is not None else 0
@@ -996,7 +1008,7 @@ class ChatEndpointHandler(EndpointHandler):
                         yield f"{json.dumps(cls.format_streaming_chunk(model_name, rest))}\n"
 
                     metrics = cls.calculate_durations(trace)
-                    metrics["prompt_tokens"] = prompt_token_count
+                    metrics.update(prompt_counts(final_prompt, images, prompt_token_count))
                     metrics["token_count"] = token_count
                     metrics["prompt_eval"] = prompt_eval 
                     metrics["eval"] = eval
@@ -1081,7 +1093,7 @@ class ChatEndpointHandler(EndpointHandler):
         complete_text += answer_parser.finish()
         log_unsent(answer_parser, model_name, trace)
         metrics = cls.calculate_durations(trace)
-        metrics["prompt_tokens"] = prompt_token_count
+        metrics.update(prompt_counts(final_prompt, images, prompt_token_count))
         metrics["token_count"] = token_count
         metrics["prompt_eval"] = prompt_eval 
         metrics["eval"] = eval
@@ -1119,6 +1131,7 @@ class GenerateEndpointHandler(EndpointHandler):
                     "total_duration": metrics.get("total", 0)  if metrics.get("total", 0) is not None else 0,
                     "load_duration": metrics.get("load", 0)  if metrics.get("load", 0) is not None else 0,
                     "prompt_eval_count": metrics.get("prompt_tokens", 0) if metrics.get("prompt_tokens", 0) is not None else 0,
+                    **({"prompt_eval_cached_count": metrics["cached_prompt_tokens"]} if "cached_prompt_tokens" in metrics else {}),
                     "prompt_eval_duration": metrics.get("prompt_eval", 0) if metrics.get("prompt_eval", 0) is not None else 0,
                     "eval_count": metrics.get("token_count", 0) if metrics.get("token_count", 0) is not None else 0,
                     "eval_duration": metrics.get("eval", 0) if metrics.get("eval", 0) is not None else 0
@@ -1140,6 +1153,7 @@ class GenerateEndpointHandler(EndpointHandler):
             "total_duration": metrics.get("total", 0)  if metrics.get("total", 0) is not None else 0,
             "load_duration": metrics.get("load", 0)  if metrics.get("load", 0) is not None else 0,
             "prompt_eval_count": metrics.get("prompt_tokens", 0) if metrics.get("prompt_tokens", 0) is not None else 0,
+            **({"prompt_eval_cached_count": metrics["cached_prompt_tokens"]} if "cached_prompt_tokens" in metrics else {}),
             "prompt_eval_duration": metrics.get("prompt_eval", 0) if metrics.get("prompt_eval", 0) is not None else 0,
             "eval_count": metrics.get("token_count", 0) if metrics.get("token_count", 0) is not None else 0,
             "eval_duration": metrics.get("eval", 0) if metrics.get("eval", 0) is not None else 0,
@@ -1319,7 +1333,7 @@ class GenerateEndpointHandler(EndpointHandler):
                     log_unsent(answer_parser, model_name, trace)
                     
                     metrics = cls.calculate_durations(trace)
-                    metrics["prompt_tokens"] = prompt_token_count
+                    metrics.update(prompt_counts(final_prompt, images, prompt_token_count))
                     metrics["token_count"] = token_count
                     metrics["prompt_eval"] = prompt_eval 
                     metrics["eval"] = eval
@@ -1411,7 +1425,7 @@ class GenerateEndpointHandler(EndpointHandler):
         
         log_unsent(answer_parser, model_name, trace)
         metrics = cls.calculate_durations(trace)
-        metrics["prompt_tokens"] = prompt_token_count
+        metrics.update(prompt_counts(final_prompt, images, prompt_token_count))
         metrics["token_count"] = token_count
         metrics["prompt_eval"] = prompt_eval 
         metrics["eval"] = eval

@@ -610,9 +610,11 @@ For a `.gguf` model, llama-server decides. The exception is a `/v1/completions` 
 
 For an `.rkllm` model, the usage follows Ollama (`openai/openai.go`, `Usage`, `ToTimings`; `middleware/openai.go`, `ChatWriter`, `CompleteWriter`):
 
-- `usage` has only `prompt_tokens`, `completion_tokens` and `total_tokens`. A non-stream answer always has it, without speed values.
-- A stream sends the usage only if the request has `"stream_options": {"include_usage": true}`. One more chunk then comes before `data: [DONE]`. It has an empty `choices` list, the `usage` and a `timings` object with the times and speeds, for example `prompt_ms` and `predicted_per_second`. A run without counts and times has no `timings`.
-- On `/v1/completions` with `include_usage`, each other chunk has a `usage` with zeros. OpenAI sends `null` there, but rkllama follows Ollama.
+- `usage` has `prompt_tokens`, `completion_tokens` and `total_tokens`, and `prompt_tokens_details` if the request has no images. A non-stream answer always has a `usage`, without speed values.
+- `prompt_tokens` is the length of the whole prompt. `prompt_tokens_details.cached_tokens` is the part of it that came from the prompt cache, `0` if none. On `/api/chat` and `/api/generate`, the same two numbers are `prompt_eval_count` and `prompt_eval_cached_count`.
+- For a request with images, rkllama does not know the length of the prompt. `prompt_tokens` and `prompt_eval_count` are then the tokens that the runtime evaluated, and the answer has no `prompt_tokens_details` and no `prompt_eval_cached_count`. An answer that only loads the model does not have them either.
+- A stream sends the usage only if the request has `"stream_options": {"include_usage": true}`. One more chunk then comes before `data: [DONE]`. It has an empty `choices` list, the `usage` and a `timings` object with the times and speeds, for example `prompt_ms` and `predicted_per_second`. An answer that only loads the model has no `timings`. As in Ollama, `prompt_n` and `prompt_per_second` count the cached tokens too, so `prompt_per_second` is higher than the real speed if a part of the prompt came from the cache.
+- On `/v1/completions` with `include_usage`, each other chunk has a `usage` with zeros and without `prompt_tokens_details`. OpenAI sends `null` there, but rkllama follows Ollama.
 - A `stream_options` that is not an object or `null`, or an `include_usage` that is not a boolean or `null`, answers **HTTP 400** before the model loads, also without `"stream": true`. Ollama rejects it too, when it decodes the JSON, but with a different message.
 
 For a `.gguf` model, llama-server decides. The exception is a `/v1/completions` request without `prompt`, which rkllama answers itself with the rules above.
