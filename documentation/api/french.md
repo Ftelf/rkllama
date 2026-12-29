@@ -311,6 +311,14 @@ Downloading <file> (<size> MB)...
 ```
 Une ligne pour chaque pour cent entier. `<file>` est le chemin dans le dépôt, avec le dossier.
 
+Après un fichier `.rkllm`, le serveur télécharge aussi le tokenizer, si le modèle n'a pas de dossier `tokenizer/`. Ces lignes peuvent suivre (en anglais, telles que le serveur les envoie), et aucune n'est une erreur :
+```txt
+tokenizer repository: <repository>
+'<owner>/<repo>' has no tokenizer files, and its model card does not name exactly one base model. Set HUGGINGFACE_PATH in the Modelfile of '<custom name>'
+the tokenizer of <repository> could not be downloaded or saved. The first request tries again. If that fails too, set HUGGINGFACE_PATH in the Modelfile of '<custom name>'
+the existing tokenizer/ of '<custom name>' stays
+```
+
 - **Code 200 avec une ligne `Error`** : les erreurs arrivent sous forme de lignes de texte dans la même réponse 200, jamais avec un code 400 (un corps qui n'est pas un objet JSON échoue avec un code 500). Lignes possibles (en anglais, telles que le serveur les envoie) :
 ```txt
 Error: Model not specified.
@@ -321,7 +329,7 @@ Error during download: <message>
 ```
 Si Hugging Face refuse le téléchargement, `<message>` nomme le fichier, le dépôt et le code HTTP. Pour une erreur inattendue, c'est un texte fixe, et la cause est dans le journal du serveur.
 
-Si le téléchargement échoue ou si le client se déconnecte, un modèle existant du même nom ne change pas. S'il réussit, il remplace un fichier du même nom et écrit un nouveau Modelfile. Un fichier `.rknn` garde un Modelfile existant. Si un fichier `.rkllm` a un autre nom que le `FROM=` de l'ancien Modelfile, le téléchargement renomme `tokenizer/` en `tokenizer.old-<numéro>`. Les autres fichiers du dossier du modèle restent. Détails dans `ollama-compatibility.md`, section "Pull a model".
+Si le téléchargement du fichier modèle échoue ou si le client se déconnecte pendant ce téléchargement, un modèle existant du même nom ne change pas. S'il réussit, il remplace un fichier du même nom et écrit un nouveau Modelfile. Un fichier `.rknn` garde un Modelfile existant. Si un fichier `.rkllm` a un autre nom que le `FROM=` de l'ancien Modelfile, le téléchargement renomme `tokenizer/` en `tokenizer.old-<numéro>`. Les autres fichiers du dossier du modèle restent. Détails dans `ollama-compatibility.md`, section "Pull a model".
 
 #### **Exemple**
 ```bash

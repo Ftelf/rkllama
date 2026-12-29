@@ -153,7 +153,7 @@ def _load_server(monkeypatch, tmp_path, manager, debug=False, real_flask=False):
                         lambda key: str(tmp_path / key) if key in ("logs", "llamacpp") else str(tmp_path))
     monkeypatch.setattr(logging, "basicConfig", lambda *a, **k: None)  # no file handler on the root logger
 
-    _stub_module(monkeypatch, "huggingface_hub", hf_hub_url=None, HfFileSystem=None)
+    _stub_module(monkeypatch, "huggingface_hub", hf_hub_url=None, HfApi=None, HfFileSystem=None)
     _stub_module(monkeypatch, "huggingface_hub.utils", build_hf_headers=dict)
     if not real_flask:
         _stub_module(monkeypatch, "flask", Flask=FakeApp, request=None, jsonify=_jsonify, Response=FakeResponse,

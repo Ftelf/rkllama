@@ -774,7 +774,13 @@ class EndpointHandler:
                     complete = os.path.join(folder, "tokenizer")
                     tokenizer.save_pretrained(complete)
                     save_model_config(model_name, model_in_hf, complete)
-                    os.rename(complete, local_tokenizer_path)
+                    # A pull can replace the Modelfile while the tokenizer downloads
+                    models = rkllama.config.get_path("models")
+                    if get_property_modelfile(model_name, "HUGGINGFACE_PATH", models) == model_in_hf:
+                        os.rename(complete, local_tokenizer_path)
+                    else:
+                        logger.info(f"The Modelfile of {model_name} names another tokenizer repository now: the "
+                                    f"tokenizer of {model_in_hf} is not saved")
             except Exception as e:
                 logger.warning(f"The tokenizer of model {model_name} could not be saved: {e}")
 
