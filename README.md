@@ -364,6 +364,7 @@ This will automatically download the specified model file and prepare it for use
     IMG_END=</image>
     IMG_CONTENT=<unk>
    ```
+   - `N_IMAGE_TOKENS` must be the number of tokens that the encoder gives for one image. If it is not, a request with an image fails with an error that names both numbers.
    - rkllama never runs Python code of a tokenizer. If the tokenizer of a model has its own code (for example MiniCPM-V 4 and 4.5), rkllama loads its `tokenizer.json` as data and writes a warning to the server log. If there is no `tokenizer.json`, chat and generate requests fail. What you can do then is in the [Compatibility guide](./documentation/api/ollama-compatibility.md), "Tokenizers with their own code".
 
 Example directory structure for multimodal:
