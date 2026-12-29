@@ -9,8 +9,7 @@ Tool calling allows your language models to interact with external functions and
 - **Multiple LLM formats** (Qwen JSON, Qwen3.5 XML, Llama 3.2+, others)
 - **Ollama API compatibility** 
 - **Streaming and non-streaming modes**
-- **Robust JSON extraction and validation**
-- **Automatic format normalization**
+- **The rules of Ollama for the place and the form of a call**
 
 ## Quick Start
 
@@ -136,10 +135,13 @@ RKLLama's tool calling works with multiple model formats:
 
 | Model Type | Format | Detection Method | Support Level |
 |------------|--------|------------------|---------------|
-| **Qwen 2.5+** | `<tool_call></tool_call>` tags | Standard detection | ✅ Native |
+| **Qwen 2.5+** | `<tool_call></tool_call>` tags | Chat template | ✅ Native |
 | **Qwen3.5** | `<tool_call>` with `<function=...>` XML | Answer parser `qwen3.5` | ✅ Native |
-| **Llama 3.2+** | Generic JSON | JSON pattern matching | ✅ Full |
-| **Other LLMs** | Generic JSON | Fallback parsing | ⚠️ Calls in JSON form work. Calls in tags that rkllama does not know, for example those of Gemma 4, stay text (see `ollama-compatibility.md`, "Answer parsers") |
+| **Granite 4.2** | `<tool_call>` with `<function=...>` XML | Chat template | ✅ Native |
+| **Llama 3.2+** | JSON object without a tag | Chat template | ⚠️ No text before the call. A second call can be text |
+| **Other LLMs** | JSON object without a tag | Chat template | ⚠️ As Llama 3.2. Calls in tags that rkllama does not know, for example those of Gemma 4, stay text (see `ollama-compatibility.md`, "Answer parsers") |
+
+"Chat template" means that the model has no answer parser. "Models without an Answer Parser" has the rules.
 
 ### Qwen Models (Recommended)
 
@@ -163,11 +165,11 @@ With the parser `qwen3.5`:
 - An unfinished call at the end of the answer is not sent. The server log says so.
 - `null` is a JSON `null`, and a parameter with `boolean` as its only type that is not `true` or `false` is `false`.
 
-The rules in the rest of this page about how rkllama finds calls (the XML form, JSON calls, streaming, detection methods and calls in the thinking) are for a model without a parser. The other rules hold for each model, for example to send the `thinking` of an assistant message back in a tool loop.
+"Models without an Answer Parser" does not hold for a model with a parser. The other sections of this page hold for each model.
 
-### Qwen3.5 Models (XML form)
+### Qwen3.5 and Granite 4.2 Models (XML form)
 
-Qwen3.5 (like Qwen3-Coder) writes the call as XML inside the `<tool_call>` tags:
+These models write the call as XML inside the `<tool_call>` tags:
 
 ```
 <tool_call>
@@ -182,34 +184,44 @@ Paris
 RKLLama returns this as a `tool_calls` entry:
 `{"id": "call_9b1c4e7a", "function": {"index": 0, "name": "get_weather", "arguments": {"city": "Paris"}}}`.
 
-For a model without a parser:
-
-- **Grammar**: a block counts only when it holds exactly one `<function=NAME>`, then zero or more `<parameter=NAME>VALUE</parameter>` separated only by whitespace, then `</function>`. A block whose text starts with `<function=` is read by the XML parser only; every other block by the JSON parser.
-- **Values** are text. A string value loses exactly one leading and one trailing line break, `\n` or `\r\n` (the model writes the value on its own line); other whitespace is kept.
-- **Types** come from the tool's JSON schema in the request (`parameters.properties.<name>`): `integer`, `number`, `boolean` (`true`/`false`, any case), `null`, `object` and `array` (JSON text) give the typed value when the text converts. A list of types, or `anyOf` / `oneOf` one level deep, is tried with `null` first, then in the listed order. A value that does not convert, a `string` schema (`"42"` stays `"42"`), a parameter or tool missing from the schema, or a request without `tools` gives a string.
-- **Several blocks** give several `tool_calls` in text order (XML and JSON blocks can be mixed). A repeated parameter keeps the last value; a function without parameters gives `"arguments": {}`.
-- **Content**: in a non-streamed answer, the text around the parsed XML blocks stays in `message.content` (blocks removed, trimmed). The JSON form keeps an empty `content`. Streamed answers send the tool chunk with `content: ""` for both forms.
-- **Malformed blocks** (an unclosed `<tool_call>`, an empty function or parameter name, a missing `</function>` or `</parameter>`, text between the elements, two functions in one block) are not calls. When no other block in the answer gives a call, the answer stays text and `done_reason` is `"stop"`, or `"length"` if the token limit cut it. When another block does give a call, the answer is a tool-call answer and the content rule above applies: the malformed block's text stays in `content` next to a parsed XML call, and is dropped when every call comes from the JSON form. The server log says why a block was not parsed, without the answer text.
+The type of each value comes from the JSON schema of the tool in the request. `null` is a JSON `null` for each type. A parameter with `boolean` as its only type that is not `true` or `false` is `false`. Any other value that does not fit its type, and a value without a schema, is a string. `ollama-compatibility.md`, "Answer parsers", has the details.
 
 ### Llama 3.2+ Models
 
 These models output JSON directly:
 
 ```json
-{"name": "get_weather", "arguments": {"location": "Tokyo"}}
+{"name": "get_weather", "parameters": {"location": "Tokyo"}}
 ```
 
-### Rules for JSON Calls
+### Models without an Answer Parser
 
-A JSON call, with or without `<tool_call>` tags, counts only if it follows these rules. They come from Ollama (`tools/tools.go`, `findTool` and `findArguments`). For the differences, see `ollama-compatibility.md`, "Important Differences from Ollama".
+This section is about `.rkllm` models without an answer parser. rkllama finds the calls as Ollama v0.40.21 does (`tools/tools.go`), with and without a stream. The chat template of the model decides the form of a call:
 
-- Its `name` is the name of a tool in the `tools` of the request, in the same letter case.
-- Its `arguments` (or `parameters`) are a JSON object or a string that holds one. If both fit, `arguments` counts. `null`, a list, a number or any other text is not a call. On `/api/chat`, the client always gets an object, also if the model wrote a string.
-- It has no `NaN`, no `Infinity` and no number that is too large, for example `1e999`.
+1. The template has `<function=`: the XML form. rkllama reads the answer with the call code of the parser `qwen3.5`. So the text around the calls is the content, and a closed call that cannot be parsed is an error. This includes a call in JSON form.
+2. Else, the template has `<tool_call>`: a JSON call after this tag. The tag can be at any place in the answer.
+3. Else: a JSON object without a tag. It counts only if the answer starts with it. White space before it is allowed.
 
-An object that breaks a rule is not a call. If the answer has no other call, it stays text. An integer with more digits than Python reads (4300 by default) breaks the last rule too. The search ends at an object that is nested too deep for the JSON decoder of Python, without a line in the log. If the search finds an object with a `name` and `arguments` or `parameters` that breaks a rule, the server log has a line at INFO with the reason and no text of the answer: `JSON object not used as a tool call: unknown tool name`.
+A request without `tools` gets no calls, and the answer is not changed.
 
-The XML form of Qwen3.5 has no check of the name.
+For the JSON forms (2 and 3), these rules decide what a call is:
+
+- The first name of a declared tool in the text is the name of the call, in the same letter case. If two names start at the same place, the longer one counts. The name does not need to be in the field `name`, and it can be a part of a longer word.
+- The first complete JSON object holds the arguments. If it has the key `name`, they are its `arguments` or its `parameters`. An object with `name` but without usable arguments gives no call. Without the key `name`, the arguments are the object under the name of the tool. If there is none, the search goes on in the nested objects. If no object has a place for arguments, the first object itself is the arguments.
+- The arguments are a JSON object, or a string that holds one. The client of `/api/chat` always gets an object. With `null`, a list, a number or another text there is no call.
+- An object with `NaN`, with `Infinity`, or with a number that is too large, for example `1e999`, is no call.
+- Other keys of the object, for example `id` or `index`, are not sent.
+
+These rules decide what is sent as content:
+
+- With the tag, the text before the first tag is the content. The text after the first tag is not sent, also if it holds no call that rkllama can use. The next calls in it count, with or without a tag of their own.
+- With the tag, after an object with `name` but without usable arguments, rkllama finds no later call. If the first call names an unknown tool and a later one names a declared tool, the declared tool gets the arguments of the first call. The calls after it can be lost. Ollama does the same.
+- Without the tag, an answer that does not start with `{` is all content. An object that is no call is content too.
+- Without the tag, each call after the first depends on the tokens of the model, as in Ollama. If the last two braces of the later call come in one token, for example `"}}` of Llama 3.2, rkllama finds it. If they come in two tokens, it goes out as text, together with the closing brace of the call before it. After a call that went out as text, the rest of the answer is text too.
+- Without the tag, a text after the last call is not sent. If this text has nested braces, for example `{"a": {"b": 1}}`, it can go out as text in the same way.
+- If rkllama does not send a text after the last call, or a part of a tag at the end, the server log has a line at INFO with the number of characters. The line does not hold the text. A text between two calls is not sent and not in the log.
+
+A tool with a short name that is also a part of the JSON keys, for example `name` or `arg`, gives wrong calls. Give each tool a longer name.
 
 ## Advanced Features
 
@@ -271,12 +283,12 @@ rkllama gives the arguments to the chat template as an object, as Ollama does. A
 
 ### Streaming Tool Calls
 
-For a model with an answer parser, see "Answer Parser of a Model". For the other models, the server looks for a call in a stream only in the first 100 tokens of the answer (thinking text not counted) and holds those tokens back while it looks (thinking text is not held, it is sent as it arrives):
+This section is about `.rkllm` models, with and without an answer parser.
 
-- A `<tool_call>` tag within those 100 tokens, or an answer shorter than 100 tokens that holds a call: the call is sent as one chunk with `tool_calls` and `content: ""`, followed by the final chunk with `done_reason: "stop"`, as in Ollama. On `/v1/chat/completions` the `finish_reason` is `tool_calls`. If the token limit cut the answer, both are `length`.
-- A `<tool_call>` tag but no call that can be parsed from it: the answer is sent as text and ends with `done_reason: "stop"`, or `length` if the token limit cut it.
-- A call that starts after the first 100 tokens is **not detected**: it is streamed as plain text, without `tool_calls`, and ends with `done_reason: "stop"`, or `length` if the token limit cut it. Use `stream: false` when a model writes text before its calls.
-- A timeout or a worker error while tokens are still held back: the held tokens are sent first, then the error line. A pending tool call is not sent: the token that holds the `<tool_call>` tag and everything after it are dropped (only when one token holds the whole tag: a tag split over several tokens is not detected, so its tokens are sent as text).
+- rkllama sends text at once if it cannot be a part of a call. It holds only the text that can still become a tag or a call.
+- Each complete call goes out as `tool_calls`, also after a long text. The `content` of this chunk is empty, unless the same piece of the answer also has text. Calls that are complete in the same piece of the answer share one chunk.
+- The final chunk has the `done_reason` `"stop"`, as in Ollama. On `/v1/chat/completions`, the `finish_reason` is `tool_calls`. If the token limit cut the answer, both are `length`.
+- After a timeout or a worker error, the held text is not sent. If nothing was sent before, the answer is an HTTP error. Else the stream ends with an error line.
 
 ```bash
 curl -X POST http://localhost:8080/api/chat \
@@ -289,14 +301,6 @@ curl -X POST http://localhost:8080/api/chat \
   }'
 ```
 
-### Tool Call Detection Methods
-
-For a model without an answer parser, RKLLama uses a multi-stage detection system:
-
-1. **Standard Format Detection**: Looks for `<tool_call>...</tool_call>` tags; a block starting with `<function=` is parsed as the XML form, any other block as JSON
-2. **Generic JSON Extraction**: When no block gives a call, searches the whole answer for JSON objects that are a call of a declared tool, see "Rules for JSON Calls" (skipped when the answer holds an XML block, so a parameter value that looks like JSON is never taken for a call)
-3. **Format Normalization**: Sends `parameters` as `arguments` if the call has no usable `arguments`
-
 ### Tool Calls with Thinking
 
 With thinking on (`think` / `enable_thinking` in the request, `true` or a level such as `"high"`, a `/v1` reasoning effort that turns thinking on, `ENABLE_THINKING` in the Modelfile, or, with none of these, a model whose chat template reads `enable_thinking`; see `ollama-compatibility.md`, "Thinking"), the thinking text is split from the answer as Ollama does, and calls are searched only in the answer, streamed or not:
@@ -304,7 +308,7 @@ With thinking on (`think` / `enable_thinking` in the request, `true` or a level 
 - For a model without an answer parser, the thinking starts when the rendered prompt ends with `<think>`, or when the model writes `<think>` before any other text. With the parser `qwen3.5`, the answer always starts as thinking. The text of the thinking is in `message.thinking` (`reasoning` on `/v1/chat/completions`), not in `content`, and its `<think>` and `</think>` tags are not sent. Without an answer parser, a model that writes no `<think>` after a prompt that does not end with it gives no thinking: its whole text is the answer. The field is left out when there is no thinking.
 - For a model without an answer parser, a call the model only drafts inside `<think>` is not a call: no `tool_calls`, `done_reason: "stop"`, or `length` if the token limit cut the answer.
 - An answer whose thinking started and that ends without `</think>` (for example cut by the token limit while thinking, with the end reason `length`) is all thinking and has no calls. With the parser `qwen3.5`, a `<tool_call>` tag also ends the thinking.
-- A tool-call answer keeps its thinking in `message.thinking`. Its `content` follows the rules above: empty for the JSON form, and in a non-streamed answer the text around the XML blocks.
+- A tool-call answer keeps its thinking in `message.thinking`. Its `content` follows the rules of "Models without an Answer Parser" or of the answer parser.
 - With streaming, the thinking is sent in `thinking` chunks as it arrives, before the tool chunk.
 - A client that sends an assistant message back with its `thinking` keeps that reasoning in the prompt: rkllama passes it to the chat template as `reasoning_content`, which a template such as Qwen3.5's renders for the turns of a tool loop.
 
@@ -437,7 +441,7 @@ curl -X POST http://localhost:8080/api/chat \
 #### 2. Invalid JSON Format
 **Problem**: Model outputs malformed JSON.
 
-RKLLama does not repair the JSON. A call with single quotes or with keys without quotes is not a call. Extra text around the JSON is accepted.
+RKLLama does not repair the JSON. A call with single quotes or with keys without quotes is not a call.
 
 **Solution**: Try a different model.
 
@@ -466,7 +470,7 @@ RKLLama does not check the arguments against the `parameters` of the tool, and t
 ### 3. Model Selection
 
 - **Qwen models**: Best native tool calling support
-- **Llama 3.2+**: Good JSON output, works well with generic detection
+- **Llama 3.2+**: Finds one call for each answer, a second one not always, see "Models without an Answer Parser"
 - **Other models**: May work but require more specific prompting
 
 ## Debugging
@@ -479,18 +483,10 @@ For detailed tool calling logs:
 rkllama_server --debug
 ```
 
-This provides detailed logs showing:
-- Tool call detection process
-- JSON parsing attempts
-- Validation results
-- Error details
-
-### Debug Logs Example
+The log then has the prompt with the tools, and each request. A line at INFO, also without this mode, says that a part of the answer was not sent:
 
 ```
-2024-12-21 10:30:00 - rkllama.format_utils - DEBUG - Searching tool calls in <tool_call> blocks: extract_tool_calls
-2024-12-21 10:30:00 - rkllama.format_utils - DEBUG - Searching tools with generic method: get_tool_calls_generic
-2024-12-21 10:30:00 - rkllama.server_utils - DEBUG - Tool calls detected: [{'function': {'name': 'get_weather', 'arguments': {'location': 'Paris'}}}]
+request 1f2e3d4c: the answer of model qwen2.5:3b ends with text in or after a tool call that is not usable (57 characters), which is not sent
 ```
 
 ## Troubleshooting
@@ -592,11 +588,10 @@ callWithTools("What's the weather in Tokyo?", [weatherTool])
 
 RKLLama's tool calling system provides:
 
-- ✅ **Full Ollama compatibility**
+- ✅ **The behavior of Ollama v0.40.21, with the differences in `ollama-compatibility.md`**
 - ✅ **Multiple model format support**
-- ✅ **Robust JSON parsing**
 - ✅ **Streaming support**
 - ✅ **Comprehensive error handling**
 - ✅ **Production-ready reliability**
 
-With zero configuration required, tool calling works out of the box with any model that can output structured JSON, making RKLLama a powerful choice for building AI applications that need to interact with external systems.
+With zero configuration required, tool calling works with each model that writes its calls in the form that its chat template selects (see "Models without an Answer Parser"), making RKLLama a powerful choice for building AI applications that need to interact with external systems.

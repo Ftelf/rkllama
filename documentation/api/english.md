@@ -464,15 +464,15 @@ When a model calls a tool, the response includes `tool_calls`:
 |------------|--------|---------------|
 | **Qwen 2.5+** | `<tool_call></tool_call>` tags | ✅ Native |
 | **Qwen3.5** | `<tool_call>` with `<function=...>` XML | ✅ Native |
-| **Llama 3.2+** | Generic JSON detection | ✅ Full |
-| **Other LLMs** | Fallback JSON parsing | ⚠️ Calls in JSON form work. Calls in tags that rkllama does not know, for example those of Gemma 4, stay text (see `ollama-compatibility.md`, "Answer parsers") |
+| **Granite 4.2** | `<tool_call>` with `<function=...>` XML | ✅ Native |
+| **Llama 3.2+** | JSON object without a tag | ⚠️ No text before the call. A second call can be text |
+| **Other LLMs** | JSON object without a tag | ⚠️ As Llama 3.2. Calls in tags that rkllama does not know, for example those of Gemma 4, stay text (see `ollama-compatibility.md`, "Answer parsers") |
 
 ### **Features**
 
-- **Multiple detection methods** for different model formats
+- **Form of a call from the chat template** of the model, by the rules of Ollama (`tools.md`, "Models without an Answer Parser")
 - **Streaming support** - tool calls work in both streaming and non-streaming modes
 - **Format normalization** - automatically handles `parameters` vs `arguments`
-- **Robust JSON parsing** with fallback methods
 - **Multiple tool calls** in a single response
 - **Thinking-aware** - with thinking on, the thinking text is sent apart from the answer and calls are searched only in the answer. A call drafted while thinking is not a call, except for a model with the answer parser `qwen3.5`
 - **Answer parser** - the line `PARSER=qwen3.5` in the Modelfile, or `tokenizer/config.json` of a Qwen3.5 model, selects the parser of Ollama for this family. The names `qwen4` and `ornith` select the same parser. `/api/show` has its name in `parser`. Details: `ollama-compatibility.md`, "Answer parsers"
@@ -535,7 +535,7 @@ curl -X GET http://localhost:8080/
 - **500 `The vision encoder of model '<name>' gave <n> image tokens for <n> image(s), but N_IMAGE_TOKENS=<n> in the Modelfile needs <n>`**: a chat or generate request with an image for an `.rkllm` model whose `N_IMAGE_TOKENS` does not match its vision encoder. Correct the line in the Modelfile.
 - **500 `The chat template of model '<name>' refused the request: ...`**: a chat or generate request of an `.rkllm` model whose chat template refuses the messages, for example a chat without a user message for Qwen3.5. The end of the message is the text of the template. If the template only refuses the `system` role, there is no error (`ollama-compatibility.md`, "System prompt").
 - **500 `The tokenizer of model '<name>' needs its own Python code, ...`**: chat and generate requests of an rkllm model whose tokenizer has its own code and no `tokenizer.json`. Details in `ollama-compatibility.md`, "Tokenizers with their own code".
-- **500** with a text such as `EOF`: a chat or generate request of an `.rkllm` model with the answer parser `qwen3.5`, if the model wrote a closed tool call that cannot be parsed. After the first chunk of a stream, it is an error line. Details in `ollama-compatibility.md`, "Answer parsers".
+- **500** with a text such as `EOF`: a chat or generate request of an `.rkllm` model with the answer parser `qwen3.5`, if the model wrote a closed tool call that cannot be parsed. Also a chat request with `tools` of an `.rkllm` model whose chat template has `<function=`, for example Granite 4.2. After the first chunk of a stream, it is an error line. Details in `ollama-compatibility.md`, "Answer parsers".
 - **500 `Failed to load the tokenizer of model '<name>'. Check its tokenizer/ folder and HUGGINGFACE_PATH in its Modelfile; details are in the rkllama server log`**: chat and generate requests of an rkllm model whose tokenizer could not be downloaded or loaded, for example without an internet connection on the first request, or with an incomplete `tokenizer/` directory. The server log has the cause. An embed request still works, but without the check of the input length.
 - **501**: an embedding request for a `.gguf` model that runs without embeddings turned on; details in `ollama-compatibility.md`, "Generate and embed with .gguf models".
 - **503**: models with running requests hold all model slots, and none became free in time (`/load_model`, and the chat, generate and embed routes). Or the file type of a loaded model changed, and its running requests did not end in time (the chat, generate, embed and audio routes).

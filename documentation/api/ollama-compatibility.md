@@ -212,10 +212,9 @@ curl http://localhost:8080/api/tags
 ✅ **Fully Compatible** - RKLLama implements complete tool calling functionality matching Ollama's API specification.
 
 ### Features
-- **Multiple Detection Methods**: Works with Qwen's `<tool_call>` tags and generic JSON formats
+- **Form of a call from the chat template**: JSON after a `<tool_call>` tag, XML in this tag, or a JSON object at the start of the answer
 - **Streaming Support**: Tool calls work in both streaming and non-streaming modes  
 - **Format Normalization**: Automatically handles different parameter formats (`parameters` vs `arguments`)
-- **Model Agnostic**: Works with any LLM that can output proper JSON
 
 ### Tool Call Example
 
@@ -283,8 +282,9 @@ Tool calls return the standard Ollama format:
 | Model Type | Tool Format | Support Level |
 |------------|-------------|---------------|
 | **Qwen 2.5+** | `<tool_call></tool_call>` | ✅ Native (Recommended) |
-| **Llama 3.2+** | Generic JSON | ✅ Full Support |
-| **Other Models** | JSON Fallback | ⚠️ Calls in JSON form work. Calls in tags that rkllama does not know stay text (see "Answer parsers") |
+| **Granite 4.2** | `<tool_call>` with `<function=...>` XML | ✅ Native |
+| **Llama 3.2+** | JSON object without a tag | ⚠️ No text before the call. A second call can be text |
+| **Other Models** | JSON object without a tag | ⚠️ As Llama 3.2. Calls in tags that rkllama does not know stay text (see "Answer parsers") |
 
 **Recommendation**: Use Qwen models for best tool calling performance.
 
@@ -309,7 +309,7 @@ Enter selection (1-2):
 3. **NPU Acceleration**: RKLLAMA runs on NPU hardware rather than CPU/GPU
 4. **External Tokenizers**: RKLLAMA uses HuggingFace tokenizers, fetched once from the repository in `HUGGINGFACE_PATH` and saved in the model's `tokenizer/` directory together with `config.json`, or read from that directory when it already exists. rkllama never runs Python code of a tokenizer (see "Tokenizers with their own code")
 5. **`/api/create` fields**: only `model` (or the legacy `name`, if `model` is missing, `null` or empty) and `modelfile` are read; the Modelfile needs `FROM=` (the `.rkllm` file name) and `HUGGINGFACE_PATH=`. Ollama's `from` (an existing model to create from), `files`, `template`, `system`, `parameters`, `messages`, `license`, `quantize`, `renderer`, `parser`, `draft_files`, `draft_quantize`, `requires` and `capabilities` are not implemented. In place of `parser`, the Modelfile can have a line `PARSER=<name>` (see "Answer parsers"). When `modelfile` is missing, null, not a string, empty or only whitespace, a request with one of them (not `null`) answers **HTTP 400** `{"error": "Unsupported field: <name>"}`, naming the first present one in that order, and writes nothing. With a `modelfile` they are ignored, as are other fields such as `stream`
-6. **Tool calls as JSON** (`.rkllm` models without an answer parser, see "Answer parsers"): the `name` of the object must be the name of a tool. Ollama takes the first name of a tool anywhere in the text (`tools/tools.go`, `findTool`). But Ollama takes a JSON object without a tag only at the start of the answer, and only for a model whose template has no tag. rkllama also takes a call from the middle of a text, and the text around it is lost. rkllama does not find a call inside another JSON object, it keeps other keys of the object in `function`, and it takes integers that are too large for Ollama (more than about 308 digits)
+6. **Tool calls** (`.rkllm` models without an answer parser): rkllama uses the rules of Ollama, with the differences in "Tool calls of a model without a parser"
 
 ## Tokenizers with their own code
 
@@ -337,7 +337,7 @@ If the download failed, send the request again. If `tokenizer.json` is missing, 
 
 This section is about `.rkllm` models. llama-server parses the answer of a `.gguf` model.
 
-As in Ollama, a model can have a parser for its family. This parser separates the thinking, the content and the tool calls. A model without one uses the generic code of rkllama (see "Thinking" and `tools.md`). rkllama has the parser `qwen3.5`, also under the names `qwen4` and `ornith`, as in Ollama. It gives the same result as the parser of Ollama v0.40.21 (`model/parsers/qwen35.go` and `model/parsers/qwen3coder.go`). The other parsers of Ollama are missing, see "Parsers that rkllama does not have".
+As in Ollama, a model can have a parser for its family. This parser separates the thinking, the content and the tool calls. A model without one uses the generic code, a port of the generic code of Ollama (see "Thinking" and "Tool calls of a model without a parser"). rkllama has the parser `qwen3.5`, also under the names `qwen4` and `ornith`, as in Ollama. It gives the same result as the parser of Ollama v0.40.21 (`model/parsers/qwen35.go` and `model/parsers/qwen3coder.go`). The other parsers of Ollama are missing, see "Parsers that rkllama does not have".
 
 **How rkllama selects the parser**
 
@@ -366,21 +366,33 @@ All texts of this documentation about the parser `qwen3.5` are also true for the
 - A client that closes a stream while the parser holds text, for example during a long tool call: Ollama stops the run at once. rkllama notices it at the next line that it sends, so the run can continue until then.
 - If the last message of the request is from the assistant, Ollama continues this message. rkllama starts a new answer, so the parser also expects thinking there.
 
+**Tool calls of a model without a parser**
+
+rkllama finds these calls by the rules of Ollama v0.40.21 (`tools/tools.go`; `server/routes.go`, `ChatHandler`). `tools.md`, "Models without an Answer Parser", has the rules. As in Ollama, if rkllama uses the form without a tag, a later call goes out as text if its own last two braces come in two tokens. These points are different:
+
+- Ollama reads the tag of a call from its own template (`tools/template.go`). rkllama has no such template, so it searches the chat template of the model for `<function=` and `<tool_call>`. For a model with another tag, for example `[TOOL_CALLS]` of Mistral, `<|tool_call|>` of Granite 3.3 and `functools` of Phi-4-mini, rkllama uses the form without a tag. So its calls are text, unless the answer starts with the JSON object. Calls of Hermes 3 work if the chat template that rkllama loads has the tag.
+- If the chat template has `<function=`, for example that of Granite 4.2, rkllama reads the calls as the parser `qwen3-coder` of Ollama does. In Ollama, only the Modelfile selects this parser. A closed call that cannot be parsed is an error, and the text after a call is content.
+- If an answer without a tag starts with a text, and the first `{` comes in the same piece, Ollama sends the text from the `{` twice. rkllama sends it once.
+- If one piece has both text and a complete call, Ollama can lose the call. rkllama sends both.
+- If the thinking ends and a tag starts in the same piece, Ollama sends the start of the tag as text. rkllama holds it.
+- If the object without a tag closes in the same piece as the white space before it, Ollama loses this white space. rkllama sends it if the object is no call.
+- A large whole number in the arguments keeps all its digits. Ollama reads it as a float of 64 bits.
+
 **Parsers that rkllama does not have**
 
-Ollama v0.40.21 has 34 parser names (`model/parsers/parsers.go`, `ParserForName`, and `model/parsers/inkling2.go`). A model of a family in this table uses the generic code. This code drops the text around a call in JSON form (see "Important Differences from Ollama", item 6). "Selected by Ollama" says if Ollama derives the name when it imports a Hugging Face model (`create/metadata.go`, `parserNameForIdentifier`). If not, a Modelfile or a published model names it.
+Ollama v0.40.21 has 34 parser names (`model/parsers/parsers.go`, `ParserForName`, and `model/parsers/inkling2.go`). A model of a family in this table uses the generic code. "Selected by Ollama" says if Ollama derives the name when it imports a Hugging Face model (`create/metadata.go`, `parserNameForIdentifier`). If not, a Modelfile or a published model names it.
 
 | Parser | Selected by Ollama | Effect in rkllama | Why it is missing |
 |---|---|---|---|
 | `gemma4`, `gemma4-no-thinking` | Yes, but not `gemma4-no-thinking` | The thinking and the tool calls of Gemma 4 are text in the content | Not done yet |
-| `qwen3-vl-instruct`, `qwen3-vl-thinking` | No | Calls work. A closed call that cannot be parsed, or that names an unknown tool, stays text. Ollama answers with an error or sends the call. The thinking of a Thinking model is in the content | Not done yet |
+| `qwen3-vl-instruct`, `qwen3-vl-thinking` | No | Calls work. A closed call that cannot be parsed, or that names an unknown tool, is not sent. Ollama answers with an error or sends the call. The thinking of a Thinking model is in the content | Not done yet |
 | `qwen3` | Yes, also for Qwen3-VL and Qwen3-Coder | Qwen3 has its thinking in `thinking`. The parser of Ollama leaves it in the content | On purpose. The published `qwen3` models of Ollama have no parser and use the generic code too |
 | `qwen3-thinking` | No | The thinking is in `thinking`, as in Ollama. If the model writes a call without `</think>` before it, the call stays in the thinking. Ollama sends it as a call. If the chat template always opens the thinking and does not read `enable_thinking`, as that of Qwen3-4B-Thinking-2507, the thinking is in the content | On purpose, as `qwen3` |
 | `deepseek3` | Yes | The tool calls of DeepSeek V3 are text in the content. DeepSeek-OCR has no tool calls, so nothing changes. DeepSeek-R1-Distill has no parser in Ollama either | RKLLM does not support DeepSeek V3 |
 | `functiongemma`, `lfm2`, `lfm2-thinking` | No | The tool calls are text in the content, and for `lfm2-thinking` also the thinking | No `.rkllm` model is known |
-| `qwen3-coder` | No | A normal call works. A broken call stays text | No `.rkllm` model is known |
-| `lfm3`, `lfm3-omni`, `lfm3-audio`, `nemotron-3-nano`, `nemotron-3.5-nano` | Yes, but not `nemotron-3.5-nano` | As `qwen3-coder`. For `lfm3` and the two `nemotron` names, a call without `</think>` before it stays in the thinking. Ollama sends it as a call | RKLLM does not support the family |
-| `glm-4.7`, `glm-ocr`, `flint`, `laguna`, `poolside-v1` | Yes, but not `glm-ocr`. `poolside-v1` depends on the chat template, so rkllama does not derive it | The tool calls are text in the content | RKLLM does not support the family |
+| `qwen3-coder` | No | The same calls, because the chat template has `<function=` | No `.rkllm` model is known |
+| `lfm3`, `lfm3-omni`, `lfm3-audio`, `nemotron-3-nano`, `nemotron-3.5-nano` | Yes, but not `nemotron-3.5-nano` | As `qwen3-coder`, if the chat template has `<function=`. For `lfm3` and the two `nemotron` names, a call without `</think>` before it stays in the thinking. Ollama sends it as a call | RKLLM does not support the family |
+| `glm-4.7`, `glm-ocr`, `flint`, `laguna`, `poolside-v1` | Yes, but not `glm-ocr`. `poolside-v1` depends on the chat template, so rkllama does not derive it | The tool calls are text in the content. If the chat template has `<tool_call>` and the call after it is not JSON, the call is not sent, and only the server log says so | RKLLM does not support the family |
 | `ripple` | Yes | Calls work, because they have the JSON form | RKLLM does not support the family |
 | `cohere`, `glimmer`, `inkling2` | Yes, but not `inkling2` | The thinking and the tool calls are text in the content | RKLLM does not support the family |
 | `ministral`, `olmo3`, `cogito` | No | The tool calls are text in the content | RKLLM does not support the family |
@@ -648,8 +660,8 @@ An error that ends a chat, completion or embedding request before its answer sta
 | The tokenizer could not be downloaded or loaded (`/v1/chat/completions`, `/v1/completions`, rkllm models; message `Failed to load the tokenizer of model '<name>'. Check its tokenizer/ folder and HUGGINGFACE_PATH in its Modelfile; details are in the rkllama server log`) | 500 | `api_error` | `null` | `null` |
 | Prompt longer than the context (`/v1/chat/completions`) | 400 | `invalid_request_error` | `"messages"` | `null` |
 | Prompt longer than the context (`/v1/completions`) | 400 | `invalid_request_error` | `"prompt"` | `null` |
-| The worker reported an error, or exited without a result (non-stream answer, or a stream before its first token, or before its first chunk for a model with an answer parser; also the RKNN audio routes. After a worker exited, the next request loads the model again) | 500 | `api_error` | `null` | `null` |
-| A closed tool call that the answer parser of the model cannot parse (`/v1/chat/completions` and `/v1/completions`, rkllm models with the parser `qwen3.5`; a non-stream answer, or a stream before its first chunk; message for example `EOF`; see "Answer parsers") | 500 | `api_error` | `null` | `null` |
+| The worker reported an error, or exited without a result (non-stream answer, or a stream before its first token, or before its first chunk on `/v1/chat/completions` and for a model with an answer parser; also the RKNN audio routes. After a worker exited, the next request loads the model again) | 500 | `api_error` | `null` | `null` |
+| A closed tool call that cannot be parsed (`/v1/chat/completions` and `/v1/completions`, rkllm models with the parser `qwen3.5`; on `/v1/chat/completions` with `tools` also rkllm models whose chat template has `<function=`; a non-stream answer, or a stream before its first chunk; message for example `EOF`; see "Answer parsers") | 500 | `api_error` | `null` | `null` |
 | `n` that is not an integer from 1 to 10 or `null` (`/v1/images/generations`; message `n must be an integer from 1 to 10`; no image is generated; see "Image generation") | 400 | `invalid_request_error` | `"n"` | `null` |
 | `seed` that is not an integer or `null` (`/v1/images/generations`; message `seed must be an integer or null`; no image is generated) | 400 | `invalid_request_error` | `"seed"` | `null` |
 | An `output_format` that is not `"png"`, `"jpeg"`, `"webp"`, `"gif"` or `null` (`/v1/images/generations`; message `output_format must be one of png, jpeg, webp, gif`; no image is generated; see "Image generation") | 400 | `invalid_request_error` | `"output_format"` | `null` |
@@ -757,7 +769,7 @@ Each loaded model answers through its own worker process. When the worker sends 
 
 For `.gguf` models, the same limit and the same errors hold for the wait for llama-server. This differs from Ollama, which has no time limit for a request to its llama-server (`llm/llama_server.go`, `newLlamaServerHTTPClient`). llama-server sends nothing for a non-stream request before the whole answer is ready, so the limit holds for the wait behind other requests and the whole generation together. Raise the limit for longer answers, or use a stream. llama-server starts a stream when it begins to process the prompt, and then, by default, sends a ping after each 30 s without output (`sse-ping-interval` of llama-server). From this start on, the status is 200, and a timeout ends the stream with the error line below, also if no token was sent. So a stream reaches the limit only while it waits behind other requests, or if llama-server hangs. If the limit is not above this interval, or if the ping is turned off, a long prompt can also end a stream. The key also bounds the wait for a free model slot and for llama-server to start.
 
-`x-should-retry: false` tells the OpenAI SDKs not to retry automatically. The timed-out run of an `.rkllm` model keeps the NPU busy until it ends (the runtime cannot abort a prompt prefill), so an immediate retry would wait behind it. Not checked: whether llama-server stops the run of a `.gguf` model. A stream of an `.rkllm` model waits for the worker's first token before its response starts (with an answer parser, for its first chunk), so a timeout before that is the HTTP error above. A stream that has already started keeps its status 200; a timeout then ends it with one error line instead of the final `done` chunk of a finished answer (Ollama's rule for errors while streaming). On `/v1`, `[DONE]` still follows the error line. With `tools` on `/api/chat` and `/v1/chat/completions` and an `.rkllm` model without an answer parser, the tokens still held back are sent first, but not a pending `<tool_call>` tag and what follows it (a worker error is treated the same). With an answer parser, the text that the parser still holds is not sent. With a `.gguf` model, `/api/chat` drops the pieces of an unfinished tool call. The error line:
+`x-should-retry: false` tells the OpenAI SDKs not to retry automatically. The timed-out run of an `.rkllm` model keeps the NPU busy until it ends (the runtime cannot abort a prompt prefill), so an immediate retry would wait behind it. Not checked: whether llama-server stops the run of a `.gguf` model. A stream of an `.rkllm` model waits for the worker's first token before its response starts (on the chat routes and with an answer parser, for its first chunk), so a timeout before that is the HTTP error above. A stream that has already started keeps its status 200; a timeout then ends it with one error line instead of the final `done` chunk of a finished answer (Ollama's rule for errors while streaming). On `/v1`, `[DONE]` still follows the error line. For an `.rkllm` model, text that rkllama still holds, for example an unfinished tool call, is not sent (a worker error is treated the same). With a `.gguf` model, `/api/chat` drops the pieces of an unfinished tool call. The error line:
 
 - `/api/generate`, `/api/chat`: `{"error": "The worker of model '<model>' did not answer within <n> seconds ..."}` as the last line.
 - `/v1/chat/completions`, `/v1/completions`: `data: {"error": {"message": "...", "type": "api_error", "param": null, "code": null}}`, then `data: [DONE]` as the last event, as Ollama's `writeMidStreamError` sends (`middleware/openai.go`). The OpenAI SDKs raise the error frame as an `APIError`. Nothing follows `[DONE]`. Any other error line of an Ollama stream, such as a runtime failure, reaches a `/v1` stream the same way.
@@ -777,7 +789,7 @@ An `/api/embed`, `/api/embeddings` or `/v1/embeddings` request for an rkllm mode
 
 `.gguf` requests are forwarded to llama-server without a check of the client socket.
 
-A client can also close a stream of an rkllm model in the middle of the answer. This holds for `/api/chat`, `/api/generate`, `/v1/chat/completions` and `/v1/completions`. The server sees the drop when a later write to the client fails. A write can still succeed into the socket buffer after the client left. Tokens that rkllama holds back (for example a possible `<tool_call>` tag, or a whole tool call for a model with an answer parser) are not written yet. So the server can see the drop one or more chunks later. It then aborts the run, so the worker stops decoding it, and the request log says `outcome=client gone`.
+A client can also close a stream of an rkllm model in the middle of the answer. This holds for `/api/chat`, `/api/generate`, `/v1/chat/completions` and `/v1/completions`. The server sees the drop when a later write to the client fails. A write can still succeed into the socket buffer after the client left. Tokens that rkllama holds back (for example a possible `<tool_call>` tag, or a whole tool call) are not written yet. So the server can see the drop one or more chunks later. It then aborts the run, so the worker stops decoding it, and the request log says `outcome=client gone`.
 
 ## Optional Debugging Mode
 

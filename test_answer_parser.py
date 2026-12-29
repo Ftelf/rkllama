@@ -12,7 +12,7 @@ import pytest
 from test_gguf_proxy_busy import FakeManager as ServerManager, _load_server
 from test_show_from_model_folder import _show
 from test_tokenizer_code import MODEL as SAVED_MODEL, env, warnings, write_files  # noqa: F401  (fixture)
-from test_tool_calls import FakeManager, FakePipe, _server_utils, answer_of, route_answer
+from test_tool_calls import JSON_TEMPLATE, FakeManager, FakePipe, _server_utils, answer_of, route_answer
 
 MODEL = "qwen-test"
 QWEN35 = {"architectures": ["Qwen3_5ForConditionalGeneration"], "model_type": "qwen3_5"}
@@ -92,7 +92,7 @@ def test_an_answer_gives_the_pieces_of_ollama(parsers, thinking, pieces, expecte
     (["array"], '["a", 1, null]', ["a", 1, None]), (["array"], "[1, 2", "[1, 2"), (["array"], '{"a": 1}', '{"a": 1}'),
     (["array"], "[1e400]", "[1e400]"), (["array"], "[NaN]", "[NaN]"), (["object"], '{"a": {"b": 1}}', {"a": {"b": 1}}),
     (["string", "number"], "42.5", 42.5), (["null", "integer"], "5", 5), (["string"], "a </function> b", "a </function> b"),
-    (["string"], "a && <b> <b=3>", 'a && <b> <b name="3">'), (["string"], "a<parameter=x>b</parameter>c", "ac"),
+    (["string"], "", ""), (["array"], "[" * 100_000, "[" * 100_000), (["string"], "a && <b> <b=3>", 'a && <b> <b name="3">'), (["string"], "a<parameter=x>b</parameter>c", "ac"),
 ])
 def test_a_value_has_the_type_of_ollama(parsers, types, text, expected):
     for schema in ({"type": types}, {"anyOf": [{"type": kind} for kind in types]}):
@@ -101,6 +101,12 @@ def test_a_value_has_the_type_of_ollama(parsers, types, text, expected):
             f"<tool_call><function=w><parameter=p>{text}</parameter></function></tool_call>")
         assert pairs(calls) == [("w", {"p": expected})]
         assert type(calls[0]["function"]["arguments"]["p"]) is type(expected)
+
+
+def test_the_last_value_of_a_repeated_parameter_counts(parsers):
+    _, _, calls = parsers.Qwen35Parser().add("<tool_call><function=w><parameter=a>1</parameter><parameter=a>2</parameter>"
+                                             "</function></tool_call>")
+    assert pairs(calls) == [("w", {"a": "2"})]
 
 
 @pytest.mark.parametrize("name, expected", [
@@ -293,15 +299,18 @@ def test_a_worker_failure_keeps_its_status_before_the_first_line(sm, tmp_path, m
     for ending, status, message in ((failure, 500, "boom"), (TIMEOUT, 504, sm.worker_timeout_message(MODEL, 5))):
         monkeypatch.setattr(sm.rkllama.config, "get", lambda section, key, default=None: 5)
 
-        def run(text, parser="qwen3.5"):
+        def run(text, parser="qwen3.5", template=JSON_TEMPLATE):
+            monkeypatch.setattr(sm.EndpointHandler, "chat_template", staticmethod(lambda model_name, tools: template))
             return Run(sm, tmp_path, [text, ending], endpoint, True, openai, thinking=False, parser=parser)
-        held = run("<tool_call>")
-        assert held.status == status and (held.body["error"]["message"] if openai else held.body["error"]) == message
-        assert held.headers.get("x-should-retry") == ("false" if ending is TIMEOUT else None)
-        for started in (run("a"), run("<tool_call>", parser="none")):
+        # /api/generate has no tools, so only a parser name holds a tag there
+        for held in [run("<tool_call>")] + (
+                [run("<tool_call>", parser="none"), run('{"name', parser="none", template="")] if endpoint == "chat" else []):
+            assert held.status == status and (held.body["error"]["message"] if openai else held.body["error"]) == message
+            assert held.headers.get("x-should-retry") == ("false" if ending is TIMEOUT else None)
+            assert held.pipe.closed and held.pipe.aborted == (ending is TIMEOUT)
+        for started in (run("a"), run("a", parser="none")):
             errors = [line["error"] for line in started.lines if "error" in line]
             assert started.status == 200 and [error["message"] if openai else error for error in errors] == [message]
-        assert held.pipe.closed and held.pipe.aborted == (ending is TIMEOUT)
 
 
 @pytest.mark.parametrize("stream", [False, True])

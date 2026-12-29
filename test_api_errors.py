@@ -594,14 +594,10 @@ def test_v1_chat_checks_the_tool_calls_of_a_message_that_is_not_from_the_assista
 
 
 def test_the_tool_calls_that_v1_sent_are_accepted_when_they_come_back(server, manager, monkeypatch):
-    from test_tool_calls import _load_format_utils
-    format_utils = _load_format_utils(monkeypatch)
-    written = [{"a": "é"}, '{"a": 1}', None, "Paris", [1], {"a": float("nan")}]
-    text = "".join(json.dumps({"name": "f", "arguments": arguments}) for arguments in written)
-    tool_calls = format_utils.get_tool_calls(text)
-    _server_utils(monkeypatch, [])._set_id_and_index(tool_calls)
-    answer = format_utils.ollama_chat_to_openai_v1_chat_completion(
-        {"message": {"role": "assistant", "content": "", "tool_calls": tool_calls}})
+    from test_tool_calls import _chat as ask_model
+    written = [{"a": "é"}, '{"a": 1}']
+    text = "".join(f"<tool_call>{json.dumps({'name': 'get_x', 'arguments': arguments})}</tool_call>" for arguments in written)
+    answer = ask_model(monkeypatch, [text], [{"function": {"name": "get_x"}}], openai=True)
     message = answer["choices"][0]["message"]
     calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions", {"model": "m", "messages": [message]})
     server.chat_ollama()

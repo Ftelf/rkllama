@@ -3,12 +3,14 @@ tools/tools_test.go (TestParser, TestDone, TestContent, TestFindTag, TestFindArg
 tag "[", which rkllama never selects. The other expected values come from a run of tools/tools.go,
 except where rkllama differs from Ollama on purpose."""
 import json
+import logging
 import sys
 import time
 
 import pytest
 
-from test_tool_calls import JSON_CALL, WEATHER_TOOLS, _server_utils
+from test_tool_calls import (JSON_CALL, JSON_TEMPLATE, PARIS_CALL, THINK_PROMPT, WEATHER_TOOLS, XML_CALL, XML_TEMPLATE,
+                             _chat, _server_utils, answer_of, without_id_and_index)
 
 TAG = "<tool_call>"
 DEEPSEEK = "<|tool▁calls▁begin|>"
@@ -87,6 +89,12 @@ def test_ollama_find_tag_vectors(parsers, text, start, found):
     parser = parsers.ToolParser(OLLAMA_TOOLS, TAG)
     assert parser.add(text) == (text[:start], [])
     assert (parser.acc, parser.state == "calls") == (text[start:], found)
+
+
+def test_white_space_before_a_brace_is_allowed(parsers):
+    parser = parsers.ToolParser(WEATHER_TOOLS, "{")
+    assert parse(parser, ["\n ", " {"]) == ("\n  ", []) and parser.state == "calls"
+    assert parse(parser, [PARIS[1:]]) == ("", [("get_weather", {"city": "Paris"})])
 
 
 @pytest.mark.parametrize("text, closed", [
@@ -199,3 +207,180 @@ def test_a_large_answer_without_a_call_takes_no_time(parsers, answer):
     start = time.process_time()
     assert parse(parser, [f"{TAG}get_weather {answer}"]) == ("", [])
     assert time.process_time() - start < 1
+
+
+@pytest.mark.parametrize("depth", [900, 5_000])
+def test_a_deeply_nested_object_is_a_call_or_text_but_no_error(monkeypatch, depth):
+    nested = '{"a":' * depth + "1" + "}" * depth
+    for answer in (f"get_weather {nested}", PARIS.replace('{"city": "Paris"}', nested)):
+        for openai in (False, True):
+            (_, _, calls, _), _ = answers(monkeypatch, [f"{TAG}{answer}</tool_call>"], openai=openai)
+            # The JSON decoder of Python before 3.12 refuses the deeper object
+            assert [name for name, _ in calls] in (["get_weather"], [])
+
+
+# The lines of the chat templates that tell the model the form of a call
+QWEN25 = ('{{- "\\n</tools>\\n\\nFor each function call, return a json object with function name and arguments within '
+          '<tool_call></tool_call> XML tags:\\n<tool_call>\\n{\\"name\\": <function-name>, \\"arguments\\": '
+          '<args-json-object>}\\n</tool_call><|im_end|>\\n" }}')
+LLAMA32 = ("{{- 'Respond in the format {\"name\": function name, \"parameters\": dictionary of argument name and its "
+           "value}.' }}")
+GRANITE42 = ("{{- '\\n\\nIf you choose to call a function ONLY reply in the following format with NO suffix:\\n\\n"
+             "<tool_call>\\n<function=example_function_name>\\n<parameter=example_parameter_1>\\nvalue_1\\n</parameter>\\n"
+             "</function>\\n</tool_call>' }}")
+
+
+@pytest.mark.parametrize("template, tag", [(QWEN25, TAG), (LLAMA32, "{"), (GRANITE42, None), ("{{ messages }}", "{")],
+                         ids=["qwen2.5", "llama3.2", "granite4.2", "no-tools"])
+def test_the_chat_template_selects_the_form_of_a_call(parsers, template, tag):
+    parser = parsers.GenericParser(WEATHER_TOOLS, template, None).call_parser
+    assert type(parser) is (parsers.ToolParser if tag else parsers.Qwen3CoderParser)
+    assert getattr(parser, "tag", None) == tag
+    assert parsers.GenericParser(None, template, None).call_parser is None
+
+
+def test_the_template_is_the_one_that_the_prompt_was_made_with(monkeypatch):
+    class Tokenizer:
+        def get_chat_template(self, tools=None):
+            return LLAMA32 if tools == WEATHER_TOOLS else QWEN25
+
+    server_utils = _server_utils(monkeypatch, [])
+    monkeypatch.undo()
+    monkeypatch.setattr(server_utils, "new_answer_parser", lambda *args: None)
+    monkeypatch.setattr(server_utils.EndpointHandler, "get_tokenizer", staticmethod(lambda model_name: Tokenizer()))
+    parser = server_utils.ChatEndpointHandler.answer_parser("m", WEATHER_TOOLS, False, "prompt")
+    assert parser.call_parser.tag == "{"
+
+
+def answers(monkeypatch, pieces, template=JSON_TEMPLATE, openai=False, thinking=False):
+    """(content, thinking, calls, reason) of the answer, the same with and without a stream, and the chunks."""
+    kwargs = dict(tools=WEATHER_TOOLS, openai=openai, enable_thinking=thinking, template=template,
+                  prompt_text=THINK_PROMPT if thinking else "prompt")
+    body = _chat(monkeypatch, pieces, **kwargs)
+    chunks = _chat(monkeypatch, pieces, stream=True, **kwargs)
+
+    def result(messages, reason):
+        calls = [call["function"] for message in messages for call in message.get("tool_calls") or []]
+        joined = ["".join(message.get(key) or "" for message in messages)
+                  for key in ("content", "reasoning" if openai else "thinking")]
+        return *joined, [(call["name"], call["arguments"]) for call in calls], reason
+
+    if openai:
+        choices = [chunk["choices"][0] for chunk in chunks if chunk["choices"]]
+        streamed = result([choice["delta"] for choice in choices], choices[-1]["finish_reason"])
+        complete = result([body["choices"][0]["message"]], body["choices"][0]["finish_reason"])
+    else:
+        streamed = result([chunk["message"] for chunk in chunks], chunks[-1]["done_reason"])
+        complete = result([body["message"]], body["done_reason"])
+    assert streamed == complete
+    return complete, chunks
+
+
+def split(text, size=3):
+    return [text[i:i + size] for i in range(0, len(text), size)]
+
+
+def paris(openai=False):
+    return ("get_weather", '{"city": "Paris"}' if openai else {"city": "Paris"})
+
+
+@pytest.mark.parametrize("openai", [False, True], ids=["api", "v1"])
+@pytest.mark.parametrize("pieces, template, content", [
+    (["Let me check. ", TAG, JSON_CALL[len(TAG):]], JSON_TEMPLATE, "Let me check. "),
+    (split("Let me check. " + JSON_CALL), JSON_TEMPLATE, "Let me check. "),
+    (["w "] * 150 + split(JSON_CALL + "\nDone."), JSON_TEMPLATE, "w " * 150),
+    (["Let me check. " + JSON_CALL], JSON_TEMPLATE, "Let me check. "),
+    (split(PARIS), LLAMA32, ""),
+    ([PARIS + " Done."], LLAMA32, ""),
+    (split("I will check.\n" + XML_CALL), XML_TEMPLATE, "I will check."),
+    (["w "] * 150 + split(XML_CALL), XML_TEMPLATE, ("w " * 150).strip()),
+], ids=["tag-token", "tag-split", "after-100-tokens", "one-piece", "no-tag-split", "no-tag", "xml-split", "xml-after-100"])
+def test_a_call_is_found_and_keeps_the_text_before_it(monkeypatch, pieces, template, content, openai):
+    result, _ = answers(monkeypatch, pieces, template, openai)
+    assert result == (content, "", [paris(openai)], "tool_calls" if openai else "stop")
+
+
+@pytest.mark.parametrize("pieces, template, content", [
+    (split(f"I {PARIS}"), LLAMA32, f"I {PARIS}"),
+    (split(f"```json\n{PARIS}\n```"), LLAMA32, f"```json\n{PARIS}\n```"),
+    (split(f"[{PARIS}]"), LLAMA32, f"[{PARIS}]"),
+    (split('{"a": 1} b'), LLAMA32, '{"a": 1} b'),
+    (split(PARIS[:-9]), LLAMA32, PARIS[:-9]),
+    (split(PARIS), JSON_TEMPLATE, PARIS),
+    (split("a < b, <tool or <tool_calls>"), JSON_TEMPLATE, "a < b, <tool or <tool_calls>"),
+], ids=["text-first", "fence", "list", "other-object", "cut", "tag-missing", "part-of-a-tag"])
+def test_an_answer_without_a_call_is_sent_unchanged(monkeypatch, caplog, pieces, template, content):
+    caplog.set_level(logging.INFO, logger="rkllama.server_utils")
+    assert answers(monkeypatch, pieces, template)[0] == (content, "", [], "stop")
+    assert "not sent" not in caplog.text
+
+
+@pytest.mark.parametrize("pieces, content", [
+    (split(f"Hi {TAG}not json</tool_call> later"), "Hi "),
+    (split("Hi " + JSON_CALL.replace("get_weather", "other")), "Hi "),
+    (split("Hi " + JSON_CALL.replace('{"city": "Paris"}', "[1]")), "Hi "),
+    (split("Hi " + JSON_CALL[:-20]), "Hi "),
+], ids=["no-json", "unknown-tool", "arguments-no-object", "cut"])
+def test_a_tag_without_a_usable_call_is_only_logged(monkeypatch, caplog, pieces, content):
+    caplog.set_level(logging.INFO, logger="rkllama.server_utils")
+    assert answers(monkeypatch, pieces)[0] == (content, "", [], "stop")
+    logged = [record.getMessage() for record in caplog.records if "not sent" in record.getMessage()]
+    assert len(logged) == 2 and all("a tool call that is not usable" in line for line in logged)
+    assert "Paris" not in caplog.text and "json" not in caplog.text
+
+
+def test_a_good_call_writes_no_line_about_unsent_text(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="rkllama.server_utils")
+    for pieces, template in ((split(JSON_CALL * 2), JSON_TEMPLATE), (split(f"{TAG}[{PARIS}]</tool_call>"), JSON_TEMPLATE),
+                             (split(PARIS), LLAMA32), (split(XML_CALL), XML_TEMPLATE)):
+        answers(monkeypatch, pieces, template)
+    assert "not sent" not in caplog.text
+    answers(monkeypatch, split(JSON_CALL + " Done."))
+    assert caplog.text.count("not sent") == 2
+
+
+def test_an_unfinished_end_of_the_thinking_is_logged(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="rkllama.server_utils")
+    for template in (JSON_TEMPLATE, XML_TEMPLATE):
+        assert answers(monkeypatch, ["Hm", "</thi"], template, thinking=True)[0] == ("", "Hm", [], "stop")
+    assert caplog.text.count("not sent") == 4
+
+
+@pytest.mark.parametrize("first", [['"}}'], ['"}', "}"]], ids=["first-joined", "first-split"])
+def test_the_braces_of_a_second_call_without_a_tag_decide_if_it_is_found_as_in_ollama(monkeypatch, first):
+    start = [PARIS[:-3], *first, "; ", LYON[:-3]]
+    result, _ = answers(monkeypatch, [*start, '"}', "}"], LLAMA32)
+    assert result == ("}; " + LYON, "", [paris()], "stop")
+    result, _ = answers(monkeypatch, [*start, '"}}'], LLAMA32)
+    assert result == ("", "", [paris(), ("get_weather", {"city": "Lyon"})], "stop")
+
+
+def test_only_a_possible_part_of_the_tag_is_held(monkeypatch):
+    pieces = ["Let ", "me <", "b> <tool", "_call", ">", JSON_CALL[len(TAG):], "\n"]
+    _, chunks = answers(monkeypatch, pieces)
+    assert [chunk["message"]["content"] for chunk in chunks[:-1]] == ["Let ", "me ", "<b> ", ""]
+    assert without_id_and_index(chunks[3]["message"]["tool_calls"]) == PARIS_CALL
+
+
+@pytest.mark.parametrize("call, template", [(JSON_CALL, JSON_TEMPLATE), (XML_CALL, XML_TEMPLATE), (PARIS, LLAMA32)],
+                         ids=["json", "xml", "no-tag"])
+@pytest.mark.parametrize("size", [3, 1000])
+def test_a_call_in_the_thinking_is_no_call_and_one_after_it_is(monkeypatch, call, template, size):
+    thinking = f"Maybe {call} no"
+    result, _ = answers(monkeypatch, split(f"{thinking}</think>\n\n{call}", size), template, thinking=True)
+    assert result == ("", thinking, [paris()], "stop")
+    result, _ = answers(monkeypatch, split(f"{thinking}</think>\n\nIt is sunny.", size), template, thinking=True)
+    assert result == ("It is sunny.", thinking, [], "stop")
+
+
+def test_a_piece_that_ends_the_thinking_and_starts_a_tag_sends_no_part_of_the_tag(monkeypatch):
+    result, _ = answers(monkeypatch, ["Hm</think><tool", JSON_CALL[len("<tool"):]], thinking=True)
+    assert result == ("", "Hm", [paris()], "stop")
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
+def test_a_broken_xml_call_is_an_error(monkeypatch, stream):
+    server_utils = _server_utils(monkeypatch, [XML_CALL.replace("</parameter>", "")], template=XML_TEMPLATE)
+    response, status = answer_of(server_utils, lambda: server_utils.ChatEndpointHandler.handle_request(
+        "m", [{"role": "user", "content": "q"}], stream=stream, tools=WEATHER_TOOLS))
+    assert status == 500 and "XML syntax error" in json.loads(response.get_data())["error"]

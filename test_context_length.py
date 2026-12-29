@@ -26,7 +26,7 @@ def _server_utils(monkeypatch):
     transformers_utils.cached_file = None
     monkeypatch.setitem(sys.modules, "transformers.utils", transformers_utils)
     format_utils = types.ModuleType("rkllama.api.format_utils")
-    for name in ("create_format_instruction", "validate_format_response", "get_tool_calls", "extract_tool_calls", "handle_ollama_response",
+    for name in ("create_format_instruction", "validate_format_response", "handle_ollama_response",
                  "handle_ollama_embedding_response", "get_base64_image_from_pil", "get_url_image_from_pil",
                  "new_thinking_parser", "ollama_empty_answer"):
         setattr(format_utils, name, lambda *a, **k: None)
