@@ -397,10 +397,9 @@ def _callback_driven_rkllm_class(callback_mod, classes, partial_sent):
 
 
 @pytest.mark.parametrize("first_run_ends", ["aborted", "cut at the token limit"])
-def test_partial_utf8_bytes_of_a_run_do_not_empty_the_next_answer(env, monkeypatch, first_run_ends):
+def test_partial_utf8_bytes_of_a_run_do_not_reach_the_next_answer(env, monkeypatch, first_run_ends):
     """A run that ends inside a multi-byte character leaves the first bytes of it in
-    callback.split_byte_data. In front of the next answer they never decode, and the callback then
-    drops all text of that answer."""
+    callback.utf8_decoder. The worker removes them before the next run."""
     callback_mod = _load_real_callback(monkeypatch)
     partial_sent = threading.Event()
     monkeypatch.setattr(sys.modules["rkllama.api.rkllm"], "RKLLM",
@@ -420,6 +419,5 @@ def test_partial_utf8_bytes_of_a_run_do_not_empty_the_next_answer(env, monkeypat
     env.worker_thread.join(READ_TIMEOUT)
 
     assert first_answer[0] == "Hi ", first_answer
-    assert callback_mod.split_byte_data == b"", "a later run kept the partial bytes"
     assert second_answer[:-1] == ["Hello", " world"], second_answer
     assert second_answer[-1][:3] == (env.worker_mod.WORKER_TASK_FINISHED, 3, 2), second_answer[-1]

@@ -66,6 +66,35 @@ def test_an_empty_token_inside_a_character_loses_no_text(monkeypatch, callback_m
     assert caplog.records == []
 
 
+@pytest.mark.parametrize("tokens, answer", [
+    ([b"Hello", b"\xff", b" world"], "Hello\ufffd world"),
+    ([b"Hi \xe4\xbd", b"\xa0 there"], "Hi 你 there"),
+    ([b"end \xe4\xbd"], "end "),
+    ([b"\xc3"], ""),
+], ids=["invalid byte", "split character", "cut character", "only a cut character"])
+def test_a_byte_that_does_not_decode_costs_only_its_character(monkeypatch, callback_mod, tokens, answer):
+    classes = sys.modules["rkllama.api.classes"]
+
+    for text in tokens:
+        _send(monkeypatch, callback_mod, classes.LLMCallState.RKLLM_RUN_NORMAL, classes.RKLLMResult(text=text))
+    _send(monkeypatch, callback_mod, classes.LLMCallState.RKLLM_RUN_FINISH)
+
+    assert "".join(callback_mod.global_text) == answer
+    assert "" not in callback_mod.global_text
+    assert callback_mod.run_error is None
+
+
+def test_a_token_without_a_result_keeps_the_bytes_of_the_character(monkeypatch, callback_mod):
+    classes = sys.modules["rkllama.api.classes"]
+
+    _send(monkeypatch, callback_mod, classes.LLMCallState.RKLLM_RUN_NORMAL, classes.RKLLMResult(text=b"\xc3"))
+    _send(monkeypatch, callback_mod, classes.LLMCallState.RKLLM_RUN_NORMAL, null=True)
+    _send(monkeypatch, callback_mod, classes.LLMCallState.RKLLM_RUN_NORMAL, classes.RKLLMResult(text=b"\xa9"))
+
+    assert callback_mod.global_text == ["\u00e9"]
+    assert callback_mod.run_error is None
+
+
 def test_an_embedding_reaches_the_worker_and_not_the_output(monkeypatch, callback_mod, capfd, caplog):
     classes = sys.modules["rkllama.api.classes"]
     states = (ctypes.c_float * 4)(1, 2, 3, 4)

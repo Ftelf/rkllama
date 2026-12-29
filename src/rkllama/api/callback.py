@@ -1,3 +1,4 @@
+import codecs
 import ctypes
 import logging
 import numpy as np
@@ -8,13 +9,15 @@ logger = logging.getLogger("rkllama.callback")
 # Why the current run has no valid answer, or None. The worker reads it
 run_error = None
 global_text = []
-split_byte_data = bytes(b"")
+# A character that the end of the run cuts is not part of the answer, as in the streams of llama-server
+# (llama.cpp tools/server/server-context.cpp, process_token)
+utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 last_embeddings = []
 global_metrics = []
 
 
 def callback_impl(result, userdata, status):
-    global split_byte_data, run_error, global_text, last_embeddings, global_metrics
+    global run_error, global_text, last_embeddings, global_metrics
 
     try:
         if status == LLMCallState.RKLLM_RUN_FINISH:
@@ -33,30 +36,11 @@ def callback_impl(result, userdata, status):
             run_error = "The RKLLM runtime reported an error for this run (RKLLM_RUN_ERROR)."
             logger.error("The RKLLM runtime reported an error for the current run (RKLLM_RUN_ERROR)")
         elif status == LLMCallState.RKLLM_RUN_NORMAL:
-            if result and result.contents and result.contents.text:
-                text_bytes = result.contents.text
-                if not isinstance(text_bytes, bytes):
-                    try:
-                        text_bytes = bytes(text_bytes)
-                    except:
-                        text_bytes = b""
-                        
-                try:
-                    decoded_text = (split_byte_data + text_bytes).decode('utf-8')
-                    global_text.append(decoded_text)
-                    split_byte_data = bytes(b"")
-                except UnicodeDecodeError:
-                    # A token can end inside a UTF-8 character: keep its bytes for the next token
-                    split_byte_data += text_bytes
-            else:
-                if split_byte_data:
-                    try:
-                        decoded_text = split_byte_data.decode('utf-8')
-                        global_text.append(decoded_text)
-                        split_byte_data = bytes(b"")
-                    except UnicodeDecodeError:
-                        pass
-            
+            if result:
+                text = utf8_decoder.decode(result.contents.text or b"")
+                if text:
+                    global_text.append(text)
+
             if result and result.contents and result.contents.last_hidden_layer.hidden_states and result.contents.last_hidden_layer.embd_size > 0:
                 num_tokens = result.contents.last_hidden_layer.num_tokens
                 embd_size = result.contents.last_hidden_layer.embd_size
