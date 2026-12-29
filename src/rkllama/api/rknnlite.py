@@ -11,7 +11,11 @@ logger = logging.getLogger("rkllama.rknnlite")
 
 def run_vision_encoder(model_encoder_path, images_source, image_width, image_height):
     """Returns one float32 array: the embeddings of all images, joined on the first axis. images_source
-    is a list of image sources (see load_image)."""
+    is a list of image sources (see load_image).
+
+    The encoder of Qwen3-VL has several outputs. For each image token, the runtime needs the values of
+    all of them in the order of the outputs (airockchip/rknn-llm, image_enc.cc, run_imgenc). The
+    runtime gives no error if values are missing."""
     
     prepared_images = [prepare_image(image_source, image_width, image_height) for image_source in images_source]
 
@@ -19,7 +23,7 @@ def run_vision_encoder(model_encoder_path, images_source, image_width, image_hei
     vision_encoder.load_rknn(model_encoder_path)
     vision_encoder.init_runtime()
 
-    image_embeddings = [vision_encoder.inference(inputs=[img.astype(np.float32)], data_type="float32", data_format="nhwc")[0] for img in prepared_images]
+    image_embeddings = [np.concatenate(vision_encoder.inference(inputs=[img.astype(np.float32)], data_type="float32", data_format="nhwc"), axis=-1) for img in prepared_images]
     logger.debug(f"Image embeddings shapes: {[emb.shape for emb in image_embeddings]}")
 
     np_float32_image_embeddings = [emb.astype(np.float32) for emb in image_embeddings]

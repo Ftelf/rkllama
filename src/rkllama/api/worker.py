@@ -1968,8 +1968,8 @@ class WorkerManager:
 
     def multimodal(self, model_name, prompt_input, images, prompt_cache_file, options, video = None, request_id=None):
         """inference() for a text prompt with images. Runs the vision encoder first and waits for it.
-        Raises ApiError 400 if the model has no vision encoder, ApiError 500 if the model is not loaded,
-        and RuntimeError if the encoder fails."""
+        Raises ApiError 400 if the model has no vision encoder, ApiError 500 if the model is not loaded
+        or N_IMAGE_TOKENS does not match the encoder, and RuntimeError if the encoder fails."""
 
         if model_name in self.workers.keys():
 
@@ -1991,6 +1991,15 @@ class WorkerManager:
                     if model_name not in self.workers:
                         raise _not_loaded_error(model_name)
                     raise RuntimeError(f"Unexpected error encoding image for model : {model_name}")
+
+                # The runtime gets the counts but no buffer size, so it cannot detect missing tokens
+                tokens = image_embed.size // image_embed.shape[-1]
+                if tokens != n_image_tokens * num_images:
+                    message = (f"The vision encoder of model '{model_name}' gave {tokens} image tokens for {num_images} "
+                               f"image(s), but N_IMAGE_TOKENS={n_image_tokens} in the Modelfile needs "
+                               f"{n_image_tokens * num_images}")
+                    logger.error(message)
+                    raise ApiError(500, message)
 
                 return (prompt_input, image_embed, n_image_tokens, image_width, image_height, num_images, None, None, None, None, None, prompt_cache_file)
 
