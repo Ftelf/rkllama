@@ -23,7 +23,7 @@ Only categories, numbers and the model name are logged. Prompt text, answer text
 
 After `tokens`, the end line of a chat or generate request has four more fields from the worker's own stats:
 
-- `prompt_tokens`: the tokens of the prompt that the runtime counted.
+- `prompt_tokens`: the tokens of the prompt that the runtime evaluated in `prompt_ms`, without those from the prompt cache. For a request without images, the `prompt_eval_count` and `usage.prompt_tokens` of the answer count the cached tokens too. If the runtime evaluated only one token, it reports `0`.
 - `prompt_ms`: the time for the prompt.
 - `answer_ms`: the time for the answer tokens.
 - `tokens_per_second`: `tokens` divided by the answer time, or `-` if the runtime reported no answer time.

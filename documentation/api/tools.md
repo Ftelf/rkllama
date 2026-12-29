@@ -81,6 +81,7 @@ When a model decides to call a tool, the response includes `tool_calls`:
   "total_duration": 885095291,
   "load_duration": 3753500,
   "prompt_eval_count": 122,
+  "prompt_eval_cached_count": 0,
   "prompt_eval_duration": 328493000,
   "eval_count": 33,
   "eval_duration": 552222000
