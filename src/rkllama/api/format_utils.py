@@ -91,48 +91,14 @@ def _object_fields(schema):
 def create_format_instruction(format_spec):
     if not format_spec:
         return ""
-    
-    instruction = "\n\n"
-    
-    if isinstance(format_spec, dict):
-        format_type = format_spec.get('type', '')
-        
-        if format_type == 'object':
-            properties, required = _object_fields(format_spec)
-            example = {}
-            
-            for prop, details in properties.items():
-                prop_type = details.get('type', 'string')
-                if prop_type == 'string':
-                    example[prop] = ""
-                elif prop_type == 'integer':
-                    example[prop] = 0
-                elif prop_type == 'number':
-                    example[prop] = 0.0
-                elif prop_type == 'boolean':
-                    example[prop] = False
-                elif prop_type == 'array':
-                    example[prop] = []
-                elif prop_type == 'object':
-                    example[prop] = {}
-            
-            if required:
-                required_str = ", ".join(required)
-                instruction += f"You must respond with a valid JSON object with exactly these required fields: {required_str}.\n\n"
-            
-            instruction += "Format your entire response as a JSON object with ONLY these fields:\n"
-            instruction += "```json\n"
-            instruction += json.dumps(example, indent=2)
-            instruction += "\n```\n\n"
-            instruction += "Return ONLY the JSON object, with no explanations, comments or text before or after the JSON.\n"
-            instruction += "Never use '_' prefix in your field names."
-    
-    elif format_spec == 'json':
-        instruction += "You must respond with valid JSON. Return ONLY the JSON with no explanation or text before or after it.\n"
-        instruction += "Format your entire response as a JSON object containing all the relevant information from your answer.\n"
-        instruction += "Ensure the JSON is properly formatted and valid."
-    
-    return instruction
+
+    if format_spec == 'json':
+        return ("\n\nYou must respond with valid JSON. Return ONLY the JSON with no explanation or text before or after it.\n"
+                "Format your entire response as a JSON object containing all the relevant information from your answer.\n"
+                "Ensure the JSON is properly formatted and valid.")
+
+    return ("\n\nRespond only with JSON that fits this JSON schema, without any other text:\n"
+            + json.dumps(format_spec, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace").decode())
 
 def get_example_value(type_name: str) -> str:
     if type_name == "string":

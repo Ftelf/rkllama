@@ -117,24 +117,58 @@ def test_a_request_without_text_does_not_read_format(ask):
             assert ask.manager.events == events
 
 
-def test_an_accepted_schema_gives_the_prompt_and_the_answer_of_its_valid_part(ask):
+def _instruction(ask, path, value):
+    """The text that ``format`` adds behind the text of the user."""
+    prompt = ask.prompt(path, _request(path, value))[0]
+    assert prompt.startswith("<user>U")
+    return prompt.removeprefix("<user>U")
+
+
+def test_the_prompt_has_the_complete_schema(ask):
+    sentence = "\n\nRespond only with JSON that fits this JSON schema, without any other text:\n"
+    texts = [
+        '{"type":"array","items":{"type":"string"}}',
+        '{"properties":{"a":{"type":"string"}}}',
+        '{"anyOf":[{"type":"object"}]}',
+        r'{"enum":["\ud800"]}',
+        '{"type":"object","properties":{"color":{"type":"string","enum":["červená","blue"],"description":"The color"},'
+        '"p":{"type":"object","properties":{"x":{"type":"integer"}}}},"required":["color"]}',
+    ]
+    for path in (CHAT, GENERATE, V1):
+        for text in texts:
+            assert _instruction(ask, path, json.loads(text)) == sentence + text, path
+        for schema in filter(None, ACCEPTED):
+            instruction = _instruction(ask, path, schema)
+            assert instruction.startswith(sentence) and json.loads(instruction.removeprefix(sentence)) == schema, path
+        for value in ({}, "", None):
+            assert _instruction(ask, path, value) == "", (path, value)
+
+
+def test_the_text_for_json(ask):
+    text = ("\n\nYou must respond with valid JSON. Return ONLY the JSON with no explanation or text before or after it.\n"
+            "Format your entire response as a JSON object containing all the relevant information from your answer.\n"
+            "Ensure the JSON is properly formatted and valid.")
+    assert [_instruction(ask, path, "json") for path in (CHAT, GENERATE)] == [text, text]
+    prompt = ask.prompt(V1, {"messages": [dict(USER)], "response_format": {"type": "json_object"}})[0]
+    assert prompt == "<user>U" + text
+
+
+def test_an_accepted_schema_gives_the_answer_of_its_valid_part(ask):
     ask.manager.tokens = ['Sure: {"a": ', "1}"]
     valid = [(_object({}), [_object(True), *[_object({}, required=value) for value in (5, [5, None], None, 0, False, "ab", {"b": 1})]]),
              (_object({}, required=["a"]), [_object(True, required=["a", 5])]),
              (None, [""])]
 
     def result(path, value):
-        prompt = ask.prompt(path, _request(path, value))
         status, stream = ask(path, _request(path, value, stream=True))
         assert status == 200
         body = json.loads(ask(path, _request(path, value, stream=False))[1])
         body = body["choices"][0] if path == V1 else body
-        return prompt, body["response"] if path == GENERATE else body["message"]["content"], stream.count("Sure: ")
+        return body["response"] if path == GENERATE else body["message"]["content"], stream.count("Sure: ")
 
     for path in (CHAT, GENERATE, V1):
         for reference, schemas in valid:
             expected = result(path, reference)
-            assert expected[1:] == ('Sure: {"a": 1}' if reference is None else '{"a": 1}', 1)
-            assert ("JSON" in expected[0][0]) is (reference is not None)
+            assert expected == ('Sure: {"a": 1}' if reference is None else '{"a": 1}', 1)
             for schema in schemas:
                 assert result(path, schema) == expected, (path, schema)
