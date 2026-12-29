@@ -5,6 +5,7 @@ import sys
 
 import pytest
 
+from test_client_cli_errors import _exit_code, client  # noqa: F401 (fixture)
 from test_gguf_proxy_busy import FakeRequest
 from test_model_path_containment import (_fill_disk, _snapshot_with_content, manager, server, tree)  # noqa: F401 (fixtures)
 
@@ -157,12 +158,13 @@ def test_an_ollama_registry_name_is_400(server, monkeypatch, hub, name):
     with pytest.raises(server.ApiError) as info:
         _api_pull(server, monkeypatch, model=name)
     assert info.value.status == 400
-    assert name in info.value.message and "<owner>/<repo>/<file>" in info.value.message
+    assert name in info.value.message and "<owner>/<repo>/[<folder>/]<file>" in info.value.message
     assert hub.asked == []
 
 
 @pytest.mark.parametrize("path", ['o"/r/f.rkllm/m', 'o/r"/f.rkllm/m', 'o/r/f".rkllm/m', "o/r/f\\.rkllm/m",
-                                  "o/r/f\n.rkllm/m", "o/r//m", "//f.rkllm/m"])
+                                  "o/r/f\n.rkllm/m", "o/r//f.rkllm/m", "//f.rkllm/m", "o/r/./f.rkllm/m",
+                                  "o/r/../f.rkllm/m", "../r/f.rkllm/m", "o/r/a/../f.rkllm/m", 'o/r/a"/f.rkllm/m'])
 def test_a_path_that_does_not_fit_the_modelfile_is_400(server, monkeypatch, hub, tmp_path, path):
     before = _snapshot_with_content(tmp_path)
     with pytest.raises(server.ApiError) as info:
@@ -399,6 +401,22 @@ def test_the_legacy_pull_names_a_failure_in_the_download(server, monkeypatch, hu
         "Error during download: Download of 'f.rkllm' from 'o/r' is incomplete: 995 of 1000 bytes\n")
 
 
+@pytest.mark.parametrize("pull", [_api_pull, _legacy_pull], ids=["/api/pull", "/pull"])
+def test_the_file_can_be_in_a_folder_of_the_repository(server, monkeypatch, hub, models, pull):
+    for file, custom, name in (("f.rkllm", "", "f.rkllm"), ("f.gguf", "/m1", "m1"), ("f.rknn", "/library/m2", "m2"),
+                               ("f.rkllm", "/m3.gguf", "m3.gguf"), ("RK3588/f.gguf", "", "f.gguf"),
+                               ("RK3588/f.rknn", "/m4", "m4"), ("v1.3/RK3588/f.rkllm", "/library/m5", "m5")):
+        hub.asked.clear(), hub.gets.clear()
+        lines = list(pull(server, monkeypatch, model=f"o/r/{file}{custom}").response)
+        assert f"pulling {file}" in lines[1] or lines[0].startswith(f"Downloading {file} (")
+        assert [asked[0] for asked in hub.asked] == [f"o/r/{file}"]
+        assert [url for url, _ in hub.gets] == [f"https://hub.example/o/r/{file}"]
+        local_file = file.split("/")[-1]
+        assert sorted(p.name for p in (models / name).iterdir()) == ["Modelfile", local_file]
+        assert (models / name / local_file).read_bytes() == CONTENT
+        assert f'\nFROM="{local_file}"\n\nHUGGINGFACE_PATH="o/r"\n' in (models / name / "Modelfile").read_text()
+
+
 def test_a_file_that_is_no_model_is_refused_before_hugging_face(server, monkeypatch, hub, tmp_path, old_model):
     (old_model / "config.ini").write_text("[ARGS]")
     before = _snapshot_with_content(tmp_path)
@@ -411,3 +429,25 @@ def test_a_file_that_is_no_model_is_refused_before_hugging_face(server, monkeypa
         assert list(_legacy_pull(server, monkeypatch, model=path, model_name="m").response) == [
             f"Error: {info.value.message}\n"]
     assert hub.asked == hub.gets == [] and _snapshot_with_content(tmp_path) == before
+
+
+def test_the_client_sends_each_path_in_which_the_server_finds_a_file_and_a_name(server, client, monkeypatch, capsys):
+    def server_finds_a_name(path):
+        try:
+            repo, file, _ = server._split_pull_path(path)
+        except server.ApiError:
+            return False
+        return path != f"{repo}/{file}"
+
+    assert client.MODEL_FILE_ENDINGS == server.MODEL_FILE_ENDINGS
+    monkeypatch.setattr(client, "check_status", lambda: True)
+    sent = []
+    monkeypatch.setattr(client, "pull_model", lambda path: sent.append(path) or True)
+    good = ["o/r/f.rkllm/m", "o/r/f.gguf/m", "o/r/f.rknn/library/m", "o/r/a/b/f.rkllm/m", "o/r/f.rkllm/my.gguf",
+            "o/r/F.rkllm/M"]
+    bad = ["o/r/f.rkllm", "o/r/a/f.gguf", "o/r/README.md/m", "o/r/a/m", "o/r/f.RKLLM/m", "o/r/f.Gguf/m",
+           "o/r/f.RKNN/m", "o/r/f.GGUF/m.gguf", "o/f.rkllm/m", "f.rkllm/r/a/m"]
+    for path in good + bad:
+        _exit_code(client, monkeypatch, "pull", path)
+    assert sent == good
+    assert [path for path in good + bad if server_finds_a_name(path)] == good

@@ -21,7 +21,8 @@ CYAN = "\033[36m"
 PORT = rkllama.config.get("server", "port")
 API_URL = f"http://127.0.0.1:{PORT}/"
 
-PULL_USAGE = "username/repo_id/model_file.rkllm/custom_model_name"
+PULL_USAGE = "username/repo_id/[folder/]model_file.rkllm/custom_model_name"
+MODEL_FILE_ENDINGS = (".rkllm", ".gguf", ".rknn")
 
 
 def print_help():
@@ -29,7 +30,7 @@ def print_help():
     print(f"{YELLOW}help{RESET}                     : Displays this help menu.")
     print(f"{YELLOW}list{RESET}                     : Lists all available models on the server.")
     print(f"{YELLOW}info <model_name>{RESET}        : Show informations for a specific model.")
-    print(f"{YELLOW}pull [<owner>/<repo>/<file>/<model_name>]{RESET} : Downloads a model via a file from Hugging Face. Asks for each part if you give none.")
+    print(f"{YELLOW}pull [<owner>/<repo>/[<folder>/]<file>/<model_name>]{RESET} : Downloads a model via a file from Hugging Face. Asks for each part if you give none.")
     print(f"{YELLOW}rm <model_name>{RESET}          : Remove the model.")
     print(f"{YELLOW}load <model_name>{RESET}        : Loads a specific model.")
     print(f"{YELLOW}unload <model_name>{RESET}      : Unloads a specific model.")
@@ -321,13 +322,12 @@ def pull_model(model):
         repo = input(f"{CYAN}Repo ID{RESET} ( example: punchnox/Tinnyllama-1.1B-rk3588-rkllm-1.1.4 ): ")
         filename = input(f"{CYAN}File{RESET} ( example: TinyLlama-1.1B-Chat-v1.0-rk3588-w8a8-opt-0-hybrid-ratio-0.5.rkllm ): ")
         model_name = input(f"{CYAN}Custom Model Name{RESET} ( example: tinyllama-chat:1.1b ): ")
-        model = repo.strip() + "/" + filename.strip()
+        body = {"model": repo.strip() + "/" + filename.strip(), "model_name": model_name}
     else:
-        *path, model_name = model.split("/", 3)
-        model = "/".join(path)
+        body = {"model": model}
 
     try:
-        response = requests.post(API_URL + "pull", json={"model": model, "model_name": model_name}, stream=True)
+        response = requests.post(API_URL + "pull", json=body, stream=True)
 
         if response.status_code != 200:
             print(f"{RED}Error: Received status code {response.status_code}.{RESET}")
@@ -529,8 +529,9 @@ def main():
     if command == "run" and len(sys.argv) > 3:
         print(f"{RED}Error: run takes one model name.{RESET}")
         sys.exit(1)
-    if command == "pull" and model and (model.count("/") < 3 or "" in model.split("/")):
-        print(f"{RED}Error: Use pull {PULL_USAGE}{RESET}")
+    parts = model.split("/")
+    if command == "pull" and model and ("" in parts or not any(p.endswith(MODEL_FILE_ENDINGS) for p in parts[2:-1])):
+        print(f"{RED}Error: Use pull {PULL_USAGE}. The file ends with .rkllm, .gguf or .rknn (lower case).{RESET}")
         sys.exit(1)
 
     if not check_status() or not commands[command]():

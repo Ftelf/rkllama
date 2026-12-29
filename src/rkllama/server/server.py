@@ -392,23 +392,31 @@ def rm_model():
 MODEL_FILE_ENDINGS = (".rkllm", ".gguf", ".rknn")
 
 
-def _pull_events(path, model_name):
-    """Download a model file from Hugging Face into the directory of a model. `path` is
-    <owner>/<repo>/<file>, and a further part is not read.
+def _split_pull_path(path):
+    """The repository, the file in it and the local model name of a path
+    <owner>/<repo>/[<folder>/...]<file>[/<custom name>]. The first part with a model ending is the file."""
+    parts = path.split("/")
+    if len(parts) < 3:
+        raise ApiError(400, f"Invalid path '{path}'")
+    end = next((i for i, part in enumerate(parts[2:], 3) if part.endswith(MODEL_FILE_ENDINGS)), None)
+    if end is None:
+        raise ApiError(400, "Invalid path: the file must end with .rkllm, .gguf or .rknn")
+    if not all(_fits_modelfile(part) and part not in (".", "..") for part in parts[:end]):
+        raise ApiError(400, "Invalid path: owner, repo, folder and file must each be a text on one line without a "
+                            "double quote or a backslash, and not '.' or '..'")
+    return "/".join(parts[:2]), "/".join(parts[2:end]), "/".join(parts[end:] or parts[end - 1:end])
+
+
+def _pull_events(path, data):
+    """Download the model file that `path` names (_split_pull_path) from Hugging Face into the directory
+    of a model. `model_name` in the request body `data` wins over the name in the path.
 
     Yields (file, total bytes, received bytes): once with 0 received bytes when the download can start,
     then at each change of the whole percent. The model is ready when the generator ends. Raises
     only ApiError. If the generator raises or is closed, an existing model is unchanged."""
-    parts = path.split("/")
-    if len(parts) < 3:
-        raise ApiError(400, f"Invalid path '{path}'")
-    if not parts[2].endswith(MODEL_FILE_ENDINGS):
-        raise ApiError(400, "Invalid path: the file must end with .rkllm, .gguf or .rknn")
-    model_dir = _model_dir(_request_model_name(model_name, write=True))
-    if not all(_fits_modelfile(part) for part in parts[:3]):
-        raise ApiError(400, "Invalid path: owner, repo and file must each be a text on one line without a "
-                            "double quote or a backslash")
-    repo, file = f"{parts[0]}/{parts[1]}", parts[2]
+    repo, file, model_name = _split_pull_path(path)
+    model_dir = _model_dir(_request_model_name(data.get("model_name", model_name), write=True))
+    local_file = file.rpartition("/")[2]
     try:
         url = hf_hub_url(repo_id=repo, filename=file)
     except ValueError:
@@ -448,8 +456,8 @@ def _pull_events(path, model_name):
         if received != total:
             raise ApiError(500, f"Download of '{file}' from '{repo}' is incomplete: {received} of {total} bytes")
 
-        modelfile_part = _write_modelfile_part(model_dir, _default_modelfile(repo, file))
-        os.replace(model_part, os.path.join(model_dir, file))
+        modelfile_part = _write_modelfile_part(model_dir, _default_modelfile(repo, local_file))
+        os.replace(model_part, os.path.join(model_dir, local_file))
         os.replace(modelfile_part, os.path.join(model_dir, "Modelfile"))
     except ApiError as e:
         logger.error(e.message)
@@ -493,7 +501,7 @@ def pull_model():
             return
 
         path = data["model"]
-        events = _pull_events(path, data.get("model_name", path.split("/", 3)[-1]))
+        events = _pull_events(path, data)
         # rkllama_client reads a line that starts with "Error" as a failure
         prefix = "Error"
         try:
@@ -897,12 +905,11 @@ def pull_model_ollama():
     if DEBUG_MODE:
         logger.debug(f"API pull request data: {data}")
 
-    parts = path.split("/", 3)
-    if len(parts) < 3:
+    if path.count("/") < 2:
         raise ApiError(400, f"Cannot pull '{path}': rkllama has no access to the Ollama registry. Send a "
-                            "Hugging Face path: <owner>/<repo>/<file>[/<custom name>]")
+                            "Hugging Face path: <owner>/<repo>/[<folder>/]<file>[/<custom name>]")
 
-    events = _pull_events(path, data.get("model_name", parts[-1]))
+    events = _pull_events(path, data)
     file, total, _ = next(events)
 
     # Ollama streams also for null (server/routes.go, PullHandler)

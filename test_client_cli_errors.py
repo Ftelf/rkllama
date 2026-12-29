@@ -68,22 +68,32 @@ def _exit_code(client, monkeypatch, *arguments):
     return 0
 
 
-@pytest.mark.parametrize("arg", ["tinyllama", "a/b", "a/b/c", "a/b/c/", "a//b/c", "/b/c/d"])
+@pytest.mark.parametrize("arg", ["tinyllama", "a/b", "a/b/c", "a/b/f.rkllm", "a/b/f.rkllm/",
+                                 "a/b/dir/f.rkllm", "a//f.rkllm/m", "/b/f.rkllm/m", "a/b/README.md/m"])
 def test_pull_short_argument_prints_usage_and_sends_nothing(client, monkeypatch, capsys, arg):
     calls = _record_calls(monkeypatch, client, "get", raises=requests.ConnectionError("connection refused"))
     assert _exit_code(client, monkeypatch, "pull", arg) == 1
     out = capsys.readouterr().out
-    assert "username/repo_id/model_file.rkllm/custom_model_name" in out
+    assert client.PULL_USAGE in out and ".gguf" in out and ".rknn" in out
     assert "Download complete." not in out
     assert calls == []
 
 
-@pytest.mark.parametrize("name", ["name", "library/name"])
-def test_pull_argument_sends_the_text_after_the_file_as_the_name(client, monkeypatch, capsys, name):
+@pytest.mark.parametrize("path", ["owner/repo/file.rkllm/name", "owner/repo/file.rkllm/library/name",
+                                  "owner/repo/RK3588/v1/file.gguf/name", "owner/repo/file.rkllm/name.rkllm"])
+def test_pull_sends_the_whole_path(client, monkeypatch, capsys, path):
+    _record_calls(monkeypatch, client, "get", FakeResponse())
     calls = _record_calls(monkeypatch, client, "post", FakeResponse(lines=["100%"]))
-    client.pull_model(f"owner/repo/file.rkllm/{name}")
-    assert len(calls) == 1
-    assert calls[0][1]["json"] == {"model": "owner/repo/file.rkllm", "model_name": name}
+    assert _exit_code(client, monkeypatch, "pull", path) == 0
+    assert [call[1]["json"] for call in calls] == [{"model": path}]
+
+
+def test_the_interactive_pull_sends_the_typed_name_as_model_name(client, monkeypatch, capsys):
+    calls = _record_calls(monkeypatch, client, "post", FakeResponse(lines=["100%"]))
+    entries = iter(["owner/repo ", "RK3588/file.rkllm ", "name"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(entries))
+    assert client.pull_model("")
+    assert [call[1]["json"] for call in calls] == [{"model": "owner/repo/RK3588/file.rkllm", "model_name": "name"}]
 
 
 # /pull answers 200 also for an error, which is a line of the stream that starts with "Error"
@@ -165,15 +175,15 @@ def _plain_output(client, capsys):
     return client.re.sub(r"\033\[[0-9;]*m", "", capsys.readouterr().out)
 
 
-def test_help_shows_four_part_pull_form(client, capsys):
+def test_help_shows_the_pull_form(client, capsys):
     client.print_help()
-    assert "pull [<owner>/<repo>/<file>/<model_name>] " in _plain_output(client, capsys)
+    assert "pull [<owner>/<repo>/[<folder>/]<file>/<model_name>] " in _plain_output(client, capsys)
 
 
 HTML = "<html>Internal Server Error</html>"
 JSON_LIST = '["not", "an", "object"]'
 COMMANDS = {
-    "help": "", "list": "", "ps": "", "pull": " [<owner>/<repo>/<file>/<model_name>]",
+    "help": "", "list": "", "ps": "", "pull": " [<owner>/<repo>/[<folder>/]<file>/<model_name>]",
     "info": " <model_name>", "rm": " <model_name>", "load": " <model_name>", "unload": " <model_name>",
     "run": " <model_name>",
 }

@@ -110,7 +110,7 @@ Available commands:
 help                     : Displays this help menu.
 list                     : Lists all available models on the server.
 info <model_name>        : Show informations for a specific model.
-pull [<owner>/<repo>/<file>/<model_name>] : Downloads a model via a file from Hugging Face. Asks for each part if you give none.
+pull [<owner>/<repo>/[<folder>/]<file>/<model_name>] : Downloads a model via a file from Hugging Face. Asks for each part if you give none.
 rm <model_name>          : Remove the model.
 load <model_name>        : Loads a specific model.
 unload <model_name>      : Unloads a specific model.
@@ -146,6 +146,12 @@ Vous pouvez télécharger et installer un modèle depuis la plateforme Hugging F
 
 ```bash
 rkllama_client pull nom_utilisateur/id_repo/fichier_modele.rkllm/nom_personnalise_modele
+```
+
+Si le fichier est dans un dossier du dépôt, écrivez le dossier avant le fichier :
+
+```bash
+rkllama_client pull nom_utilisateur/id_repo/dossier/fichier_modele.rkllm/nom_personnalise_modele
 ```
 
 Sinon, vous pouvez exécuter la commande de manière interactive :
