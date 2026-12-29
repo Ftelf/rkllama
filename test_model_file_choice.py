@@ -20,16 +20,23 @@ def manager():
 
 
 @pytest.fixture
-def utils():
-    return _real_model_utils()
+def loaded(monkeypatch, tmp_path, manager):
+    # _load_server stubs rkllama.api, so model_utils loads without the native runtime
+    mod = _load_server(monkeypatch, tmp_path, manager)
+    utils = _real_model_utils()
+    monkeypatch.setattr(mod, "extract_model_details", utils.extract_model_details)
+    monkeypatch.setattr(mod, "modelfile_context_length", lambda model_name, models_dir: 2048)
+    return mod, utils
 
 
 @pytest.fixture
-def server(monkeypatch, tmp_path, manager, utils):
-    mod = _load_server(monkeypatch, tmp_path, manager)
-    monkeypatch.setattr(mod, "extract_model_details", utils.extract_model_details)
-    monkeypatch.setattr(mod, "modelfile_context_length", lambda model_name, models_dir: 2048)
-    return mod
+def server(loaded):
+    return loaded[0]
+
+
+@pytest.fixture
+def utils(loaded):
+    return loaded[1]
 
 
 @pytest.fixture(params=[False, True], ids=["ascending", "descending"])
