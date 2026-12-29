@@ -82,6 +82,22 @@ def test_the_folder_of_the_first_complete_save_stays(env, monkeypatch, caplog):
     assert len(warnings(caplog)) == 1
 
 
+def test_a_download_for_a_replaced_modelfile_is_not_saved(env, monkeypatch, caplog):
+    write_files(env.repo, tokenizer={}, tokenizer_config=CONFIG)
+    save = Tokenizer.save_pretrained
+    modelfile = env.folder.parent / "Modelfile"
+
+    def pull_during_save(self, path):
+        save(self, path)
+        modelfile.write_text(modelfile.read_text().replace(REPO, "other/repository"))
+
+    monkeypatch.setattr(Tokenizer, "save_pretrained", pull_during_save)
+    caplog.set_level(logging.INFO)
+    assert env.load().folder == REPO
+    assert names(env) == ["Modelfile"]
+    assert f"the tokenizer of {REPO} is not saved" in caplog.text
+
+
 @pytest.fixture
 def broken(env, monkeypatch):
     def from_pretrained(source, trust_remote_code=None):

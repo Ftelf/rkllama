@@ -65,7 +65,7 @@ rkllama_client run model_name
 ```
 
 ### Notes:
-- **HUGGINGFACE_PATH**: The HuggingFace repository is required even when the model directory has a `tokenizer/` directory. On the first chat, generate or embedding request, the tokenizer and chattemplate are downloaded from it once and saved in `tokenizer/` inside the model directory. When that directory exists, it is used instead of the download and no internet connection is needed (see the README). You can use a repository different from that of the model, as long as the tokenizer is compatible and the chattemplate meets your needs.
+- **HUGGINGFACE_PATH**: The HuggingFace repository is required even when the model directory has a `tokenizer/` directory. On a pull of an `.rkllm` file, or else on the first chat, generate or embedding request, the tokenizer and chattemplate are downloaded from it once and saved in `tokenizer/` inside the model directory. When that directory exists, it is used instead of the download and no internet connection is needed (see the README). You can use a repository different from that of the model, as long as the tokenizer is compatible and the chattemplate meets your needs.
 - For the quantized version of the `Qwen2.5-3B` model, you can use the official repository as the **HUGGINGFACE_PATH** (example: [https://huggingface.co/Qwen/Qwen2.5-3B](https://huggingface.co/Qwen/Qwen2.5-3B)).
 
 ---

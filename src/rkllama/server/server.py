@@ -4,7 +4,7 @@ import functools
 import re
 import socket
 import threading
-from huggingface_hub import hf_hub_url, HfFileSystem
+from huggingface_hub import hf_hub_url, HfApi, HfFileSystem
 from huggingface_hub.utils import build_hf_headers
 from flask import Flask, request, jsonify, Response, stream_with_context, send_file
 from flask_cors import CORS
@@ -436,6 +436,45 @@ def _split_pull_path(path):
     return "/".join(parts[:2]), "/".join(parts[2:end]), "/".join(parts[end:] or parts[end - 1:end])
 
 
+TOKENIZER_FILES = {"tokenizer.json", "tokenizer_config.json", "tokenizer.model", "vocab.json"}
+
+
+def _tokenizer_repository(repo):
+    """The Hugging Face repository with the tokenizer for an .rkllm file of `repo`: `repo` itself if it has
+    tokenizer files or if the lookup fails, else the base model of its model card. None if the card does
+    not name exactly one valid repository."""
+    try:
+        info = HfApi().model_info(repo, timeout=10)
+        if TOKENIZER_FILES.intersection(file.rfilename for file in info.siblings):
+            return repo
+        base = info.card_data.get("base_model") if info.card_data else None
+    except Exception as e:
+        # No exception text, because it can hold a signed URL
+        logger.warning(f"The lookup of the tokenizer files of '{repo}' failed: {type(e).__name__}")
+        return repo
+    if isinstance(base, list) and len(base) == 1:
+        base = base[0]
+    if not _fits_modelfile(base):
+        return None
+    try:
+        hf_hub_url(repo_id=base, filename="tokenizer.json")
+    except ValueError:
+        return None
+    return base
+
+
+def _save_pulled_tokenizer(model_name):
+    """Download the tokenizer of a pulled model. Returns whether its tokenizer/ folder exists then."""
+    from rkllama.api.server_utils import EndpointHandler
+    try:
+        EndpointHandler.load_tokenizer(model_name)
+    except Exception as e:
+        # No exception text and no traceback, because they can hold a signed URL
+        logger.warning(f"The tokenizer of the pulled model '{model_name}' did not load: "
+                       f"{type(e.__cause__ or e).__name__}")
+    return os.path.isdir(os.path.join(_model_dir(model_name), "tokenizer"))
+
+
 def _set_tokenizer_aside(model_dir):
     """Rename the tokenizer/ of the previous model, because a user can have made it by hand. Returns the
     new path, or None without a tokenizer/."""
@@ -453,12 +492,17 @@ def _pull_events(path, data):
     """Download the model file that `path` names (_split_pull_path) from Hugging Face into the directory
     of a model. `model_name` in the request body `data` wins over the name in the path.
 
-    Yields (file, total bytes, received bytes): once with 0 received bytes when the download can start,
-    then at each change of the whole percent. The model is ready when the generator ends. Raises
-    only ApiError. If the generator raises or is closed, an existing model is unchanged."""
+    Yields the progress lines of Ollama (api/types.go, ProgressResponse): once with 0 completed bytes when
+    the download can start, then at each change of the whole percent. After the files are replaced, an
+    .rkllm file has lines with only a status about the tokenizer. The model is ready when the generator
+    ends. Raises only ApiError.
+    If the generator raises or is closed before the files are replaced, an existing model is unchanged.
+    A tokenizer that does not download is no error."""
     repo, file, model_name = _split_pull_path(path)
-    model_dir = _model_dir(_request_model_name(data.get("model_name", model_name), write=True))
+    model_name = _request_model_name(data.get("model_name", model_name), write=True)
+    model_dir = _model_dir(model_name)
     local_file = file.rpartition("/")[2]
+    is_rkllm = local_file.endswith(".rkllm")
     try:
         url = hf_hub_url(repo_id=repo, filename=file)
     except ValueError:
@@ -487,25 +531,27 @@ def _pull_events(path, data):
             created = not os.path.isdir(model_dir)
             os.makedirs(model_dir, exist_ok=True)
             with open(model_part, "wb") as f:
-                yield file, total, 0
+                progress = {"status": f"pulling {file}", "total": total}
+                yield {**progress, "completed": 0}
                 received, percent = 0, None
                 for chunk in r.iter_content(chunk_size=8192):
                     f.write(chunk)
                     received += len(chunk)
                     if received * 100 // total != percent:
                         percent = received * 100 // total
-                        yield file, total, received
+                        yield {**progress, "completed": received}
         if received != total:
             raise ApiError(500, f"Download of '{file}' from '{repo}' is incomplete: {received} of {total} bytes")
 
+        tokenizer_repo = _tokenizer_repository(repo) if is_rkllm else None
         modelfile = os.path.join(model_dir, "Modelfile")
         has_modelfile = os.path.isfile(modelfile)
         old_file = None
-        if has_modelfile and local_file.endswith(".rkllm"):
+        if has_modelfile and is_rkllm:
             old_file = read_modelfile(Path(modelfile).read_text(errors="replace")).get("FROM")
         # A vision encoder belongs to the model that the Modelfile names
         if not (has_modelfile and local_file.endswith(".rknn")):
-            modelfile_part = _write_modelfile_part(model_dir, _default_modelfile(repo, local_file))
+            modelfile_part = _write_modelfile_part(model_dir, _default_modelfile(tokenizer_repo or repo, local_file))
         os.replace(model_part, os.path.join(model_dir, local_file))
         # Before the Modelfile, because only the old Modelfile tells the next pull that tokenizer/ is old
         backup = None
@@ -520,6 +566,24 @@ def _pull_events(path, data):
                 raise
         if backup:
             logger.info(f"Renamed the tokenizer of the previous model to '{backup}'")
+
+        if is_rkllm and os.path.isdir(os.path.join(model_dir, "tokenizer")):
+            status = f"the existing tokenizer/ of '{model_name}' stays"
+            logger.info(status)
+            yield {"status": status}
+        elif tokenizer_repo:
+            logger.info(f"The tokenizer repository of '{model_name}' is '{tokenizer_repo}'")
+            yield {"status": f"tokenizer repository: {tokenizer_repo}"}
+            if not _save_pulled_tokenizer(model_name):
+                status = (f"the tokenizer of {tokenizer_repo} could not be downloaded or saved. The first request "
+                          f"tries again. If that fails too, set HUGGINGFACE_PATH in the Modelfile of '{model_name}'")
+                logger.warning(status)
+                yield {"status": status}
+        elif is_rkllm:
+            status = (f"'{repo}' has no tokenizer files, and its model card does not name exactly one base model. "
+                      f"Set HUGGINGFACE_PATH in the Modelfile of '{model_name}'")
+            logger.warning(status)
+            yield {"status": status}
     except ApiError as e:
         logger.error(e.message)
         raise
@@ -566,11 +630,11 @@ def pull_model():
         # rkllama_client reads a line that starts with "Error" as a failure
         prefix = "Error"
         try:
-            file, total, _ = next(events)
+            total = next(events)["total"]
             prefix = "Error during download"
-            yield f"Downloading {file} ({total / (1024**2):.2f} MB)...\n"
-            for _, _, received in events:
-                yield f"{received * 100 // total}%\n"
+            yield f"Downloading {_split_pull_path(path)[1]} ({total / (1024**2):.2f} MB)...\n"
+            for event in events:
+                yield f"{event['completed'] * 100 // total}%\n" if "completed" in event else f"{event['status']}\n"
         except ApiError as e:
             yield f"{prefix}: {e.message}\n"
         finally:
@@ -971,24 +1035,25 @@ def pull_model_ollama():
                             "Hugging Face path: <owner>/<repo>/[<folder>/]<file>[/<custom name>]")
 
     events = _pull_events(path, data)
-    file, total, _ = next(events)
+    next(events)
 
     # Ollama streams also for null (server/routes.go, PullHandler)
     if data.get("stream") is False:
         from rkllama.api.server_utils import _client_socket, _peer_closed, CLIENT_GONE_STATUS
         client = _client_socket()
-        for _ in events:
-            if client is not None and _peer_closed(client):
+        for event in events:
+            # A line without "completed" comes after the files are replaced
+            if "completed" in event and client is not None and _peer_closed(client):
                 events.close()
-                logger.info(f"The client disconnected during the pull of '{file}': pull stopped")
+                logger.info(f"The client disconnected during the pull of {path!r}: pull stopped")
                 raise ApiError(CLIENT_GONE_STATUS, "The client disconnected before the pull was complete.")
         return jsonify({"status": "success"}), 200
 
     def generate_lines():
         try:
             yield json.dumps({"status": "pulling manifest"}) + "\n"
-            for _, _, received in events:
-                yield json.dumps({"status": f"pulling {file}", "total": total, "completed": received}) + "\n"
+            for event in events:
+                yield json.dumps(event) + "\n"
             yield json.dumps({"status": "success"}) + "\n"
         except ApiError as e:
             yield json.dumps(error_body(OLLAMA, e)) + "\n"

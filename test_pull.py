@@ -3,9 +3,11 @@ import http.server
 import json
 import logging
 import os
+import shutil
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -32,6 +34,20 @@ class HuggingFace:
         self.asked = []
         self.gets = []
         self.closed = 0
+        self.files = ["f.rkllm", "tokenizer.json"]
+        self.card = None
+        self.looked_up = []
+        self.lookup_timeouts = []
+        self.tokenizers = []
+        self.tokenizer_error = None
+
+    def model_info(self, repo, timeout):
+        self.looked_up.append(repo)
+        self.lookup_timeouts.append(timeout)
+        if isinstance(self.files, Exception):
+            raise self.files
+        return types.SimpleNamespace(siblings=[types.SimpleNamespace(rfilename=name) for name in self.files],
+                                     card_data=self.card)
 
     def file_system(self, **kwargs):
         return FileSystem(self, kwargs)
@@ -74,11 +90,35 @@ class Download:
             yield chunk
 
 
-@pytest.fixture
-def hub(server, monkeypatch):
+def _hub_url(repo_id, filename):
+    if repo_id.count("/") > 1 or "@" in repo_id:
+        raise ValueError(repo_id)
+    return f"https://hub.example/{repo_id}/{filename}"
+
+
+def _fake_hub(server, models, monkeypatch):
     fake = HuggingFace()
+
+    def load_tokenizer(model_name):
+        """Reads the repository from the Modelfile and saves tokenizer/, as the real one."""
+        repo = server.read_modelfile((models / model_name / "Modelfile").read_text())["HUGGINGFACE_PATH"]
+        fake.tokenizers.append(repo)
+        if fake.tokenizer_error:
+            raise OSError(f"failed for {SIGNED_URL}") from fake.tokenizer_error
+        (models / model_name / "tokenizer").mkdir()
+        (models / model_name / "tokenizer" / "chat_template.jinja").write_text("tools enable_thinking")
+
+    monkeypatch.setattr(sys.modules["rkllama.api.server_utils"], "EndpointHandler",
+                        types.SimpleNamespace(load_tokenizer=load_tokenizer), raising=False)
+    monkeypatch.setattr(server, "HfApi", lambda: fake)
     monkeypatch.setattr(server, "HfFileSystem", fake.file_system)
-    monkeypatch.setattr(server, "hf_hub_url", lambda repo_id, filename: f"https://hub.example/{repo_id}/{filename}")
+    return fake
+
+
+@pytest.fixture
+def hub(server, models, monkeypatch):
+    fake = _fake_hub(server, models, monkeypatch)
+    monkeypatch.setattr(server, "hf_hub_url", _hub_url)
     monkeypatch.setattr(server.requests, "get", fake.get)
     return fake
 
@@ -107,7 +147,7 @@ def _legacy_pull(server, monkeypatch, **body):
 
 
 def _assert_pulled(model_dir, repo="o/r"):
-    assert sorted(p.name for p in model_dir.iterdir()) == ["Modelfile", "f.rkllm"]
+    assert sorted(p.name for p in model_dir.iterdir()) == ["Modelfile", "f.rkllm", "tokenizer"]
     assert (model_dir / "f.rkllm").read_bytes() == CONTENT
     assert f'\nFROM="f.rkllm"\n\nHUGGINGFACE_PATH="{repo}"\n' in (model_dir / "Modelfile").read_text()
 
@@ -119,9 +159,10 @@ def test_a_stream_has_one_json_line_for_each_percent(server, monkeypatch, hub, m
     assert all(line.endswith("\n") and line.count("\n") == 1 for line in lines)
     events = [json.loads(line) for line in lines]
     assert events[0] == {"status": "pulling manifest"}
-    assert events[-1] == {"status": "success"}
+    assert events[-2:] == [{"status": "tokenizer repository: o/r"}, {"status": "success"}]
+    assert hub.lookup_timeouts == [10]
     # 5 bytes are 0 %, and then each percent has 10 bytes
-    assert events[1:-1] == [{"status": "pulling f.rkllm", "total": 1000, "completed": n}
+    assert events[1:-2] == [{"status": "pulling f.rkllm", "total": 1000, "completed": n}
                             for n in [5, *range(10, 1001, 10)]]
     _assert_pulled(models / "m")
     assert hub.closed == 1
@@ -291,7 +332,7 @@ def test_a_failure_in_the_download_is_the_last_line(server, monkeypatch, request
     before = _snapshot_with_content(tmp_path)
     events = [json.loads(line) for line in _api_pull(server, monkeypatch).response]
     assert events[-1] == {"error": message}
-    assert {"status": "success"} not in events and "completed" in events[-2]
+    assert {"status": "success"} not in events and any("completed" in event for event in events)
     assert _snapshot_with_content(tmp_path) == before
     assert hub.closed == 1
     assert "secret" not in caplog.text
@@ -391,7 +432,8 @@ def test_two_pulls_of_one_model_do_not_share_a_file(server, monkeypatch, hub, mo
 def test_the_legacy_pull_keeps_its_text(server, monkeypatch, hub, models):
     response = _legacy_pull(server, monkeypatch)
     assert response.content_type == "text/plain"
-    assert list(response.response) == ["Downloading f.rkllm (0.00 MB)...\n", *(f"{n}%\n" for n in range(101))]
+    assert list(response.response) == ["Downloading f.rkllm (0.00 MB)...\n", *(f"{n}%\n" for n in range(101)),
+                                       "tokenizer repository: o/r\n"]
     _assert_pulled(models / "m")
 
 
@@ -419,7 +461,8 @@ def test_the_file_can_be_in_a_folder_of_the_repository(server, monkeypatch, hub,
         assert [asked[0] for asked in hub.asked] == [f"o/r/{file}"]
         assert [url for url, _ in hub.gets] == [f"https://hub.example/o/r/{file}"]
         local_file = file.split("/")[-1]
-        assert sorted(p.name for p in (models / name).iterdir()) == ["Modelfile", local_file]
+        assert sorted(p.name for p in (models / name).iterdir()) == (
+            ["Modelfile", local_file] + ["tokenizer"] * file.endswith(".rkllm"))
         assert (models / name / local_file).read_bytes() == CONTENT
         assert f'\nFROM="{local_file}"\n\nHUGGINGFACE_PATH="o/r"\n' in (models / name / "Modelfile").read_text()
 
@@ -461,8 +504,16 @@ def test_the_client_sends_each_path_in_which_the_server_finds_a_file_and_a_name(
 
 
 def _pull_into_m(server, monkeypatch, file, pull=_api_pull):
+    """The lines of the answer about the tokenizer, in the form of /pull."""
     lines = list(pull(server, monkeypatch, model=f"o/r/{file}/m").response)
-    assert lines[-1] == ("100%\n" if pull is _legacy_pull else '{"status": "success"}\n')
+    if pull is _legacy_pull:
+        assert not [line for line in lines if line.startswith("Error")]
+        return [line.strip() for line in lines[lines.index("100%\n") + 1:]]
+    assert lines.pop() == '{"status": "success"}\n'
+    return [event["status"] for event in map(json.loads, lines[1:]) if "completed" not in event]
+
+
+BOTH_ROUTES = pytest.mark.parametrize("pull", [_api_pull, _legacy_pull], ids=["/api/pull", "/pull"])
 
 
 @pytest.fixture
@@ -476,34 +527,37 @@ def test_another_rkllm_file_sets_the_tokenizer_aside(server, monkeypatch, caplog
     caplog.set_level(logging.INFO)
     first = _snapshot_with_content(old_tokenizer)
     _pull_into_m(server, monkeypatch, "RK3588/g.rkllm")
-    assert not old_tokenizer.exists() and _snapshot_with_content(old_model / "tokenizer.old-1") == first
+    assert _snapshot_with_content(old_model / "tokenizer.old-1") == first
     assert f"'{old_model / 'tokenizer.old-1'}'" in caplog.text
 
-    old_tokenizer.mkdir()
-    (old_tokenizer / "tokenizer.json").write_text("of g")
     second = _snapshot_with_content(old_tokenizer)
     _pull_into_m(server, monkeypatch, "h.rkllm", _legacy_pull)
-    assert not old_tokenizer.exists() and _snapshot_with_content(old_model / "tokenizer.old-2") == second
+    assert _snapshot_with_content(old_model / "tokenizer.old-2") == second != first
     assert _snapshot_with_content(old_model / "tokenizer.old-1") == first
     assert f"'{old_model / 'tokenizer.old-2'}'" in caplog.text
 
     (old_model / "Modelfile").write_bytes(b'FROM="h.rkllm"\nSYSTEM="caf\xe9"\n')  # no UTF-8
     _pull_into_m(server, monkeypatch, "i.rkllm")
     assert 'FROM="i.rkllm"' in (old_model / "Modelfile").read_text()
-    assert len(list(old_model.glob("tokenizer*"))) == 2
+    assert sorted(p.name for p in old_model.glob("tokenizer*")) == ["tokenizer", "tokenizer.old-1", "tokenizer.old-2",
+                                                                    "tokenizer.old-3"]
 
 
 @pytest.mark.parametrize("modelfile", [OLD_MODELFILE, 'FROM="./f.rkllm"\n', None, 'SYSTEM="no FROM"\n'],
                          ids=["same file", "same file as a path", "no Modelfile", "no FROM"])
-def test_a_pull_keeps_the_tokenizer_that_can_belong_to_the_model(server, monkeypatch, hub, old_model, old_tokenizer,
-                                                                 modelfile):
+def test_a_pull_keeps_the_tokenizer_that_can_belong_to_the_model(server, monkeypatch, caplog, hub, old_model,
+                                                                 old_tokenizer, modelfile):
+    caplog.set_level(logging.INFO)
     (old_model / "Modelfile").unlink()
     if modelfile:
         (old_model / "Modelfile").write_text(modelfile)
     before = _snapshot_with_content(old_tokenizer)
-    _pull_into_m(server, monkeypatch, "f.rkllm")
+    for card in ({"base_model": "b/one"}, None):
+        hub.files, hub.card = ["f.rkllm"], card
+        assert _pull_into_m(server, monkeypatch, "f.rkllm") == ["the existing tokenizer/ of 'm' stays"]
+    assert "the existing tokenizer/ of 'm' stays" in caplog.text and "HUGGINGFACE_PATH" not in caplog.text
     assert _snapshot_with_content(old_tokenizer) == before
-    assert len(list(old_model.glob("tokenizer*"))) == 1
+    assert hub.tokenizers == [] and len(list(old_model.glob("tokenizer*"))) == 1
 
 
 def test_only_the_link_to_a_tokenizer_is_renamed(server, monkeypatch, hub, old_model, old_tokenizer, tmp_path):
@@ -513,7 +567,7 @@ def test_only_the_link_to_a_tokenizer_is_renamed(server, monkeypatch, hub, old_m
     before = _snapshot_with_content(shared)
     _pull_into_m(server, monkeypatch, "g.rkllm")
     assert os.readlink(old_model / "tokenizer.old-1") == str(shared)
-    assert not os.path.lexists(old_tokenizer) and _snapshot_with_content(shared) == before
+    assert not old_tokenizer.is_symlink() and _snapshot_with_content(shared) == before
 
 
 def test_a_link_without_a_target_is_renamed_too(server, monkeypatch, hub, old_model):
@@ -564,23 +618,117 @@ def test_a_failed_pull_of_another_file_changes_nothing(server, monkeypatch, hub,
 def test_a_vision_encoder_keeps_the_modelfile(server, monkeypatch, hub, old_model, old_tokenizer, pull):
     modelfile = b'FROM="f.rkllm"\r\nSYSTEM="caf\xe9"\n'  # no UTF-8
     (old_model / "Modelfile").write_bytes(modelfile)
-    _pull_into_m(server, monkeypatch, "f.rknn", pull)
+    assert _pull_into_m(server, monkeypatch, "f.rknn", pull) == []
     assert (old_model / "Modelfile").read_bytes() == modelfile
     assert (old_model / "f.rknn").read_bytes() == CONTENT and (old_tokenizer / "tokenizer.json").is_file()
-    assert not list(old_model.glob("*.part"))
+    assert not list(old_model.glob("*.part")) and hub.looked_up == hub.tokenizers == []
 
 
 def test_a_gguf_file_still_writes_its_modelfile(server, monkeypatch, hub, old_model, old_tokenizer):
-    _pull_into_m(server, monkeypatch, "f.gguf")
+    assert _pull_into_m(server, monkeypatch, "f.gguf") == []
     assert 'FROM="f.gguf"' in (old_model / "Modelfile").read_text()
-    assert (old_tokenizer / "tokenizer.json").is_file()
+    assert (old_tokenizer / "tokenizer.json").is_file() and hub.looked_up == hub.tokenizers == []
+
+
+def _huggingface_path(models):
+    return [line for line in (models / "m" / "Modelfile").read_text().splitlines() if "HUGGINGFACE_PATH" in line]
+
+
+@BOTH_ROUTES
+def test_the_base_model_gives_the_missing_tokenizer(server, monkeypatch, caplog, hub, models, pull):
+    caplog.set_level(logging.INFO)
+    hub.files = ["f.rkllm", "sub/tokenizer.json", "README.md"]
+    for base, repo in (("b/one", "b/one"), (["b/two"], "b/two"), ("gpt2", "gpt2")):
+        hub.card = {"base_model": base}
+        hub.tokenizers.clear()
+        assert _pull_into_m(server, monkeypatch, "f.rkllm", pull) == [f"tokenizer repository: {repo}"]
+        assert _huggingface_path(models) == [f'HUGGINGFACE_PATH="{repo}"'] and hub.tokenizers == [repo]
+        assert f"The tokenizer repository of 'm' is '{repo}'" in caplog.text
+        shutil.rmtree(models / "m" / "tokenizer")
+
+
+def test_the_tokenizer_of_the_repository_wins_over_the_base_model(server, monkeypatch, hub, models):
+    hub.card = {"base_model": "b/one"}
+    for file in ("tokenizer.json", "tokenizer_config.json", "tokenizer.model", "vocab.json"):
+        hub.files = ["f.rkllm", file]
+        _pull_into_m(server, monkeypatch, "f.rkllm")
+        assert _huggingface_path(models) == ['HUGGINGFACE_PATH="o/r"']
+    assert hub.tokenizers == ["o/r"]
+
+
+@BOTH_ROUTES
+def test_without_one_base_model_a_line_says_what_to_set(server, monkeypatch, caplog, hub, models, pull):
+    hub.files = ["f.rkllm"]
+    for card in (None, *({"base_model": base} for base in (None, [], ["b/one", "b/two"], "", 5, 'b/one"\nSYSTEM="x',
+                                                           "../../etc/passwd", "a/b/c"))):
+        hub.card = card
+        caplog.clear()
+        [line] = _pull_into_m(server, monkeypatch, "f.rkllm", pull)
+        assert line == ("'o/r' has no tokenizer files, and its model card does not name exactly one base model. "
+                        "Set HUGGINGFACE_PATH in the Modelfile of 'm'")
+        assert line in caplog.text
+        assert _huggingface_path(models) == ['HUGGINGFACE_PATH="o/r"'] and hub.tokenizers == []
+
+
+@BOTH_ROUTES
+def test_a_tokenizer_that_does_not_download_leaves_a_complete_pull(server, monkeypatch, caplog, hub, models, pull):
+    hub.files, hub.card = ["f.rkllm"], {"base_model": "b/one"}
+    hub.tokenizer_error = PermissionError("gated")
+    _, line = _pull_into_m(server, monkeypatch, "f.rkllm", pull)
+    assert line.startswith("the tokenizer of b/one could not be downloaded") and line in caplog.text
+    assert "'m' did not load: PermissionError" in caplog.text and "secret" not in caplog.text
+    assert _huggingface_path(models) == ['HUGGINGFACE_PATH="b/one"']
+    assert sorted(p.name for p in (models / "m").iterdir()) == ["Modelfile", "f.rkllm"]
+
+
+@pytest.mark.parametrize("card, line", [({"base_model": "b/one"}, "tokenizer repository: b/one"),
+                                        (None, "Set HUGGINGFACE_PATH")], ids=["base model", "no base model"])
+@BOTH_ROUTES
+def test_a_client_drop_at_the_first_tokenizer_line_keeps_the_new_model(server, monkeypatch, hub, models, pull, card,
+                                                                       line):
+    hub.files, hub.card = ["f.rkllm"], card
+    stream = pull(server, monkeypatch).response
+    assert next(text for text in stream if line in text)
+    stream.close()
+    assert sorted(p.name for p in (models / "m").iterdir()) == ["Modelfile", "f.rkllm"]
+    assert (models / "m" / "f.rkllm").read_bytes() == CONTENT
+
+
+def test_a_client_that_leaves_after_the_download_does_not_stop_the_pull(server, monkeypatch, caplog, hub, models):
+    caplog.set_level(logging.INFO)
+    hub.tokenizer_error = PermissionError("gated")
+    server_utils = sys.modules["rkllama.api.server_utils"]
+    monkeypatch.setattr(server_utils, "_client_socket", lambda: "socket")
+    monkeypatch.setattr(server_utils, "_peer_closed", lambda sock: bool(hub.looked_up))
+    _, status = _api_pull(server, monkeypatch, stream=False)
+    assert status == 200 and hub.tokenizers == ["o/r"] and "pull stopped" not in caplog.text
+    assert (models / "m" / "f.rkllm").read_bytes() == CONTENT
+
+
+def test_a_tokenizer_that_is_not_saved_has_a_line(server, monkeypatch, hub):
+    monkeypatch.setattr(sys.modules["rkllama.api.server_utils"].EndpointHandler, "load_tokenizer",
+                        lambda model_name: None)
+    assert "could not be downloaded or saved" in _pull_into_m(server, monkeypatch, "f.rkllm")[-1]
+
+
+def test_a_failed_lookup_does_not_stop_the_pull(server, monkeypatch, caplog, hub, models):
+    hub.files = server.requests.ConnectTimeout(f"timeout for {SIGNED_URL}")
+    assert _pull_into_m(server, monkeypatch, "f.rkllm") == ["tokenizer repository: o/r"]
+    assert _huggingface_path(models) == ['HUGGINGFACE_PATH="o/r"'] and hub.tokenizers == ["o/r"]
+    assert "of 'o/r' failed: ConnectTimeout" in caplog.text and "secret" not in caplog.text
+
+
+def test_a_pulled_model_has_its_chat_template_at_once(server, monkeypatch, hub):
+    response, status = _api_pull(server, monkeypatch, stream=False)
+    assert (status, json.loads(response.response)) == (200, {"status": "success"})
+    assert "tools" in server._default_chat_template("m") and server._thinking_capability("m") is True
 
 
 TOKEN = "hf_invented"
 
 
 @pytest.fixture
-def hub_with_redirect(server, monkeypatch):
+def hub_with_redirect(server, models, monkeypatch):
     """A local Hugging Face that redirects a download to a signed address on another host, with the real
     requests.get. Its value is the list of (path without the query, Authorization header)."""
     seen = []
@@ -600,7 +748,7 @@ def hub_with_redirect(server, monkeypatch):
             pass
 
     monkeypatch.setenv("NO_PROXY", "*")
-    monkeypatch.setattr(server, "HfFileSystem", HuggingFace().file_system)
+    _fake_hub(server, models, monkeypatch)
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as hub:
         monkeypatch.setattr(server, "hf_hub_url",
                             lambda repo_id, filename: f"http://127.0.0.1:{hub.server_port}/{filename}")

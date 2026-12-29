@@ -311,6 +311,14 @@ Downloading <file> (<size> MB)...
 ```
 One line for each whole percent. `<file>` is the path in the repository, with the folder.
 
+After the download of an `.rkllm` file, the pull also downloads the tokenizer, if the model has no `tokenizer/` directory. These lines can follow, and none of them is an error:
+```txt
+tokenizer repository: <repository>
+'<owner>/<repo>' has no tokenizer files, and its model card does not name exactly one base model. Set HUGGINGFACE_PATH in the Modelfile of '<custom name>'
+the tokenizer of <repository> could not be downloaded or saved. The first request tries again. If that fails too, set HUGGINGFACE_PATH in the Modelfile of '<custom name>'
+the existing tokenizer/ of '<custom name>' stays
+```
+
 - **200 OK with an `Error` line**: Errors are streamed as plain-text lines inside the same 200 answer, never as a 400 status (a body that is not a JSON object fails with a 500 instead). Possible lines:
 ```txt
 Error: Model not specified.
@@ -321,7 +329,7 @@ Error during download: <message>
 ```
 If Hugging Face refuses the download, `<message>` names the file, the repository and the HTTP status. For an unexpected error it is a fixed text, and the cause is in the server log.
 
-If the download fails or the client disconnects, an existing model with the same name does not change. If it succeeds, it replaces a file with the same name and writes a new Modelfile. An `.rknn` file keeps an existing Modelfile. If an `.rkllm` file has another name than the `FROM=` of the old Modelfile, the pull renames `tokenizer/` to `tokenizer.old-<number>`. Other files of the model directory stay. Details in `ollama-compatibility.md`, "Pull a model".
+If the download of the model file fails or the client disconnects during it, an existing model with the same name does not change. If it succeeds, it replaces a file with the same name and writes a new Modelfile. An `.rknn` file keeps an existing Modelfile. If an `.rkllm` file has another name than the `FROM=` of the old Modelfile, the pull renames `tokenizer/` to `tokenizer.old-<number>`. Other files of the model directory stay. Details in `ollama-compatibility.md`, "Pull a model".
 
 #### **Example**
 ```bash
