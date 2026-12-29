@@ -2,7 +2,6 @@ import json
 import logging
 import math
 from typing import Any, Dict, Optional, Tuple, Union, List
-import re
 import copy
 import uuid
 import time
@@ -1131,27 +1130,6 @@ def strtobool (val):
         raise ValueError("invalid truth value %r" % (val,))
     
 
-# int() raises for an integer with too many digits, and then the end of its object is not known
-_LENIENT_DECODER = json.JSONDecoder(parse_int=str)
-
-
-def extract_json_tools_from_text(s, index=0):
-    """Yield the text of each JSON object in ``s`` that looks like a tool call: it has the key ``name``,
-    and ``arguments`` or ``parameters``. An object inside another JSON object is not found. The scan ends
-    at an object that is nested too deep for the decoder: a new try at each inner object takes seconds."""
-    while (index := s.find('{', index)) != -1:
-        try:
-            candidate, end = _LENIENT_DECODER.raw_decode(s, index)
-        except json.JSONDecodeError:
-            index += 1
-            continue
-        except RecursionError:
-            return
-        if "name" in candidate and ("arguments" in candidate or "parameters" in candidate):
-            yield s[index:end]
-        index = end
-
-
 def _json_object(value):
     """``value`` if it is an object, the object that a string holds, or None."""
     if isinstance(value, str):
@@ -1160,58 +1138,6 @@ def _json_object(value):
         except (ValueError, RecursionError):
             return None
     return value if isinstance(value, dict) else None
-
-
-def _parse_json_tool_call(text, tools):
-    """(call, None), or (None, reason) if the object in ``text`` is not a call of a tool in ``tools``.
-    With None as ``tools``, any name counts. The reason goes into the log, so it holds no text of the
-    answer."""
-    try:
-        function = _strict_json_loads(text)
-    except (ValueError, RecursionError):
-        return None, "invalid number"
-    name = function["name"]
-    declared = [tool.get("name") for tool in _tool_functions(tools)]
-    if not isinstance(name, str) or (tools is not None and name not in declared):
-        return None, "unknown tool name"
-    arguments = _json_object(function.get("arguments"))
-    if arguments is None:
-        arguments = _json_object(function.pop("parameters", None))
-    if arguments is None:
-        return None, "arguments are not an object"
-    function["arguments"] = arguments
-    return {"function": function}, None
-
-
-def get_tool_calls_generic(response, tools=None):
-    """The tool calls in a text, as (tool_calls, reasons):
-      - tool_calls: [{"function": {"name": ..., "arguments": {...}}}, ...], one for each JSON object with
-        the name of a tool in ``tools`` and, as ``arguments`` or ``parameters``, an object or a string
-        that holds one. If both fit, ``arguments`` counts (Ollama tools/tools.go, findTool and
-        findArguments). Other keys of the object stay
-      - reasons: why the other objects that look like a call are not one
-
-    Llama 3.2 writes its calls as such objects, without <tool_call> tags."""
-
-    logger.debug(f"Searching tools with generic method: get_tool_calls_generic")
-
-    parsed = [_parse_json_tool_call(text, tools) for text in extract_json_tools_from_text(response)]
-    return [call for call, _ in parsed if call], [reason for _, reason in parsed if reason]
-
-
-_TOOL_CALL_OPEN = "<tool_call>"
-_TOOL_CALL_CLOSE = "</tool_call>"
-_XML_BLOCK_START_RE = re.compile(r"\s*<function=")
-_XML_TOOL_CALL_RE = re.compile(r"<tool_call>\s*<function=")
-_XML_FUNCTION_OPEN = "<function="
-_XML_FUNCTION_CLOSE = "</function>"
-_XML_PARAMETER_OPEN = "<parameter="
-_XML_PARAMETER_CLOSE = "</parameter>"
-_XML_NAME_RE = re.compile(r"([^>\n]*)>")
-_XML_WHITESPACE_RE = re.compile(r"\s*")
-_INTEGER_RE = re.compile(r"-?[0-9]+")
-_JSON_NUMBER_RE = re.compile(r"-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?")
-_NOT_CONVERTED = object()
 
 
 def _strict_json_loads(text):
@@ -1229,100 +1155,6 @@ def _strict_json_loads(text):
     return json.loads(text, parse_constant=reject_constant, parse_float=finite_float)
 
 
-def _to_int(text):
-    try:
-        return int(text)
-    except ValueError:   # more digits than int() accepts from a string (sys.set_int_max_str_digits)
-        return _NOT_CONVERTED
-
-
-def _convert_xml_value(text, type_name):
-    """Convert the stripped text of a parameter to `type_name`, or return _NOT_CONVERTED."""
-    if type_name == "integer":
-        return _to_int(text) if _INTEGER_RE.fullmatch(text) else _NOT_CONVERTED
-    if type_name == "number":
-        match = _JSON_NUMBER_RE.fullmatch(text)
-        if not match:
-            return _NOT_CONVERTED
-        if match.group(1) is None and match.group(2) is None:
-            return _to_int(text)
-        value = float(text)
-        return value if math.isfinite(value) else _NOT_CONVERTED
-    if type_name == "boolean":
-        lowered = text.lower()
-        if lowered in ("true", "false"):
-            return lowered == "true"
-        return _NOT_CONVERTED
-    if type_name == "null":
-        return None if text == "null" else _NOT_CONVERTED
-    if type_name in ("object", "array"):
-        try:
-            value = _strict_json_loads(text)
-        except (ValueError, RecursionError):
-            return _NOT_CONVERTED
-        expected = dict if type_name == "object" else list
-        return value if isinstance(value, expected) else _NOT_CONVERTED
-    return _NOT_CONVERTED
-
-
-def _schema_types(prop_schema):
-    """The types that a property schema allows, in the order in which coerce_xml_value tries them.
-    "null" comes first, because "string" takes any text. A `$ref` and a missing or unknown type count
-    as "string". Of an `anyOf` / `oneOf` entry, only a single `type` is read."""
-    if not isinstance(prop_schema, dict) or "$ref" in prop_schema:
-        return ["string"]
-    declared = prop_schema.get("type")
-    if isinstance(declared, str):
-        names = [declared]
-    elif isinstance(declared, list):
-        names = list(declared)
-    else:
-        names = []
-        for key in ("anyOf", "oneOf"):
-            options = prop_schema.get(key)
-            if isinstance(options, list):
-                for option in options:
-                    if isinstance(option, dict) and "$ref" not in option and isinstance(option.get("type"), str):
-                        names.append(option["type"])
-                    else:
-                        names.append("string")
-                break
-    known = ("string", "integer", "number", "boolean", "null", "object", "array")
-    names = [name if name in known else "string" for name in names] or ["string"]
-    if "null" in names:
-        names = ["null"] + [name for name in names if name != "null"]
-    return names
-
-
-def _strip_one_newline(raw):
-    """`raw` without one leading and one trailing line break ("\\r\\n" or "\\n"), if it has them. The
-    template puts one on each side of a value (Qwen3.5 chat_template.jinja)."""
-    for newline in ("\r\n", "\n"):
-        if raw.startswith(newline):
-            raw = raw[len(newline):]
-            break
-    for newline in ("\r\n", "\n"):
-        if raw.endswith(newline):
-            raw = raw[:-len(newline)]
-            break
-    return raw
-
-
-def coerce_xml_value(raw, prop_schema):
-    """The raw text of an XML tool-call parameter, as the type that its JSON schema asks for. Without a
-    usable schema, or if the text does not convert, the value is a string with its whitespace, without
-    the line breaks that _strip_one_newline takes off."""
-    as_string = _strip_one_newline(raw)
-    stripped = raw.strip()
-    for type_name in _schema_types(prop_schema):
-        if type_name == "string":
-            return as_string
-        value = _convert_xml_value(stripped, type_name)
-        if value is not _NOT_CONVERTED:
-            return value
-    return as_string
-
-
 def _tool_functions(tools):
     """The ``function`` of each tool of the request. A tool without one is left out."""
     functions = [tool.get("function") for tool in tools if isinstance(tool, dict)] if isinstance(tools, list) else []
@@ -1337,128 +1169,6 @@ def _tool_parameter_schemas(tools, function_name):
             properties = parameters.get("properties") if isinstance(parameters, dict) else None
             return properties if isinstance(properties, dict) else None
     return None
-
-
-def _read_xml_name(inner, pos):
-    """Read `NAME>` at pos: (stripped name, position after '>'), or None if the name is empty or its
-    line has no '>'."""
-    match = _XML_NAME_RE.match(inner, pos)
-    if not match:
-        return None
-    name = match.group(1).strip()
-    return (name, match.end()) if name else None
-
-
-def _parse_xml_tool_call_strict(inner, tools):
-    """(call, None), or (None, reason) if the text does not follow the grammar: one <function=NAME>,
-    zero or more <parameter=PNAME>VALUE</parameter>, </function>, with only whitespace around them.
-    VALUE ends at the first </parameter>. The reason goes into the log, so it holds no text of the
-    answer."""
-    pos = _XML_WHITESPACE_RE.match(inner).end()
-    if not inner.startswith(_XML_FUNCTION_OPEN, pos):
-        return None, "no <function= at the start"
-    function = _read_xml_name(inner, pos + len(_XML_FUNCTION_OPEN))
-    if function is None:
-        return None, "empty or invalid function name"
-    function_name, pos = function
-    schemas = _tool_parameter_schemas(tools, function_name) or {}
-    arguments = {}
-    while True:
-        pos = _XML_WHITESPACE_RE.match(inner, pos).end()
-        if inner.startswith(_XML_FUNCTION_CLOSE, pos):
-            pos += len(_XML_FUNCTION_CLOSE)
-            break
-        if not inner.startswith(_XML_PARAMETER_OPEN, pos):
-            return None, "text between elements or missing </function>"
-        parameter = _read_xml_name(inner, pos + len(_XML_PARAMETER_OPEN))
-        if parameter is None:
-            return None, "empty or invalid parameter name"
-        parameter_name, pos = parameter
-        end = inner.find(_XML_PARAMETER_CLOSE, pos)
-        if end == -1:
-            return None, "missing </parameter>"
-        arguments[parameter_name] = coerce_xml_value(inner[pos:end], schemas.get(parameter_name))
-        pos = end + len(_XML_PARAMETER_CLOSE)
-    if inner[pos:].strip():
-        return None, "text after </function>"
-    return {"function": {"name": function_name, "arguments": arguments}}, None
-
-
-def parse_xml_tool_call(inner, tools=None):
-    """The call in ``inner``, the text between <tool_call> and </tool_call> in the XML form of Qwen3.5
-    (chat_template.jinja), as {"function": {"name": ..., "arguments": {...}}}. The types of the
-    arguments come from the schema of the tool in ``tools``. Returns None and does not raise if the
-    text cannot be parsed, so that the caller can keep the block as text."""
-    try:
-        call, reason = _parse_xml_tool_call_strict(inner, tools)
-    except Exception as e:
-        logger.warning(f"XML tool call parser failed ({type(e).__name__}); the block stays text")
-        return None
-    if call is None:
-        logger.info(f"XML tool call block not parsed: {reason}; the block stays text")
-    return call
-
-
-def _tool_call_blocks(text):
-    """Yield (start, end, inner) for each <tool_call>...</tool_call> block, in text order. The scan is
-    linear, also for an answer full of unclosed tags. The regex <tool_call>(.*?)</tool_call> with
-    re.DOTALL finds the same blocks, but in quadratic time for such an answer."""
-    pos = 0
-    while True:
-        start = text.find(_TOOL_CALL_OPEN, pos)
-        if start < 0:
-            return
-        inner_start = start + len(_TOOL_CALL_OPEN)
-        close = text.find(_TOOL_CALL_CLOSE, inner_start)
-        if close < 0:
-            return
-        end = close + len(_TOOL_CALL_CLOSE)
-        yield start, end, text[inner_start:close]
-        pos = end
-
-
-def extract_tool_calls(response, tools=None):
-    """The tool calls of a model answer, as (tool_calls, content, used_xml):
-      - tool_calls: [{"function": {"name": ..., "arguments": ...}}, ...] in text order
-      - content: the answer without the <tool_call> blocks that gave a call, trimmed. A call that is
-        outside such a block stays in it
-      - used_xml: whether a call came from the XML form
-
-    If no block gives a call, the whole answer is searched for JSON calls, but not if it holds the
-    start of an XML block: a parameter value of a broken XML block can look like a JSON call."""
-    logger.debug("Searching tool calls in <tool_call> blocks: extract_tool_calls")
-    tool_calls = []
-    dropped = set()
-    used_xml = False
-    kept_text = []
-    last_end = 0
-    for block_start, block_end, inner in _tool_call_blocks(response):
-        if _XML_BLOCK_START_RE.match(inner):
-            call = parse_xml_tool_call(inner, tools)
-            block_calls = [call] if call else []
-            used_xml = used_xml or bool(call)
-        else:
-            block_calls, reasons = get_tool_calls_generic(inner, tools)
-            dropped.update(reasons)
-        if block_calls:
-            tool_calls += block_calls
-            kept_text.append(response[last_end:block_start])
-            last_end = block_end
-    kept_text.append(response[last_end:])
-
-    if not tool_calls and not _XML_TOOL_CALL_RE.search(response):
-        tool_calls, reasons = get_tool_calls_generic(response, tools)
-        dropped.update(reasons)
-
-    if dropped:
-        logger.info(f"JSON object not used as a tool call: {', '.join(sorted(dropped))}")
-
-    return tool_calls, "".join(kept_text).strip(), used_xml
-
-
-def get_tool_calls(response, tools=None):
-    tool_calls, _, _ = extract_tool_calls(response, tools)
-    return tool_calls
 
 
 def get_base64_image_from_pil(image: Image.Image, output_format) -> str:

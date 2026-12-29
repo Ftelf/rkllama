@@ -5,7 +5,7 @@ import sys
 import pytest
 
 from test_tool_calls import (
-    JSON_CALL, PARIS_CALL, THINK_PROMPT, WEATHER_TOOLS, XML_CALL, _load_format_utils, _server_utils, route_answer,
+    JSON_CALL, JSON_TEMPLATE, PARIS_CALL, THINK_PROMPT, WEATHER_TOOLS, XML_CALL, XML_TEMPLATE, _load_format_utils, _server_utils, route_answer,
     without_id_and_index,
 )
 
@@ -24,7 +24,8 @@ def _drop_volatile(obj):
 def run(monkeypatch, tokens, *, kind="chat", stream=False, openai=False, tools=None, thinking=False,
         format_spec=None, prompt_text="prompt", volatile=False):
     """Returns the body of the answer, or for a stream the list of its chunks without [DONE]."""
-    server_utils = _server_utils(monkeypatch, tokens, prompt_text)
+    template = XML_TEMPLATE if "<function=" in "".join(tokens) else JSON_TEMPLATE
+    server_utils = _server_utils(monkeypatch, tokens, prompt_text, template=template)
     is_chat = kind == "chat"
     if is_chat:
         answer = server_utils.ChatEndpointHandler.handle_request(
@@ -187,11 +188,11 @@ OFF_DIGESTS = {
     "json-call|chat-complete":
         "db7e94f1f183c97904a819499d891286f78e57e874739407a5951cac1eae5a42",
     "json-call|chat-complete-tools":
-        "1936403fc65ed0eb5137fd33e9821393222c65f762873f38d4fe3adcdb17f1d0",
+        "be58c5cb2a6f731d443906e422a32b53c6c3788ee5153cec92d7f51a4f73b4f5",
     "json-call|chat-stream":
         "eb4fc51e46ac02e183ff034bdb5a9728b14e5bfb04f6d7f2ea095716af510f16",
     "json-call|chat-stream-tools":
-        "11cda485de1b7e96a589830672c5d417b26781a2c6859f22c055bd3fd7ebc270",
+        "cf87b37f694485d2d8c106f752bc548dfa2333095d17a27e1b7a46aeeef683e9",
     "json-call|v1-chat-complete-tools":
         "ddf3864082471de6bcb56856fe475dded4ddeb49501e7d0fa486c57913c82543",
     "json-call|v1-chat-stream-tools":
@@ -211,15 +212,15 @@ OFF_DIGESTS = {
     "xml-call|chat-complete":
         "2ef2dd6689661101292a65fc34c6c828982df34f8c5bb27b8a10fd194db6fa95",
     "xml-call|chat-complete-tools":
-        "416608f47d48d11626e95fa80be9c1575757ea52c385a524bb25c628f9fb9959",
+        "5acf6809e5c2c22cb45e5bcf5c6c3c0a96a07548faf925ac5e67c8a63c9fc236",
     "xml-call|chat-stream":
         "787983156a20031b205c3627b3673fcdfbc22ba77ad0248ed94176d85bdb5a24",
     "xml-call|chat-stream-tools":
-        "11cda485de1b7e96a589830672c5d417b26781a2c6859f22c055bd3fd7ebc270",
+        "d7098c7c90f6d800ecb88965ee31d69937223f84fe1be2b77838ec1794198a13",
     "xml-call|v1-chat-complete-tools":
         "04c53daa483fdb0beacc007a4beb702759756ad74a1b8d074d23061086cb84ab",
     "xml-call|v1-chat-stream-tools":
-        "3bbe911ae7c78898b3006f873d0161b83edad170093140a8b5558980019e21d4",
+        "a0561d67c5d9e21097c12c7e9df28651ad0f35b24cca21cfc3abd72fdf67115b",
     "xml-call|chat-complete-json":
         "2ef2dd6689661101292a65fc34c6c828982df34f8c5bb27b8a10fd194db6fa95",
     "xml-call|generate-complete":
@@ -283,13 +284,13 @@ OFF_DIGESTS = {
     "end-think-then-call|chat-complete":
         "4eabc23190b2abe07bd90787047e2b67db834fd2140a702a054afcc4bb257f41",
     "end-think-then-call|chat-complete-tools":
-        "b4fe52bcc8b4c66a98273ea81674f7c7239a3db558acc2bb0d8e3d164f11fc8d",
+        "aaf281e36db80c223ea64c8d6821e59f1fda1875b740af1b64bf1ea01c9b1c0c",
     "end-think-then-call|chat-stream":
         "d02700bc707ba7bf347306ce12fc451afd61dbd0c74716bb00dcf9cfdaf3676b",
     "end-think-then-call|chat-stream-tools":
-        "1dddd941b9684ea8ae4938eda964144dd63375261036ac9c7e959f41bd4b446e",
+        "cbca838b3cbd2786b48c61cd234d8e4c34e52b02f8dd078c3262b93edeaa8725",
     "end-think-then-call|v1-chat-complete-tools":
-        "62a5b2a462b1bd09f5d34a5764a29cf4d2670f2397010e37670cd216067339ac",
+        "5529890d4cba3bfd5127bbf8dab193ca1fd9c6b4549af38681c645e8b2887f65",
     "end-think-then-call|v1-chat-stream-tools":
         "befd7ddefc44d2eb594e7eafc354ad9182e1ac0908f8b5d0da843155dd5024f3",
     "end-think-then-call|chat-complete-json":
@@ -387,9 +388,8 @@ def test_a_token_with_the_closing_tag_and_answer_text_is_split(monkeypatch):
     assert chat_pairs(chunks) == [("thinking", "answer")]
     body = run(monkeypatch, tokens, thinking=True, prompt_text=THINK_PROMPT)
     assert (body["message"]["thinking"], body["message"]["content"]) == ("thinking", "answer")
-    # With tools, the thinking is sent at once, but the answer is held back for a possible tool call
     chunks = run(monkeypatch, tokens, stream=True, tools=WEATHER_TOOLS, thinking=True, prompt_text=THINK_PROMPT)
-    assert chat_pairs(chunks) == [("thinking", ""), ("", "answer")]
+    assert chat_pairs(chunks) == [("thinking", "answer")]
 
 
 def test_a_first_token_that_is_the_closing_tag_gives_no_thinking(monkeypatch):
@@ -451,20 +451,6 @@ def test_a_call_drafted_in_the_thinking_is_no_call(monkeypatch):
     assert "tool_calls" not in body["message"]
     assert body["message"]["content"] == "It is sunny."
     assert JSON_CALL in body["message"]["thinking"]
-
-
-@pytest.mark.parametrize("filler_tokens", [0, 150], ids=["short", "over-100-tokens"])
-@pytest.mark.parametrize("before", [["hmm", "</think>", "<tool_call>"], ["hmm", "</think><tool_call>"],
-                                    ["hmm</think><tool_call>"]],
-                         ids=["own-tokens", "tag-after-closing-tag", "one-token"])
-def test_an_unparsable_tool_call_after_the_thinking_is_streamed_as_text(monkeypatch, before, filler_tokens):
-    rest = ["\n<function=get_weather>\nPlease wait.\n"] + ["word "] * filler_tokens + ["</function>\n</tool_call>"]
-
-    chunks = run(monkeypatch, before + rest, stream=True, tools=WEATHER_TOOLS, thinking=True, prompt_text=THINK_PROMPT)
-
-    assert chat_pairs(chunks) == [("hmm", ""), ("", "<tool_call>")] + [("", token) for token in rest]
-    assert all("tool_calls" not in c["message"] for c in chunks)
-    assert chunks[-1]["done"] is True and chunks[-1]["done_reason"] == "stop"
 
 
 def test_the_format_is_read_from_the_answer_not_from_the_thinking(monkeypatch):

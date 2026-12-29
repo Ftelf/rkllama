@@ -464,15 +464,15 @@ Quand un modèle appelle un outil, la réponse inclut `tool_calls` :
 |-----------------|--------|-------------------|
 | **Qwen 2.5+** | Balises `<tool_call></tool_call>` | ✅ Natif |
 | **Qwen3.5** | `<tool_call>` avec XML `<function=...>` | ✅ Natif |
-| **Llama 3.2+** | Détection JSON générique | ✅ Complet |
-| **Autres LLMs** | Analyse JSON de fallback | ⚠️ Les appels au format JSON fonctionnent. Les appels dans des balises que rkllama ne connaît pas, par exemple celles de Gemma 4, restent du texte (voir `ollama-compatibility.md`, section "Answer parsers") |
+| **Granite 4.2** | `<tool_call>` avec XML `<function=...>` | ✅ Natif |
+| **Llama 3.2+** | Objet JSON sans balise | ⚠️ Pas de texte avant l'appel. Un deuxième appel peut rester du texte |
+| **Autres LLMs** | Objet JSON sans balise | ⚠️ Comme Llama 3.2. Les appels dans des balises que rkllama ne connaît pas, par exemple celles de Gemma 4, restent du texte (voir `ollama-compatibility.md`, section "Answer parsers") |
 
 ### **Fonctionnalités**
 
-- **Méthodes de détection multiples** pour différents formats de modèles
+- **Forme d'un appel selon le template de chat** du modèle, d'après les règles d'Ollama (`tools.md`, section "Models without an Answer Parser")
 - **Support du streaming** - les appels d'outils fonctionnent en mode streaming et non-streaming
 - **Normalisation des formats** - gère automatiquement `parameters` vs `arguments`
-- **Analyse JSON robuste** avec méthodes de fallback
 - **Appels d'outils multiples** dans une seule réponse
 - **Prise en compte du raisonnement** - avec le raisonnement activé (thinking), le texte de raisonnement est envoyé à part de la réponse et les appels ne sont cherchés que dans la réponse. Un appel esquissé pendant le raisonnement n'est pas un appel, sauf pour un modèle avec le parser de réponse `qwen3.5`
 - **Parser de réponse** - la ligne `PARSER=qwen3.5` du Modelfile, ou le fichier `tokenizer/config.json` d'un modèle Qwen3.5, sélectionne le parser d'Ollama pour cette famille. Les noms `qwen4` et `ornith` sélectionnent le même parser. `/api/show` donne son nom dans `parser`. Détails : `ollama-compatibility.md`, section "Answer parsers"
@@ -535,7 +535,7 @@ curl -X GET http://localhost:8080/
 - **500 `The vision encoder of model '<name>' gave <n> image tokens for <n> image(s), but N_IMAGE_TOKENS=<n> in the Modelfile needs <n>`** : une requête chat ou generate avec une image pour un modèle `.rkllm` dont `N_IMAGE_TOKENS` ne correspond pas à son encodeur de vision. Corrigez la ligne dans le Modelfile.
 - **500 `The chat template of model '<name>' refused the request: ...`** : une requête chat ou generate d'un modèle `.rkllm` dont le template de chat refuse les messages, par exemple un chat sans message utilisateur pour Qwen3.5. La fin du message est le texte du template. Si le template refuse seulement le rôle `system`, il n'y a pas d'erreur (`ollama-compatibility.md`, section "System prompt").
 - **500 `The tokenizer of model '<name>' needs its own Python code, ...`** : requêtes chat et generate d'un modèle rkllm dont le tokenizer a son propre code et pas de `tokenizer.json`. Détails dans `ollama-compatibility.md`, section "Tokenizers with their own code".
-- **500** avec un texte comme `EOF` : une requête chat ou generate d'un modèle `.rkllm` avec le parser de réponse `qwen3.5`, si le modèle a écrit un appel d'outil fermé qui ne peut pas être analysé. Après le premier morceau d'un flux, c'est une ligne d'erreur. Détails dans `ollama-compatibility.md`, section "Answer parsers".
+- **500** avec un texte comme `EOF` : une requête chat ou generate d'un modèle `.rkllm` avec le parser de réponse `qwen3.5`, si le modèle a écrit un appel d'outil fermé qui ne peut pas être analysé. Aussi une requête chat avec `tools` d'un modèle `.rkllm` dont le template de chat contient `<function=`, par exemple Granite 4.2. Après le premier morceau d'un flux, c'est une ligne d'erreur. Détails dans `ollama-compatibility.md`, section "Answer parsers".
 - **500 `Failed to load the tokenizer of model '<name>'. Check its tokenizer/ folder and HUGGINGFACE_PATH in its Modelfile; details are in the rkllama server log`** : requêtes chat et generate d'un modèle rkllm dont le tokenizer n'a pas pu être téléchargé ou chargé, par exemple sans connexion internet à la première requête, ou avec un répertoire `tokenizer/` incomplet. Le journal du serveur contient la cause. Une requête d'embedding fonctionne quand même, mais sans contrôle de la longueur de l'entrée.
 - **501** : une requête d'embedding pour un modèle `.gguf` lancé sans l'option embeddings ; détails dans `ollama-compatibility.md`, section "Generate and embed with .gguf models".
 - **503** : des modèles avec des requêtes en cours occupent tous les emplacements de modèle, et aucun ne s'est libéré à temps (`/load_model`, et les routes chat, generate et embed). Ou le type de fichier d'un modèle chargé a changé, et ses requêtes en cours ne se sont pas terminées à temps (les routes chat, generate, embed et audio).

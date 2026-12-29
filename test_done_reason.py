@@ -8,7 +8,7 @@ import json
 import pytest
 
 from test_request_log import ScriptedManager, chat, drain, generate, one_start_and_one_end, sm  # noqa: F401
-from test_tool_calls import JSON_CALL, PARIS_CALL, WEATHER_TOOLS, XML_CALL, _load_format_utils
+from test_tool_calls import JSON_CALL, JSON_TEMPLATE, PARIS_CALL, WEATHER_TOOLS, XML_CALL, XML_TEMPLATE, _load_format_utils
 
 CUT = {"max_new_tokens": "6"}
 NOT_CUT = [None, {"max_new_tokens": "7"}, {"max_new_tokens": "0"}, {"max_new_tokens": "-1"}]
@@ -60,13 +60,14 @@ def test_a_run_that_the_worker_reports_as_aborted_is_no_token_limit(sm, handler,
 
 
 @STREAM
-@pytest.mark.parametrize("call", [JSON_CALL, XML_CALL], ids=["json", "xml"])
+@pytest.mark.parametrize("call, template", [(JSON_CALL, JSON_TEMPLATE), (XML_CALL, XML_TEMPLATE)], ids=["json", "xml"])
 @pytest.mark.parametrize("openai, options, reason", [
     (False, None, "stop"), (True, None, "tool_calls"), (False, CUT, "length"), (True, CUT, "length"),
 ], ids=["api", "v1", "api-cut", "v1-cut"])
-def test_the_reason_after_a_tool_call(sm, stream, call, openai, options, reason):
+def test_the_reason_after_a_tool_call(sm, monkeypatch, stream, call, template, openai, options, reason):
     """Only /v1 has the reason tool_calls, and only in place of stop (Ollama openai/openai.go,
     ToChatCompletion and FinishChunk)."""
+    monkeypatch.setattr(sm.EndpointHandler, "chat_template", staticmethod(lambda model_name, tools: template))
     reasons, calls = answer(sm, chat, stream, openai, options, tokens=[call], tools=WEATHER_TOOLS)
     assert_only_the_last(reasons, reason)
     assert [c["function"]["name"] for c in calls] == [PARIS_CALL[0]["function"]["name"]]

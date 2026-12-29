@@ -1,5 +1,5 @@
 """Parsers for the answer of a model, and their selection. A parser separates the thinking, the content and
-the tool calls."""
+the tool calls. A model without a parser name gets GenericParser in a chat."""
 import json
 import logging
 import math
@@ -314,13 +314,14 @@ def _find_arguments(name, text):
 
 
 class ToolParser:
-    """Ollama v0.40.21, tools/tools.go, Parser. With the tag "{", a second call in one answer goes out as
-    content, as in Ollama: the closing brace of the first call stays in ``acc`` and counts in _closed.
+    """Ollama v0.40.21, tools/tools.go, Parser. With the tag "{", a later call can go out as content, as
+    in Ollama: the closing brace of the call before it stays in ``acc`` and counts in _closed. So the search
+    ends at the inner brace of the later call if its last two braces come in two pieces.
 
-    Three results differ from Ollama. If the answer starts with a text and a "{" in one piece, Ollama sends
-    the text from the "{" twice. If a piece has content and a complete call, Ollama loses the call
-    (server/routes.go, ChatHandler). If the object after white space closes in the same piece, Ollama loses
-    the white space."""
+    These results differ from Ollama. A large whole number keeps its digits, Ollama reads a float. If the
+    answer starts with a text and a "{" in one piece, Ollama sends the text from the "{" twice. If a piece
+    has content and a complete call, Ollama loses the call (server/routes.go, ChatHandler). If the object
+    after white space closes in the same piece, Ollama loses the white space."""
 
     def __init__(self, tools, tag):
         self.names = [function["name"] for function in _tool_functions(tools)
@@ -389,6 +390,35 @@ class ToolParser:
             if brace == "}" and depth == 0:
                 return True
         return False
+
+
+class GenericParser:
+    """The thinking parser and the tool parser for a model without a parser name (Ollama v0.40.21,
+    server/routes.go, ChatHandler). ``template`` is the chat template. Ollama reads the tag of a call from
+    its Go template (tools/template.go, parseTag)."""
+
+    def __init__(self, tools, template, thinking_parser):
+        self.thinking_parser = thinking_parser
+        self.call_parser = None
+        if tools and "<function=" in template:
+            self.call_parser = Qwen3CoderParser(tools)
+        elif tools:
+            self.call_parser = ToolParser(tools, CALL_OPEN if CALL_OPEN in template else "{")
+
+    def add(self, text):
+        thinking, calls = "", []
+        if self.thinking_parser:
+            thinking, text = self.thinking_parser.add_content(text)
+        if self.call_parser:
+            text, calls = self.call_parser.add(text)
+        return text, thinking, calls
+
+    def finish(self):
+        return self.call_parser.finish() if self.call_parser else ""
+
+    def unsent(self):
+        before = self.thinking_parser.acc if self.thinking_parser else ""
+        return self.call_parser.unsent(before) if self.call_parser else _held(before)
 
 
 # The names are those of Ollama v0.40.21, model/parsers/parsers.go, ParserForName. A parser takes the tools

@@ -264,7 +264,6 @@ curl -X POST http://localhost:8080/api/chat \
 **Features:**
 - 🔧 **Multiple model support** (Qwen, Llama 3.2+, others)
 - 🌊 **Streaming & non-streaming** modes
-- 🎯 **Robust JSON parsing** with fallback methods
 - 🔄 **Auto format normalization**
 - 📋 **Multiple tools** in single request
 

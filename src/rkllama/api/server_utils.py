@@ -15,10 +15,10 @@ from .worker import worker_error_message, WORKER_TASK_ERROR
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 from transformers.utils import cached_file
 from flask import jsonify, Response
-from .format_utils import create_format_instruction, validate_format_response, get_tool_calls, extract_tool_calls, get_base64_image_from_pil, get_url_image_from_pil, new_thinking_parser, ollama_empty_answer
+from .format_utils import create_format_instruction, validate_format_response, get_base64_image_from_pil, get_url_image_from_pil, new_thinking_parser, ollama_empty_answer
 from .model_utils import get_property_modelfile, context_length_from_options, prompt_too_long_message
 from .worker import ModelSlotsBusy
-from .parsers import new_answer_parser, log_parser_selection, ParserError
+from .parsers import GenericParser, new_answer_parser, log_parser_selection, ParserError
 from .errors import ApiError, OLLAMA, INTERNAL_ERROR_MESSAGE
 from .request_log import (RequestTrace, NULL_TRACE, traced_stream, outcome_of_final_stats, done_reason_of,
                           TIMED_OUT, WORKER_DEAD, ERROR, FINISHED, CLIENT_GONE)
@@ -640,6 +640,11 @@ class EndpointHandler:
                                 f"HUGGINGFACE_PATH in its Modelfile; details are in the rkllama server log") from e
 
     @staticmethod
+    def chat_template(model_name, tools):
+        """The template that prepare_prompt renders with these tools."""
+        return EndpointHandler.get_tokenizer(model_name).get_chat_template(tools=tools)
+
+    @staticmethod
     def load_tokenizer(model_name):
         local_tokenizer_path = os.path.join(rkllama.config.get_path("models"),model_name, "tokenizer")
         
@@ -757,20 +762,10 @@ def started(stream):
     return lines()
 
 
-def _set_id_and_index(tool_calls):
-    """Gives each call of an answer an ``id`` and its ``function.index`` in place (Ollama
-    server/routes.go, toolCallId, and tools/tools.go, Parser). ``function`` can hold an index that the
-    model wrote."""
-    for index, call in enumerate(tool_calls):
-        call["id"] = f"call_{os.urandom(4).hex()}"
-        call["function"]["index"] = index
-
-
 class ChatEndpointHandler(EndpointHandler):
     @staticmethod
     def format_streaming_chunk(model_name, token, is_final=False, metrics=None, tool_calls=None, thinking=None):
-        """One line of a streamed answer. With ``tool_calls``, ``token`` is the list of the calls and
-        not a text, except in the final chunk, which ignores ``token``. ``thinking`` is left out if it
+        """One line of a streamed answer. The final chunk ignores ``token``. ``thinking`` is left out if it
         is empty (Ollama api/types.go, Message.Thinking, omitempty)."""
         chunk = {
             "model": model_name,
@@ -786,11 +781,8 @@ class ChatEndpointHandler(EndpointHandler):
             chunk["message"]["thinking"] = thinking
 
         if tool_calls:
-            chunk["message"]["content"] = ""
-            if not is_final:
-               chunk["message"]["tool_calls"] = token
-            
-        
+            chunk["message"]["tool_calls"] = tool_calls
+
         if is_final:
             # Also after a tool call (Ollama server/routes.go, ChatHandler). Only /v1 turns stop into
             # tool_calls (_finish_reason_after_tool_call)
@@ -808,17 +800,14 @@ class ChatEndpointHandler(EndpointHandler):
         return chunk
     
     @staticmethod
-    def format_complete_response(model_name, complete_text, metrics, format_data=None, thinking=None):
-        """If ``format_data`` has cleaned_json, it replaces ``complete_text`` as the content: the text
-        beside the tool calls, which is empty if all calls have the JSON form. ``thinking`` is left out
-        if it is empty (Ollama api/types.go, Message.Thinking, omitempty)."""
+    def format_complete_response(model_name, complete_text, metrics, tool_calls=None, thinking=None):
+        """``thinking`` is left out if it is empty (Ollama api/types.go, Message.Thinking, omitempty)."""
         response = {
             "model": model_name,
             "created_at": _utc_now(),
             "message": {
                 "role": "assistant",
-                "content": complete_text if not (format_data and "cleaned_json" in format_data) 
-                          else format_data["cleaned_json"]
+                "content": complete_text
             },
             "done_reason": metrics.get("done_reason", "stop"),
             "done": True,
@@ -833,8 +822,8 @@ class ChatEndpointHandler(EndpointHandler):
         if thinking:
             response["message"]["thinking"] = thinking
 
-        if format_data and "tool_call" in format_data:
-            response["message"]["tool_calls"] = format_data["tool_call"]
+        if tool_calls:
+            response["message"]["tool_calls"] = tool_calls
         
         return response
         
@@ -900,17 +889,26 @@ class ChatEndpointHandler(EndpointHandler):
 
             
     @classmethod
+    def answer_parser(cls, model_name, tools, enable_thinking, prompt_text):
+        """The parser of the model, or GenericParser. ``prompt_text`` is the rendered prompt. For
+        GenericParser with thinking on, its end decides whether the answer starts as thinking
+        (new_thinking_parser)."""
+        parser = new_answer_parser(model_name, tools, enable_thinking)
+        if parser is None:
+            template = cls.chat_template(model_name, tools) if tools else ""
+            parser = GenericParser(tools, template, new_thinking_parser(enable_thinking, prompt_text))
+        return parser
+
+    @classmethod
     def handle_streaming(cls, model_name, final_prompt, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text):
         """Returns the streamed Response, or a (response, status) tuple if the client left before the
         first message of the worker. Raises the worker timeout error if that message does not come in
-        time, and ApiError 500 if it is a worker error. For a model with an answer parser (parsers.py),
-        each error before the first line raises, also a tool call that cannot be parsed.
+        time. A worker error or a tool call that cannot be parsed raises ApiError before the first line.
 
-        ``prompt_text`` is the rendered prompt. ``final_prompt`` holds its tokens, or the same text for
-        a request with images. With thinking on and without an answer parser, the end of ``prompt_text``
-        decides whether the answer starts as thinking (new_thinking_parser)."""
+        ``final_prompt`` holds the tokens of ``prompt_text``, or the same text for a request with images.
+        For ``prompt_text`` see answer_parser."""
         trace = _trace if _trace is not None else NULL_TRACE
-        answer_parser = new_answer_parser(model_name, tools, enable_thinking)
+        answer_parser = cls.answer_parser(model_name, tools, enable_thinking, prompt_text)
 
         if not images:
             parent_pipe = variables.worker_manager_rkllm.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
@@ -936,29 +934,7 @@ class ChatEndpointHandler(EndpointHandler):
             
             thread_finished = False
 
-            # With tools, the answer tokens before this count are held back and searched for a
-            # <tool_call> tag. If the count is reached without one, the answer goes out as text, also
-            # with a later tag
-            max_token_to_wait_for_tool_call = 100 if tools else 1
-            tool_calls = False
-            tag_index = None
-            
-            # Only the stream of a model with a parser runs to its first line before the response starts
-            status_open = answer_parser is not None
-            think_parser = new_thinking_parser(enable_thinking, prompt_text)
-            response_tokens = [] # (thinking, answer) pairs for the client
-            final_response_tokens = [] # The answer texts. They count for the hold
-            sent = 0 # How many of response_tokens are sent
-
-            def flush(tool_calls=None, upto=None):
-                # Send each pair that is not sent yet. With ``upto``, only those before that index
-                nonlocal sent
-                end = len(response_tokens) if upto is None else upto
-                while sent < end:
-                    thinking_text, token = response_tokens[sent]
-                    sent += 1
-                    chunk = cls.format_streaming_chunk(model_name=model_name, token=token, tool_calls=tool_calls, thinking=thinking_text)
-                    yield f"{json.dumps(chunk)}\n"
+            status_open = True
 
             while not thread_finished or not final_sent:
                 if pending:
@@ -974,10 +950,7 @@ class ChatEndpointHandler(EndpointHandler):
                     logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                     parent_pipe.close()
                     # After the first line, the status 200 can no longer change, so the stream ends with an error line and no
-                    # final chunk (Ollama docs/api/errors.mdx, "Errors that occur while streaming").
-                    # The held pairs go out first, but not the one with the <tool_call> tag and those
-                    # after it
-                    yield from flush(upto=tag_index)
+                    # final chunk (Ollama docs/api/errors.mdx, "Errors that occur while streaming")
                     yield error_line(worker_timeout_error(model_name, timeout), status_open)
                     return
 
@@ -986,7 +959,6 @@ class ChatEndpointHandler(EndpointHandler):
                     trace.set_outcome(WORKER_DEAD if getattr(parent_pipe, "worker_gone", False) else ERROR)
                     logger.error(f"Inference failed for model {model_name}: {worker_error}")
                     parent_pipe.close()
-                    yield from flush(upto=tag_index)
                     yield error_line(ApiError(500, worker_error), status_open)
                     return
 
@@ -1003,85 +975,25 @@ class ChatEndpointHandler(EndpointHandler):
                     count += 1
                     trace.tokens = count
 
-                    if answer_parser is not None:
-                        try:
-                            text, thinking_text, calls = parse_piece(answer_parser, token, parent_pipe, model_name, trace)
-                        except ApiError as e:
-                            yield error_line(e, status_open)
-                            return
-                        if text or thinking_text or calls:
-                            chunk = cls.format_streaming_chunk(model_name=model_name, token=text, thinking=thinking_text)
-                            if calls:
-                                # Also without tools in the request (Ollama server/routes.go, ChatHandler)
-                                chunk["message"]["tool_calls"] = calls
-                            status_open = False
-                            yield f"{json.dumps(chunk)}\n"
-                        continue
-
-                    if think_parser is None:
-                        # A lone </think> does not count for the hold, and is not searched for calls
-                        parts = [("", token, token != "</think>")]
-                    else:
-                        thinking_text, answer_text = think_parser.add_content(token)
-                        if tools and thinking_text and answer_text:
-                            # The thinking goes out now, and the answer enters the hold
-                            parts = [(thinking_text, "", False), ("", answer_text, True)]
-                        else:
-                            parts = [(thinking_text, answer_text, bool(answer_text))]
-
-                    for thinking_text, text, is_answer_token in parts:
-                        if think_parser is not None and not thinking_text and not text:
-                            # For example a think tag, the whitespace after it, or a possible part of a
-                            # tag. Ollama sends no chunk either (server/routes.go, ChatHandler)
-                            continue
-
-                        response_tokens.append((thinking_text, text))
-
-                        if is_answer_token:
-                            final_response_tokens.append(text)
-
-                        if not tool_calls:
-                            # The thinking is not held back, also with tools: it can be long, and in a
-                            # started stream the server notices a client that left only at a write
-                            thinking_phase = not is_answer_token and not final_response_tokens
-                            if len(final_response_tokens) > max_token_to_wait_for_tool_call or not tools or thinking_phase:
-                                chunk = cls.format_streaming_chunk(model_name=model_name, token=text, thinking=thinking_text)
-                                # Each earlier pair is already sent here
-                                sent = len(response_tokens)
-                                yield f"{json.dumps(chunk)}\n"
-                            elif len(final_response_tokens) == max_token_to_wait_for_tool_call:
-                                yield from flush()
-                            elif is_answer_token and len(final_response_tokens)  < max_token_to_wait_for_tool_call:
-                                # Finds the tag only if one answer text holds all of it. The think-tag parser
-                                # can join tokens
-                                tool_calls = "<tool_call>" in text
-                                if tool_calls:
-                                    tag_index = len(response_tokens) - 1
+                    try:
+                        text, thinking_text, calls = parse_piece(answer_parser, token, parent_pipe, model_name, trace)
+                    except ApiError as e:
+                        yield error_line(e, status_open)
+                        return
+                    if text or thinking_text or calls:
+                        status_open = False
+                        # A parser of a model name finds calls also without tools in the request (Ollama
+                        # server/routes.go, ChatHandler)
+                        chunk = cls.format_streaming_chunk(model_name, text, tool_calls=calls, thinking=thinking_text)
+                        yield f"{json.dumps(chunk)}\n"
 
                 if thread_finished and not final_sent:
                     final_sent = True
 
+                    rest = answer_parser.finish()
                     log_unsent(answer_parser, model_name, trace)
-                    if tools and answer_parser is None:
-                        json_tool_calls = get_tool_calls("".join(final_response_tokens), tools)
-                        
-                        # If the whole answer is still held, it can become a call without a tag, or
-                        # with a tag that was split over several tokens
-                        if len(final_response_tokens) < max_token_to_wait_for_tool_call:
-                            if not tool_calls and json_tool_calls:
-                                tool_calls = True
-
-                    if tools and tool_calls and not json_tool_calls:
-                        logger.info(f"Streamed answer of model {model_name} has a <tool_call> tag but no parsable call; sending it as text")
-                        tool_calls = False
-                        yield from flush()
-                    elif tools and tool_calls:
-                        _set_id_and_index(json_tool_calls)
-                        # The held text beside the calls is dropped
-                        chunk_tool_call = cls.format_streaming_chunk(model_name=model_name, token=json_tool_calls, tool_calls=tool_calls)
-                        yield f"{json.dumps(chunk_tool_call)}\n"
-                    elif len(final_response_tokens)  < max_token_to_wait_for_tool_call: 
-                        yield from flush(tool_calls=tool_calls)
+                    if rest:
+                        yield f"{json.dumps(cls.format_streaming_chunk(model_name, rest))}\n"
 
                     metrics = cls.calculate_durations(trace)
                     metrics["prompt_tokens"] = prompt_token_count
@@ -1090,12 +1002,10 @@ class ChatEndpointHandler(EndpointHandler):
                     metrics["eval"] = eval
                     metrics["done_reason"] = done_reason_of(outcome)
                     
-                    final_chunk = cls.format_streaming_chunk(model_name=model_name, token="", is_final=True, metrics=metrics, tool_calls=tool_calls)
+                    final_chunk = cls.format_streaming_chunk(model_name=model_name, token="", is_final=True, metrics=metrics)
                     yield f"{json.dumps(final_chunk)}\n"
                     
-        stream = abort_on_close(generate(), parent_pipe, model_name, trace)
-        if answer_parser is not None:
-            stream = started(stream)
+        stream = started(abort_on_close(generate(), parent_pipe, model_name, trace))
         trace.owned_by_stream = True
         return Response(traced_stream(trace, guarded_stream(stream, model_name, trace)), content_type='application/x-ndjson')
     
@@ -1117,8 +1027,7 @@ class ChatEndpointHandler(EndpointHandler):
         count = 0
         complete_text = ""
         thinking_text = ""
-        think_parser = new_thinking_parser(enable_thinking, prompt_text)
-        answer_parser = new_answer_parser(model_name, tools, enable_thinking)
+        answer_parser = cls.answer_parser(model_name, tools, enable_thinking, prompt_text)
         parsed_calls = []
     
         if not images:
@@ -1164,18 +1073,12 @@ class ChatEndpointHandler(EndpointHandler):
             count += 1
             trace.tokens = count
 
-            if answer_parser is not None:
-                text, thinking_piece, calls = parse_piece(answer_parser, token, parent_pipe, model_name, trace)
-                complete_text += text
-                thinking_text += thinking_piece
-                parsed_calls += calls
-            elif think_parser is None:
-                complete_text += token
-            else:
-                thinking_piece, answer_piece = think_parser.add_content(token)
-                thinking_text += thinking_piece
-                complete_text += answer_piece
-        
+            text, thinking_piece, calls = parse_piece(answer_parser, token, parent_pipe, model_name, trace)
+            complete_text += text
+            thinking_text += thinking_piece
+            parsed_calls += calls
+
+        complete_text += answer_parser.finish()
         log_unsent(answer_parser, model_name, trace)
         metrics = cls.calculate_durations(trace)
         metrics["prompt_tokens"] = prompt_token_count
@@ -1184,33 +1087,13 @@ class ChatEndpointHandler(EndpointHandler):
         metrics["eval"] = eval
         metrics["done_reason"] = done_reason_of(outcome)
         
-        format_data = None
-        tool_calls = None
-        tool_call_content = ""
-        if answer_parser is not None:
-            # As Ollama (server/routes.go, writeChatResponse): without tools in the request, the calls are
-            # removed from the content and not reported
-            tool_calls, tool_call_content = parsed_calls if tools else None, complete_text
-        elif tools:
-            # The answer without the thinking: a call that the model drafts there is not a call
-            tool_calls, content_without_calls, used_xml = extract_tool_calls(complete_text, tools)
-            # If at least one call has the XML form (Qwen3.5), the text beside the calls stays as the
-            # content. With only JSON calls, the content is empty
-            tool_call_content = content_without_calls if used_xml else ""
+        # Without tools in the request, the calls of a parser of a model name are removed from the content and
+        # not reported (Ollama server/routes.go, writeChatResponse)
+        tool_calls = parsed_calls if tools else None
         if format_spec and not tool_calls:
             complete_text = json_or_unchanged(model_name, complete_text, format_spec)
-        
-        if tool_calls:
-           if answer_parser is None:
-               _set_id_and_index(tool_calls)
-           format_data = {
-                   "format_type" : "json",
-                   "parsed": "",
-                   "cleaned_json": tool_call_content,
-                   "tool_call": tool_calls
-           }
 
-        response = cls.format_complete_response(model_name, complete_text, metrics, format_data, thinking=thinking_text)
+        response = cls.format_complete_response(model_name, complete_text, metrics, tool_calls, thinking=thinking_text)
         return jsonify(response), 200
 
 
