@@ -460,6 +460,122 @@ def test_the_client_sends_each_path_in_which_the_server_finds_a_file_and_a_name(
     assert [path for path in good + bad if server_finds_a_name(path)] == good
 
 
+def _pull_into_m(server, monkeypatch, file, pull=_api_pull):
+    lines = list(pull(server, monkeypatch, model=f"o/r/{file}/m").response)
+    assert lines[-1] == ("100%\n" if pull is _legacy_pull else '{"status": "success"}\n')
+
+
+@pytest.fixture
+def old_tokenizer(old_model):
+    (old_model / "tokenizer").mkdir()
+    (old_model / "tokenizer" / "tokenizer.json").write_text("made by hand")
+    return old_model / "tokenizer"
+
+
+def test_another_rkllm_file_sets_the_tokenizer_aside(server, monkeypatch, caplog, hub, old_model, old_tokenizer):
+    caplog.set_level(logging.INFO)
+    first = _snapshot_with_content(old_tokenizer)
+    _pull_into_m(server, monkeypatch, "RK3588/g.rkllm")
+    assert not old_tokenizer.exists() and _snapshot_with_content(old_model / "tokenizer.old-1") == first
+    assert f"'{old_model / 'tokenizer.old-1'}'" in caplog.text
+
+    old_tokenizer.mkdir()
+    (old_tokenizer / "tokenizer.json").write_text("of g")
+    second = _snapshot_with_content(old_tokenizer)
+    _pull_into_m(server, monkeypatch, "h.rkllm", _legacy_pull)
+    assert not old_tokenizer.exists() and _snapshot_with_content(old_model / "tokenizer.old-2") == second
+    assert _snapshot_with_content(old_model / "tokenizer.old-1") == first
+    assert f"'{old_model / 'tokenizer.old-2'}'" in caplog.text
+
+    (old_model / "Modelfile").write_bytes(b'FROM="h.rkllm"\nSYSTEM="caf\xe9"\n')  # no UTF-8
+    _pull_into_m(server, monkeypatch, "i.rkllm")
+    assert 'FROM="i.rkllm"' in (old_model / "Modelfile").read_text()
+    assert len(list(old_model.glob("tokenizer*"))) == 2
+
+
+@pytest.mark.parametrize("modelfile", [OLD_MODELFILE, 'FROM="./f.rkllm"\n', None, 'SYSTEM="no FROM"\n'],
+                         ids=["same file", "same file as a path", "no Modelfile", "no FROM"])
+def test_a_pull_keeps_the_tokenizer_that_can_belong_to_the_model(server, monkeypatch, hub, old_model, old_tokenizer,
+                                                                 modelfile):
+    (old_model / "Modelfile").unlink()
+    if modelfile:
+        (old_model / "Modelfile").write_text(modelfile)
+    before = _snapshot_with_content(old_tokenizer)
+    _pull_into_m(server, monkeypatch, "f.rkllm")
+    assert _snapshot_with_content(old_tokenizer) == before
+    assert len(list(old_model.glob("tokenizer*"))) == 1
+
+
+def test_only_the_link_to_a_tokenizer_is_renamed(server, monkeypatch, hub, old_model, old_tokenizer, tmp_path):
+    shared = tmp_path / "shared"
+    old_tokenizer.rename(shared)
+    old_tokenizer.symlink_to(shared)
+    before = _snapshot_with_content(shared)
+    _pull_into_m(server, monkeypatch, "g.rkllm")
+    assert os.readlink(old_model / "tokenizer.old-1") == str(shared)
+    assert not os.path.lexists(old_tokenizer) and _snapshot_with_content(shared) == before
+
+
+def test_a_link_without_a_target_is_renamed_too(server, monkeypatch, hub, old_model):
+    for name in ("tokenizer", "tokenizer.old-1"):
+        (old_model / name).symlink_to(f"missing target of {name}")
+    _pull_into_m(server, monkeypatch, "g.rkllm")
+    assert os.readlink(old_model / "tokenizer.old-1") == "missing target of tokenizer.old-1"
+    assert os.readlink(old_model / "tokenizer.old-2") == "missing target of tokenizer"
+
+
+@pytest.mark.parametrize("function, failing", [("rename", "tokenizer.old-1"), ("replace", "Modelfile")])
+def test_a_pull_that_fails_between_two_files_keeps_the_old_model(server, monkeypatch, hub, old_model, old_tokenizer,
+                                                                 function, failing):
+    before = _snapshot_with_content(old_tokenizer)
+    real = getattr(os, function)
+
+    def fail(source, target):
+        if os.path.basename(target) == failing:
+            raise OSError(5, "Input/output error")
+        real(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, function, fail)
+        assert json.loads(list(_api_pull(server, monkeypatch, model="o/r/g.rkllm/m").response)[-1]) == {
+            "error": INTERNAL}
+    assert (old_model / "Modelfile").read_text() == OLD_MODELFILE
+    assert _snapshot_with_content(old_tokenizer) == before and not list(old_model.glob("tokenizer.old*"))
+
+    _pull_into_m(server, monkeypatch, "g.rkllm")
+    assert 'FROM="g.rkllm"' in (old_model / "Modelfile").read_text()
+    assert _snapshot_with_content(old_model / "tokenizer.old-1") == before
+
+
+def test_a_failed_pull_of_another_file_changes_nothing(server, monkeypatch, hub, old_model, old_tokenizer, tmp_path):
+    def assert_unchanged():
+        before = _snapshot_with_content(tmp_path)
+        assert "error" in json.loads(list(_api_pull(server, monkeypatch, model="o/r/g.rkllm/m").response)[-1])
+        assert _snapshot_with_content(tmp_path) == before
+
+    hub.chunks = CHUNKS[:-1]
+    assert_unchanged()
+    hub.chunks = CHUNKS
+    (old_model / "g.rkllm").mkdir()  # the download is complete, but the file cannot be replaced
+    assert_unchanged()
+
+
+@pytest.mark.parametrize("pull", [_api_pull, _legacy_pull], ids=["/api/pull", "/pull"])
+def test_a_vision_encoder_keeps_the_modelfile(server, monkeypatch, hub, old_model, old_tokenizer, pull):
+    modelfile = b'FROM="f.rkllm"\r\nSYSTEM="caf\xe9"\n'  # no UTF-8
+    (old_model / "Modelfile").write_bytes(modelfile)
+    _pull_into_m(server, monkeypatch, "f.rknn", pull)
+    assert (old_model / "Modelfile").read_bytes() == modelfile
+    assert (old_model / "f.rknn").read_bytes() == CONTENT and (old_tokenizer / "tokenizer.json").is_file()
+    assert not list(old_model.glob("*.part"))
+
+
+def test_a_gguf_file_still_writes_its_modelfile(server, monkeypatch, hub, old_model, old_tokenizer):
+    _pull_into_m(server, monkeypatch, "f.gguf")
+    assert 'FROM="f.gguf"' in (old_model / "Modelfile").read_text()
+    assert (old_tokenizer / "tokenizer.json").is_file()
+
+
 TOKEN = "hf_invented"
 
 

@@ -321,7 +321,7 @@ Error during download: <message>
 ```
 If Hugging Face refuses the download, `<message>` names the file, the repository and the HTTP status. For an unexpected error it is a fixed text, and the cause is in the server log.
 
-If the download fails or the client disconnects, an existing model with the same name does not change. If it succeeds, it replaces a file with the same name and writes a new Modelfile. Other files of the model directory stay.
+If the download fails or the client disconnects, an existing model with the same name does not change. If it succeeds, it replaces a file with the same name and writes a new Modelfile. An `.rknn` file keeps an existing Modelfile. If an `.rkllm` file has another name than the `FROM=` of the old Modelfile, the pull renames `tokenizer/` to `tokenizer.old-<number>`. Other files of the model directory stay. Details in `ollama-compatibility.md`, "Pull a model".
 
 #### **Example**
 ```bash
