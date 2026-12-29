@@ -397,3 +397,17 @@ def test_the_legacy_pull_names_a_failure_in_the_download(server, monkeypatch, hu
     _set_short_body(hub, server, monkeypatch)
     assert list(_legacy_pull(server, monkeypatch).response)[-1] == (
         "Error during download: Download of 'f.rkllm' from 'o/r' is incomplete: 995 of 1000 bytes\n")
+
+
+def test_a_file_that_is_no_model_is_refused_before_hugging_face(server, monkeypatch, hub, tmp_path, old_model):
+    (old_model / "config.ini").write_text("[ARGS]")
+    before = _snapshot_with_content(tmp_path)
+    for path in ("o/r/config.ini/m", "o/r/README.md", "o/r/f.GGUF/m", "o/r/f.rkllm.txt/m", "o/r/rkllm/m",
+                 "o/f.rkllm/config.ini", "o/r/RK3588/m"):
+        with pytest.raises(server.ApiError) as info:
+            _api_pull(server, monkeypatch, model=path, model_name="m")
+        assert info.value.status == 400
+        assert all(ending in info.value.message for ending in (".rkllm", ".gguf", ".rknn"))
+        assert list(_legacy_pull(server, monkeypatch, model=path, model_name="m").response) == [
+            f"Error: {info.value.message}\n"]
+    assert hub.asked == hub.gets == [] and _snapshot_with_content(tmp_path) == before
