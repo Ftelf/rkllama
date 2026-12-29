@@ -382,6 +382,29 @@ def get_rknn_onnx_files_from_model(model_dir) -> int:
 
 
 
+def image_model_size(model_dir):
+    """The size of the images of an RKNN image model, as "<width>x<height>". None if the model has several
+    sizes, or if its VAE decoder does not show the size."""
+    path = os.path.join(model_dir, "vae_decoder", "model.rknn")
+    try:
+        with open(path, "rb") as f:
+            # rknn-toolkit2 2.3.2 writes this text near the start of a file with several shapes. The JSON
+            # text at the end of such a file has only one of them
+            if b"dynamic_shape\0" in f.read(2**20):
+                return None
+            f.seek(max(0, os.path.getsize(path) - 2**16))
+            end = f.read()
+        tensors = json.loads(end[end.rindex(b'{"connection"'):])["norm_tensor"]
+        # The images are the only tensor with 3 channels: [1, 3, height, width]
+        [(height, width)] = {tuple(t["size"][2:]) for t in tensors if t["size"][:2] == [1, 3]}
+        if not all(type(side) is int and side > 0 for side in (height, width)):
+            raise ValueError(f"not a size: {width!r}x{height!r}")
+        return f"{width}x{height}"
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
+        logger.warning(f"Cannot read the image size of {path}: {e!r}")
+        return None
+
+
 def is_rkllm_model(model_name) -> int:
     """True if the model folder or a subfolder has an .rkllm file. False does not mean an RKNN model,
     because a .gguf model and a missing folder also give False."""

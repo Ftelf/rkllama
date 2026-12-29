@@ -229,6 +229,109 @@ def test_an_invalid_field_answers_400_before_the_generation(route, server, field
     assert route.calls == []
 
 
+def refusal(server, route, **fields):
+    """The status, type, param and message of the error that the route raises."""
+    with pytest.raises(server.ApiError) as info:
+        route(**fields)
+    return info.value.status, info.value.type, info.value.param, info.value.message
+
+
+@pytest.mark.parametrize("field, values, message", [
+    ("prompt", (None, 5, ["a cat"]), "prompt must be a string"),
+    ("size", (512, "512", "", "0x512", "512x0", "-512x512", "512x512x3", "512x512\n", "0512x512", "512X512", "a 512x512",
+              [512, 512]), "size must be <width>x<height>, auto or null"),
+    ("num_inference_steps", (0, -1, 4.0, "4", True, [4]), "num_inference_steps must be a positive integer or null"),
+    ("guidance_scale", ("7.5", True, [7.5]), "guidance_scale must be a number or null"),
+])
+def test_wrong_values_answer_400_before_the_generation(route, server, field, values, message):
+    expected = (400, "invalid_request_error", field, message)
+    for value in values:
+        assert (value, refusal(server, route, **{field: value})) == (value, expected)
+    assert refusal(server, route, model="missing", **{field: values[0]}) == expected
+    assert route.calls == []
+
+
+def test_a_request_without_a_prompt_answers_400_and_an_empty_prompt_is_valid(route, server, monkeypatch):
+    assert route(prompt="")["prompt"] == ""
+    monkeypatch.setattr(server, "request", FakeRequest("/v1/images/generations", {"model": "good"}))
+    with pytest.raises(server.ApiError) as info:
+        server.generate_image_openai()
+    assert (info.value.status, info.value.param) == (400, "prompt")
+
+
+def test_valid_steps_and_a_valid_scale_reach_the_handler(route):
+    for fields, expected in [
+        ({}, (4, 7.5)),
+        ({"num_inference_steps": None, "guidance_scale": None}, (4, 7.5)),
+        ({"num_inference_steps": 1, "guidance_scale": 0}, (1, 0)),
+        ({"num_inference_steps": 8, "guidance_scale": 1.5}, (8, 1.5)),
+    ]:
+        call = route(**fields)
+        assert (call["num_inference_steps"], call["guidance_scale"]) == expected
+
+
+def rknn_file(*sizes, start=b"RKNN"):
+    """A file as rknn-toolkit2 2.3.2 writes it: much data, then a JSON text at the end."""
+    # The JSON text of a real decoder has about 1000 bytes
+    text = json.dumps({"connection": [], "graph": "x" * 2000, "norm_tensor": [{"size": size} for size in sizes]},
+                      separators=(",", ":"))
+    return start + bytes(2**21) + text.encode()
+
+
+def write_decoder(model_dir, content):
+    (model_dir / "vae_decoder").mkdir(exist_ok=True)
+    (model_dir / "vae_decoder" / "model.rknn").write_bytes(content)
+
+
+LATENT, IMAGE = [1, 4, 64, 96], [1, 3, 512, 768]
+SEVERAL_SIZES = rknn_file(LATENT, IMAGE, start=b"RKNN" + bytes(70000) + b"dynamic_shape\0")
+
+
+def test_the_model_size_is_the_default_and_the_only_valid_size(route, server, tree):
+    write_decoder(tree / "models" / "good", rknn_file(LATENT, IMAGE))
+
+    for fields in ({}, {"size": None}, {"size": "auto"}, {"size": "768x512"}):
+        assert (fields, route(**fields)["size"]) == (fields, "768x512")
+    route.calls.clear()
+    for size in ("512x768", "512x512"):
+        assert refusal(server, route, size=size) == (
+            400, "invalid_request_error", "size", "size must be 768x512 for the model 'good'")
+    assert route.calls == []
+
+
+def test_a_model_of_unknown_size_takes_each_size_and_defaults_to_512x512(route, tree):
+    write_decoder(tree / "models" / "good", SEVERAL_SIZES)
+    assert [route(size=size)["size"] for size in (None, "auto", "256x1024")] == ["512x512", "512x512", "256x1024"]
+
+
+def test_a_decoder_that_does_not_show_one_size_gives_none(server, tmp_path, caplog):
+    assert server.image_model_size(tmp_path) is None
+    assert "Cannot read the image size of" in caplog.text
+
+    for content in (
+        b"",
+        rknn_file(LATENT, IMAGE)[:-9],
+        b"RKNN" + bytes(2**21),
+        b'{"connection":[]}',
+        b'{"connection":[],"norm_tensor":[5]}',
+        rknn_file(LATENT),
+        rknn_file(IMAGE, [1, 3, 512, 512]),
+        rknn_file([1, 3, 0, 0]),
+        rknn_file([1, 3, "a", "b"]),
+        rknn_file([1, 3, 512.0, 512.0]),
+        b'{"connection":' + b"[" * 50000,
+    ):
+        caplog.clear()
+        write_decoder(tmp_path, content)
+        assert (content[-60:], server.image_model_size(tmp_path)) == (content[-60:], None)
+        assert "Cannot read the image size of" in caplog.text
+
+    caplog.clear()
+    write_decoder(tmp_path, SEVERAL_SIZES)
+    assert server.image_model_size(tmp_path) is None
+    assert caplog.text == ""
+
+
 @pytest.mark.parametrize("fields, expected", [
     ({}, (1, "png")),
     ({"n": None, "output_format": None}, (1, "png")),

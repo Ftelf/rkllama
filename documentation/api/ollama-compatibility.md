@@ -645,13 +645,15 @@ For an `.rkllm` model, the speed of each finished chat and generate request is a
 
 `POST /v1/images/generations` works with the RKNN models of the README section "For Image Generation Installation". It reads these fields:
 
-- `model` and `prompt`.
+- `model`.
+- `prompt`: a text. It is required.
 - `n`: the number of images, an integer from 1 to 10. The default is 1, also for `null`.
 - `output_format`: `png` (the default, also for `null`), `jpeg`, `webp` or `gif`. The value `svg` of the OpenAI API is not supported.
-- `size`: `<width>x<height>` in pixels, as in the OpenAI API. The default is `512x512`. It must be a resolution that the model was converted for (see the README section). `null` and the value `auto` of the OpenAI API are not supported.
+- `size`: `<width>x<height>` in pixels, as in the OpenAI API, without leading zeros. The default, also for `null` and `auto`, is the size that the model was converted for (see the README section). rkllama reads it from `vae_decoder/model.rknn`. Any other size gets a 400 that names the size of the model. If the model has several sizes, or if rkllama cannot read the size, the default is `512x512`, and rkllama does not check that the model has the `size` of the request. If it cannot read the size, the server log has a warning.
 - `response_format`: `b64_json` (the default) sends the image in the answer. `url` saves it in `<model>/images/` in the models directory and sends its URL.
 - `seed`: a rkllama field, an integer. The image with the index `i` (from 0) uses the seed `(seed + i) % 2^32`, so you can generate each image of a request again alone. Without `seed`, or with `null`, rkllama takes a random seed below 2^32.
-- `num_inference_steps` (default 4) and `guidance_scale` (default 7.5): rkllama fields.
+- `num_inference_steps`: a rkllama field, a positive integer. The default is 4, also for `null`.
+- `guidance_scale`: a rkllama field, a number. The default is 7.5, also for `null`.
 - `stream`: a true value gets a 400, because rkllama cannot stream images.
 
 The URL is `<scheme>://<host>/files/<model>/images/<file>`. The host and port come from the `Host` header of the request, so the URL has the address that the client used. A reverse proxy must pass the `Host` header of the client on. The scheme is that of the connection to rkllama, so it is `http` behind a proxy that ends TLS.
@@ -687,6 +689,11 @@ An error that ends a chat, completion or embedding request before its answer sta
 | `n` that is not an integer from 1 to 10 or `null` (`/v1/images/generations`; message `n must be an integer from 1 to 10`; no image is generated; see "Image generation") | 400 | `invalid_request_error` | `"n"` | `null` |
 | `seed` that is not an integer or `null` (`/v1/images/generations`; message `seed must be an integer or null`; no image is generated) | 400 | `invalid_request_error` | `"seed"` | `null` |
 | An `output_format` that is not `"png"`, `"jpeg"`, `"webp"`, `"gif"` or `null` (`/v1/images/generations`; message `output_format must be one of png, jpeg, webp, gif`; no image is generated; see "Image generation") | 400 | `invalid_request_error` | `"output_format"` | `null` |
+| A `prompt` that is missing, `null` or not a text (`/v1/images/generations`; message `prompt must be a string`; no image is generated) | 400 | `invalid_request_error` | `"prompt"` | `null` |
+| A `size` that is not a text of the form `<width>x<height>`, `"auto"` or `null` (`/v1/images/generations`; message `size must be <width>x<height>, auto or null`; no image is generated; see "Image generation") | 400 | `invalid_request_error` | `"size"` | `null` |
+| A `size` that the image model does not have (`/v1/images/generations`; message `size must be <width>x<height> for the model '<model>'`, with the size of the model; no image is generated; see "Image generation") | 400 | `invalid_request_error` | `"size"` | `null` |
+| `num_inference_steps` that is not a positive integer or `null` (`/v1/images/generations`; message `num_inference_steps must be a positive integer or null`; no image is generated) | 400 | `invalid_request_error` | `"num_inference_steps"` | `null` |
+| `guidance_scale` that is not a number or `null` (`/v1/images/generations`; message `guidance_scale must be a number or null`; no image is generated) | 400 | `invalid_request_error` | `"guidance_scale"` | `null` |
 | An image could not be generated (`/v1/images/generations`; message `The image generation of model '<model>' failed. Check the rkllama server log.`) | 500 | `api_error` | `null` | `null` |
 | Worker timeout (see "Worker timeouts"; also `.gguf` models, the RKNN audio routes and `/v1/images/generations`) | 504 | `api_error` | `null` | `"timeout"` |
 | The client closed its connection before a non-stream chat or completion answer or an embedding answer of an rkllm model was complete (see "A client that disconnects before the answer is complete"; a client that closed only its sending side can still read this answer) | 499 | `api_error` | `null` | `null` |

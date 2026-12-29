@@ -22,7 +22,7 @@ from rkllama.api.json_schema import check_schema
 from rkllama.api.model_utils import (
     extract_model_details, 
     read_modelfile, get_property_modelfile, check_options, get_model_full_options, NUMBER_OPTIONS, modelfile_context_length, modelfile_value_error, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, get_encoder_model_path, leaves_model_dir, rkllm_file,
-    unparsed_modelfile_lines, get_rknn_onnx_files_from_model, model_digest
+    unparsed_modelfile_lines, get_rknn_onnx_files_from_model, model_digest, image_model_size
 )
 from rkllama.api.parsers import derived_parser_name
 from rkllama.api.worker import ModelSlotsBusy, WorkerManager
@@ -1481,7 +1481,7 @@ def generate_image_openai():
     
     prompt = data.get('prompt')
     model_name = data.get('model', None)
-    size = data.get('size', "512x512")        
+    size = data.get('size')
     stream = data.get('stream', False)
     output_format = data.get('output_format')
     num_images = data.get('n')
@@ -1498,8 +1498,8 @@ def generate_image_openai():
 
     # Extensions of rkllama, not in the OpenAI API (openapi.yaml, CreateImageRequest)
     seed = data.get('seed')
-    num_inference_steps = data.get('num_inference_steps', 4)
-    guidance_scale = data.get('guidance_scale', 7.5)
+    num_inference_steps = data.get('num_inference_steps')
+    guidance_scale = data.get('guidance_scale')
     
     
     model_name = _request_model_name(model_name)
@@ -1517,6 +1517,22 @@ def generate_image_openai():
         seed = random.randrange(2**32)
     elif isinstance(seed, bool) or not isinstance(seed, int):
         raise ApiError(400, "seed must be an integer or null", type="invalid_request_error", param="seed")
+    if not isinstance(prompt, str):
+        raise ApiError(400, "prompt must be a string", type="invalid_request_error", param="prompt")
+    if size == "auto":
+        size = None
+    if size is not None and not (isinstance(size, str) and re.fullmatch("[1-9][0-9]*x[1-9][0-9]*", size)):
+        raise ApiError(400, "size must be <width>x<height>, auto or null", type="invalid_request_error", param="size")
+    if num_inference_steps is None:
+        num_inference_steps = 4
+    if type(num_inference_steps) is not int or num_inference_steps < 1:
+        raise ApiError(400, "num_inference_steps must be a positive integer or null", type="invalid_request_error",
+                       param="num_inference_steps")
+    if guidance_scale is None:
+        guidance_scale = 7.5
+    if type(guidance_scale) not in (int, float):
+        raise ApiError(400, "guidance_scale must be a number or null", type="invalid_request_error",
+                       param="guidance_scale")
 
     if DEBUG_MODE:
         logger.debug(f"API OpenAI Generate Image request data: {data}")
@@ -1524,6 +1540,13 @@ def generate_image_openai():
     
     if not os.path.isdir(_model_dir(model_name)):
         raise _model_not_found(model_name)
+
+    model_size = image_model_size(_model_dir(model_name))
+    if size is None:
+        size = model_size or "512x512"
+    elif model_size not in (None, size):
+        raise ApiError(400, f"size must be {model_size} for the model '{model_name}'", type="invalid_request_error",
+                       param="size")
 
     # No load and no busy mark here: WorkerManager.generate_image does not use a worker. It starts
     # a new process for each image
