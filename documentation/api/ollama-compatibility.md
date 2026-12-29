@@ -180,15 +180,17 @@ For an `.rkllm` model, these fields of Ollama have no effect on `/api/chat` and 
 
 ### Pull a model (`/api/pull`)
 
-rkllama downloads one model file from Hugging Face. `model` (or the legacy `name`, if `model` is missing, `null` or empty) is a path, not a name of the Ollama registry: `<owner>/<repo>/<file>[/<custom name>]`. The custom name is the local model name. It can start with `library/`, but not with another namespace (`model_naming.md`, "Optional namespace"). Without it, the file name is the model name. `model_name` in the body, an extension of rkllama, replaces both.
+rkllama downloads one model file from Hugging Face. `model` (or the legacy `name`, if `model` is missing, `null` or empty) is a path, not a name of the Ollama registry: `<owner>/<repo>/[<folder>/]<file>[/<custom name>]`. The file can be in a folder of the repository, or in several. The first part after the repository that ends with `.rkllm`, `.gguf` or `.rknn` (lower case only) is the file, and the text after it is the custom name. The custom name is the local model name. It can start with `library/`, but not with another namespace (`model_naming.md`, "Optional namespace"). Without it, the file name is the model name. `model_name` in the body, an extension of rkllama, replaces both.
 
-The file must end with `.rkllm`, `.gguf` or `.rknn` (lower case only). For another file, the answer is **HTTP 400** before the download, and no file changes. Copy other files, for example a `config.ini`, into the model directory by hand.
+- A path without a file with one of these endings answers **HTTP 400** before the download, and no file changes. Copy other files, for example a `config.ini`, into the model directory by hand.
+- The model directory gets the file without the folder. So a pull cannot install a model that needs folders, for example Stable Diffusion.
+- A pull does not work for a file in a folder whose name ends with one of these endings, because rkllama takes this folder as the file.
 
 ```bash
 curl -X POST http://localhost:8080/api/pull -d '{"model": "<owner>/<repo>/<file>.rkllm/<custom name>"}'
 ```
 
-The answer has the shape of Ollama (`docs/api.md`, "Pull a Model"): one JSON object on each line, with a progress line for each whole percent. There is no `digest`.
+The answer has the shape of Ollama (`docs/api.md`, "Pull a Model"): one JSON object on each line, with a progress line for each whole percent. There is no `digest`. `<file>` is the path in the repository, with the folder.
 
 ```json
 {"status": "pulling manifest"}
