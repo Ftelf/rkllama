@@ -822,10 +822,7 @@ For troubleshooting purposes, RKLLAMA includes an optional debug mode that can b
 rkllama_server --debug
 ```
 
-When debug mode is enabled:
-- Detailed logs are written to `~/RKLLAMA/rkllama_debug.log`
-- Additional diagnostic information is displayed in the console
-- A special `/api/debug` endpoint becomes available (advanced users only)
+In debug mode, the server writes more lines to the console and to its log file `rkllama_server.log`, in the folder of the key `logs` (config section `[paths]`). These lines can contain the prompts and answers of your requests and the output of llama-server, so read them before you share a log.
 
 Debug mode is entirely optional and not needed for normal operation.
 

@@ -141,10 +141,10 @@ def _real_model_utils():
     return mod
 
 
-def _load_server(monkeypatch, tmp_path, manager):
+def _load_server(monkeypatch, tmp_path, manager, debug=False):
     import rkllama.config
 
-    monkeypatch.setattr(rkllama.config, "is_debug_mode", lambda: False)
+    monkeypatch.setattr(rkllama.config, "is_debug_mode", lambda: debug)
     monkeypatch.setattr(rkllama.config, "get_path",
                         lambda key: str(tmp_path / key) if key in ("logs", "llamacpp") else str(tmp_path))
     monkeypatch.setattr(logging, "basicConfig", lambda *a, **k: None)  # no file handler on the root logger
@@ -175,7 +175,6 @@ def _load_server(monkeypatch, tmp_path, manager):
     _stub_module(monkeypatch, "rkllama.api.classes")
     _stub_module(monkeypatch, "rkllama.api.rkllm")
     variables = _stub_module(monkeypatch, "rkllama.api.variables")
-    _stub_module(monkeypatch, "rkllama.api.debug_utils", check_response_format=None)
     _stub_module(monkeypatch, "rkllama.api.format_utils", strtobool=None, _strict_json_loads=None,
                  openai_to_ollama_chat_request=None,
                  openai_to_ollama_generate_request=None, ollama_to_openai_chat=lambda data: data,
@@ -209,7 +208,7 @@ def _load_server(monkeypatch, tmp_path, manager):
     _stub_module(monkeypatch, "rkllama.api.server_utils",
                  load_and_begin_request_or_error=load_and_begin_request_or_error,
                  _client_socket=lambda: None, _peer_closed=lambda sock: False, CLIENT_GONE_STATUS=499)
-    for name in ("classes", "rkllm", "variables", "debug_utils", "format_utils",
+    for name in ("classes", "rkllm", "variables", "format_utils",
                  "model_utils", "worker", "server_utils", "errors", "stt", "json_schema"):
         setattr(api_pkg, name, sys.modules[f"rkllama.api.{name}"])
 

@@ -26,15 +26,6 @@ import rkllama.config
 
 DEBUG_MODE = rkllama.config.is_debug_mode()
 
-logging_level = logging.DEBUG if DEBUG_MODE else logging.INFO
-logging.basicConfig(
-    level=logging_level,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler(os.path.join(rkllama.config.get_path("logs"),'rkllama_debug.log')) if DEBUG_MODE else logging.NullHandler()
-    ]
-)
 logger = logging.getLogger("rkllama.server_utils")
 
 # The server is a gateway to the worker of the model, so worker_timeout_error has 504 and not 500, the

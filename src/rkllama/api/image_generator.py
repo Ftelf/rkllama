@@ -68,7 +68,6 @@ else:
 import logging
 logging.basicConfig()
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
 
 from rknnlite.api import RKNNLite
 
@@ -853,7 +852,7 @@ def generate_image(model_dir, prompt, size, seed, num_inference_steps, guidance_
         scheduler_config = json.load(f)
     user_specified_scheduler = LCMScheduler.from_config(scheduler_config)
 
-    logger.debug("user_specified_scheduler", user_specified_scheduler)
+    logger.debug(f"Scheduler: {user_specified_scheduler}")
 
     if os.path.exists(os.path.join(model_dir, "text_encoder_2")):
         logger.info(f"Running LCM SSD1B")

@@ -743,7 +743,7 @@ See the [Configuration Documentation](documentation/configuration.md) for comple
 
 **CPU Auto-detection**: Automatic detection of RK3588 or RK3576 platform with fallback to interactive selection.
 
-**Debug Mode**: Optional debugging tools with detailed logs that can be enabled with the `--debug` flag.
+**Debug Mode**: Detailed logs that can be enabled with the `--debug` flag.
 
 **Simplified Model Management**: 
 - Delete models with one command

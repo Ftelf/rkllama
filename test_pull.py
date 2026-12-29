@@ -10,6 +10,8 @@ import time
 import pytest
 
 from test_client_cli_errors import _exit_code, client  # noqa: F401 (fixture)
+from test_config_values import load  # noqa: F401 (fixture)
+from test_debug_flag import start  # noqa: F401 (fixture)
 from test_gguf_proxy_busy import FakeRequest
 from test_model_files_without_folder import _start
 from test_model_path_containment import (_fill_disk, _snapshot_with_content, manager, server, tree)  # noqa: F401 (fixtures)
@@ -504,9 +506,13 @@ def test_only_hugging_face_gets_the_token(server, monkeypatch, hub_with_redirect
     assert TOKEN not in answer + caplog.text + (models / "m" / "Modelfile").read_text()
 
 
-def test_the_debug_log_of_a_pull_has_no_credential(server, monkeypatch, hub_with_redirect, caplog):
-    caplog.set_level(logging.DEBUG)
-    monkeypatch.setattr(server, "DEBUG_MODE", True)
+@pytest.mark.parametrize("flag", [True, False], ids=["--debug", "RKLLAMA_DEBUG"])
+def test_the_debug_log_of_a_pull_has_no_credential(server, monkeypatch, hub_with_redirect, start, caplog, flag):  # noqa: F811
+    if flag:
+        start(server, "--debug")
+    else:
+        caplog.set_level(logging.DEBUG)
+        monkeypatch.setattr(server, "DEBUG_MODE", True)
     list(_api_pull(server, monkeypatch, username="marked-user", password="marked-password").response)
     [line] = [r.getMessage() for r in caplog.records if "pull request" in r.getMessage()]
     assert "o/r/f.rkllm/m" in line and "'password'" in line and "'username'" in line
