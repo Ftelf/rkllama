@@ -5,6 +5,7 @@ import pytest
 
 from test_config_values import PROJECT, SYSTEM, USER, _args, load  # noqa: F401 (fixture)
 from test_gguf_proxy_busy import FakeManager, _load_server
+from test_model_files_without_folder import _join_cleanup
 
 
 @pytest.fixture
@@ -74,9 +75,9 @@ def test_the_start_logs_the_full_path_of_the_models_folder(load, monkeypatch, tm
         caplog.clear()
         monkeypatch.setattr(config_module, "config", load())
         monkeypatch.setattr("sys.argv", ["rkllama_server", *arguments])
-        monkeypatch.setattr(server, "app", types.SimpleNamespace(run=lambda **kwargs: lines.extend(
+        monkeypatch.setattr(server, "app", types.SimpleNamespace(run=lambda **kwargs: (_join_cleanup(), lines.extend(
             (record.levelname, record.getMessage()) for record in caplog.records
-            if record.getMessage().startswith("Models folder"))))
+            if record.getMessage().startswith("Models folder")))))
         server.main()
         return lines
 

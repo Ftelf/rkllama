@@ -3,6 +3,7 @@ import sys, os, subprocess, resource, argparse, shutil, time, requests, json, da
 import functools
 import re
 import socket
+import threading
 from huggingface_hub import hf_hub_url, HfFileSystem
 from huggingface_hub.utils import build_hf_headers
 from flask import Flask, request, jsonify, Response, stream_with_context, send_file
@@ -2355,6 +2356,39 @@ def _warn_about_files_without_model_folder():
                        f"The right place of a model file is {models_dir}/<model name>/<file>")
 
 
+PART_FILE_NAME = re.compile(r"[0-9a-f]{16}(\.Modelfile)?\.part")
+# Ollama server/images.go, layerPruneGracePeriod
+PART_FILE_GRACE_SECONDS = 3600
+
+
+def _remove_old_part_files():
+    """Remove the temporary files of pulls and Modelfiles that a stopped server left in the model folders. A file
+    that changed in the last hour stays, because this server or another one with the same models directory can
+    still write it."""
+    models_dir = rkllama.config.get_path("models")
+    if not models_dir or not os.path.isdir(models_dir):
+        return
+    try:
+        folders = [Path(models_dir, name) for name in os.listdir(models_dir)]
+    except OSError:
+        return  # _warn_about_files_without_model_folder() has logged the error
+    for folder in folders:
+        if not os.path.isdir(folder):
+            continue
+        try:
+            parts = [folder / name for name in os.listdir(folder) if PART_FILE_NAME.fullmatch(name)]
+        except OSError as e:
+            logger.warning(f"The model folder {folder} cannot be searched for unfinished files: {e}")
+            continue
+        for part in parts:
+            try:
+                if time.time() - part.stat().st_mtime >= PART_FILE_GRACE_SECONDS:
+                    part.unlink()
+                    logger.info(f"Removed the unfinished file {part}")
+            except OSError as e:
+                logger.warning(f"The unfinished file {part} could not be removed: {e}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="RKLLM server initialization with configurable options.")
     parser.add_argument('--processor', type=str, help="Processor: rk3588/rk3576.")
@@ -2399,6 +2433,8 @@ def main():
 
     logger.info(f"Models folder: {rkllama.config.get_path('models')}")
     _warn_about_files_without_model_folder()
+    # In a thread: each access to a model folder on a network share that hangs blocks its caller
+    threading.Thread(target=_remove_old_part_files, name="part-file-cleanup", daemon=True).start()
 
     print_color(f"Start the API at http://localhost:{port}", "blue")
 
