@@ -51,7 +51,7 @@ def load_image(source: str):
             img_array = np.frombuffer(response.content, np.uint8)
             img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
         except Exception as e:
-            logger.error("Error loading from URL:", e)
+            logger.error(f"Error loading from URL: {e}")
     
     else:
         try:
@@ -61,7 +61,7 @@ def load_image(source: str):
             img_array = np.frombuffer(img_data, np.uint8)
             img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
         except Exception as e:
-            logger.error("Error loading from Base64:", e)
+            logger.error(f"Error loading from Base64: {e}")
     
     if img is not None:
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)

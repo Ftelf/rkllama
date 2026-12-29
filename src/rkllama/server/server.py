@@ -17,7 +17,6 @@ import random
 from rkllama.api.classes import *
 from rkllama.api.rkllm import *
 import rkllama.api.variables as variables
-from rkllama.api.debug_utils import check_response_format
 from rkllama.api.format_utils import strtobool, _strict_json_loads, openai_to_ollama_chat_request, openai_to_ollama_generate_request, ollama_to_openai_chat, openai_to_ollama_response, OpenAIToOllamaStreamConverter, ToolCallArgumentsError, openai_answer, handle_ollama_embedding_response, ollama_chat_to_generate, ollama_empty_answer, openai_embeddings_to_ollama
 from rkllama.api.json_schema import check_schema
 from rkllama.api.model_utils import (
@@ -1432,26 +1431,6 @@ def chat_ollama():
           convert=exchange.answer)
 
 
-if DEBUG_MODE:
-    @app.route('/api/debug', methods=['POST'])
-    def debug_streaming():
-        data = request.get_json(force=True)
-        stream_data = data.get('stream_data', '')
-        
-        issues = check_response_format(stream_data)
-        
-        if issues:
-            return jsonify({
-                "status": "error",
-                "issues": issues,
-                "recommendation": "Check server_utils.py implementation of streaming"
-            }), 200
-        else:
-            return jsonify({
-                "status": "ok",
-                "message": "No issues found in the response format"
-            }), 200
-
 @app.route('/api/embeddings', methods=['POST'])
 @app.route('/api/embed', methods=['POST'])
 @app.route('/v1/embeddings', methods=['POST'])
@@ -2405,10 +2384,9 @@ def main():
     global DEBUG_MODE
     DEBUG_MODE = rkllama.config.is_debug_mode()
     if DEBUG_MODE:
-        logger.setLevel(logging.DEBUG)
+        logging.getLogger("rkllama").setLevel(logging.DEBUG)
         print_color("Debug mode enabled", "yellow")
         rkllama.config.display()
-        os.environ["RKLLAMA_DEBUG"] = "1"
   
     port = rkllama.config.get("server", "port", "8080")
 

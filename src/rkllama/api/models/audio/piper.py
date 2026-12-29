@@ -17,9 +17,6 @@ import configparser
 
 from rknnlite.api import RKNNLite
 
-_LOGGER = logging.getLogger(__name__)
-_LOGGER.setLevel(logging.INFO)
-
 _DEFAULT_SYNTHESIS_CONFIG = SynthesisConfig()
 
 _LOGGER = logging.getLogger(__name__)
