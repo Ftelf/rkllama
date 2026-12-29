@@ -1,5 +1,5 @@
-"""Parsers for the answer of one model family, and their selection. Such a parser separates the thinking,
-the content and the tool calls. A model without one uses the generic code in format_utils."""
+"""Parsers for the answer of a model, and their selection. A parser separates the thinking, the content and
+the tool calls."""
 import json
 import logging
 import math
@@ -8,7 +8,7 @@ import re
 from xml.etree.ElementTree import ParseError, XMLPullParser
 
 import rkllama.config
-from .format_utils import GO_SPACE, _think_overlap, _tool_parameter_schemas
+from .format_utils import GO_SPACE, _think_overlap, _tool_functions, _tool_parameter_schemas
 from .model_utils import get_property_modelfile
 
 logger = logging.getLogger("rkllama.parsers")
@@ -27,6 +27,10 @@ def _split_settled(text, *tags):
     held = max(_think_overlap(text, tag) for tag in tags)
     settled = text[:len(text) - held].rstrip(GO_SPACE)
     return settled, text[len(settled):]
+
+
+def _held(text):
+    return f"white space or a part of a tag ({len(text)} characters)" if text else ""
 
 
 class Qwen3CoderParser:
@@ -59,6 +63,12 @@ class Qwen3CoderParser:
             settled, self.acc = _split_settled(self.acc, CALL_OPEN)
             content += settled
         return content, calls
+
+    def finish(self):
+        return ""
+
+    def unsent(self, before=""):
+        return f"an unfinished tool call ({len(self.acc)} characters)" if self.in_call else _held(before + self.acc)
 
 
 class Qwen35Parser:
@@ -116,12 +126,13 @@ class Qwen35Parser:
             self.think_not_closed = False
         return content, thinking, calls
 
+    def finish(self):
+        """The content that the parser still holds and that goes to the client at the end of the answer."""
+        return ""
+
     def unsent(self):
-        """What the parser still holds, as a text for the log without the answer. Empty if nothing."""
-        if self.call_parser.in_call:
-            return f"an unfinished tool call ({len(self.call_parser.acc)} characters)"
-        held = len(self.acc + self.call_parser.acc)
-        return f"white space or a part of a tag ({held} characters)" if held else ""
+        """What the parser holds after finish, as a text for the log without the answer. Empty if nothing."""
+        return self.call_parser.unsent(self.acc)
 
 
 # re.ASCII gives the \w of Go
@@ -233,8 +244,155 @@ def _parse_value(text, types):
     return text
 
 
+# An escaped character, or one that counts for the depth of a JSON object
+_JSON_MARK = re.compile(r'\\.|["{}]', re.DOTALL)
+
+
+def _braces(text):
+    """(position, brace) of each brace outside a JSON string."""
+    in_string = False
+    for mark in _JSON_MARK.finditer(text):
+        if mark[0] == '"':
+            in_string = not in_string
+        elif not in_string and mark[0] in "{}":
+            yield mark.start(), mark[0]
+
+
+def _whole_number(text):
+    _finite(text)
+    return int(text)
+
+
+def _json_map(value):
+    """(found, object): ``value`` or the object that a string holds. The string "null" is found and has no
+    object, because Go reads it without an error."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value, parse_int=_whole_number, parse_float=_finite, parse_constant=_finite)
+        except (ValueError, RecursionError):
+            return False, None
+        if value is None:
+            return True, None
+    return (True, value) if isinstance(value, dict) else (False, None)
+
+
+def _find_map(name, value):
+    """(found, arguments) in a parsed object (Ollama v0.40.21, tools/tools.go, findArguments, findObject).
+    An object with the key ``name`` ends the search, also without usable arguments."""
+    waiting = [value]
+    while waiting:
+        value = waiting.pop()
+        for key in ("arguments", "parameters") if "name" in value else (name,):
+            found, arguments = _json_map(value.get(key))
+            if found:
+                return True, arguments
+        if "name" in value:
+            return True, None
+        children = [child for entry in value.values() for child in (entry if isinstance(entry, list) else [entry])]
+        waiting += [child for child in reversed(children) if isinstance(child, dict)]
+    return False, None
+
+
+def _find_arguments(name, text):
+    """(arguments, position of the closing brace) of the first JSON object in the text, or (None, 0). The
+    arguments are None if their place in the object holds nothing usable. An object without a place for
+    arguments counts as the arguments (Ollama v0.40.21, tools/tools.go, findArguments)."""
+    start, depth = None, 0
+    for position, brace in _braces(text):
+        if brace == "{":
+            if depth == 0:
+                start = position
+            depth += 1
+        elif depth:
+            depth -= 1
+            if depth == 0:
+                is_object, value = _json_map(text[start:position + 1])
+                if is_object:
+                    found, arguments = _find_map(name, value)
+                    return (arguments if found else value), position
+    return None, 0
+
+
+class ToolParser:
+    """Ollama v0.40.21, tools/tools.go, Parser. With the tag "{", a second call in one answer goes out as
+    content, as in Ollama: the closing brace of the first call stays in ``acc`` and counts in _closed.
+
+    Three results differ from Ollama. If the answer starts with a text and a "{" in one piece, Ollama sends
+    the text from the "{" twice. If a piece has content and a complete call, Ollama loses the call
+    (server/routes.go, ChatHandler). If the object after white space closes in the same piece, Ollama loses
+    the white space."""
+
+    def __init__(self, tools, tag):
+        self.names = [function["name"] for function in _tool_functions(tools)
+                      if isinstance(function.get("name"), str) and function["name"]]
+        self.tag = tag
+        self.acc = ""
+        self.state = "text"
+        self.index = 0
+
+    def add(self, text):
+        """(content, calls)"""
+        if self.state == "done":
+            return text, []
+        self.acc += text
+        content, calls = "", []
+        if self.state == "text":
+            start = self.acc.find(self.tag)
+            found = start != -1
+            if not found:
+                start = len(self.acc) - _think_overlap(self.acc, self.tag)
+            content, self.acc = self.acc[:start], self.acc[start:]
+            if self.tag == "{" and content.strip(GO_SPACE):
+                return content + self._end(), []
+            if not found:
+                return content, []
+            self.state = "calls"
+        while call := self._next_call():
+            calls.append(call)
+        if self.tag == "{" and self._closed():
+            content += self._end()
+        return content, calls
+
+    def finish(self):
+        return self._end() if self.tag == "{" and not self.index else ""
+
+    def unsent(self, before=""):
+        if self.state != "calls":
+            return _held(before + self.acc)
+        rest = self.acc.replace(CALL_CLOSE, "").strip(GO_SPACE + "}]")
+        return f"text in or after a tool call that is not usable ({len(rest)} characters)" if rest else ""
+
+    def _end(self):
+        self.state = "done"
+        rest, self.acc = self.acc, ""
+        return rest
+
+    def _next_call(self):
+        # The end of the text can be the start of a longer name
+        if any(_think_overlap(self.acc, name[:-1]) for name in self.names):
+            return None
+        found = [(self.acc.index(name), -len(name), name) for name in self.names if name in self.acc]
+        if not found:
+            return None
+        start, _, name = min(found)
+        arguments, end = _find_arguments(name, self.acc)
+        if arguments is None:
+            return None
+        self.acc = self.acc[max(start + len(name), end):]
+        self.index += 1
+        return {"function": {"index": self.index - 1, "name": name, "arguments": arguments}}
+
+    def _closed(self):
+        depth = 0
+        for _, brace in _braces(self.acc):
+            depth += 1 if brace == "{" else -1
+            if brace == "}" and depth == 0:
+                return True
+        return False
+
+
 # The names are those of Ollama v0.40.21, model/parsers/parsers.go, ParserForName. A parser takes the tools
-# of the request and whether thinking is on. It has the methods add and unsent of Qwen35Parser
+# of the request and whether thinking is on. It has the methods add, finish and unsent of Qwen35Parser
 PARSERS = {"qwen3.5": Qwen35Parser, "qwen4": Qwen35Parser, "ornith": Qwen35Parser}
 
 # Ollama v0.40.21, create/metadata.go, parserNameForIdentifier. The first match wins. The name poolside-v1
@@ -298,7 +456,7 @@ def _declared_parser_name(model_name):
 
 
 def new_answer_parser(model_name, tools, enable_thinking):
-    """The parser for one answer, or None for the generic code. As in Ollama, a name without a parser is no
+    """The parser for one answer, or None without a parser name. As in Ollama, a name without a parser is no
     error (server/routes.go, ChatHandler)."""
     parser = PARSERS.get(_declared_parser_name(model_name) or derived_parser_name(model_name))
     return parser(tools, enable_thinking) if parser else None
