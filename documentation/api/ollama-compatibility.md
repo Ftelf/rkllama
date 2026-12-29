@@ -185,6 +185,7 @@ rkllama downloads one model file from Hugging Face. `model` (or the legacy `name
 - A path without a file with one of these endings answers **HTTP 400** before the download, and no file changes. Copy other files, for example a `config.ini`, into the model directory by hand.
 - The model directory gets the file without the folder. So a pull cannot install a model that needs folders, for example Stable Diffusion.
 - A pull does not work for a file in a folder whose name ends with one of these endings, because rkllama takes this folder as the file.
+- If the server has a Hugging Face token (for example `HF_TOKEN` in its environment), a pull uses it for the file information and for the download. So each client that can reach the server can pull each file that this token can open, also from a gated or private repository. Without a token, such a repository answers **HTTP 404**. With `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` in the environment of the server, a pull sends no token.
 
 ```bash
 curl -X POST http://localhost:8080/api/pull -d '{"model": "<owner>/<repo>/<file>.rkllm/<custom name>"}'

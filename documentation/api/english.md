@@ -301,6 +301,8 @@ Content-Type: application/json
 - `model`: required. Hugging Face path `<owner>/<repo>/[<folder>/]<file>`. The repo is the first two segments. The file is the first segment after them that ends with `.rkllm`, `.gguf` or `.rknn` (lower case only), and it can be in one folder or in several. The model directory gets the file without the folder.
 - `model_name`: optional. Name of the model directory. Default: the text after `<file>/` in `model`, or the file name if there is none. The name can start with `library/`, but not with another namespace (`model_naming.md`, "Optional namespace"). `model_name` wins over it.
 
+If the server has a Hugging Face token (for example `HF_TOKEN` in its environment), the pull uses it. So each client that can reach the server can pull each file that this token can open, also from a gated or private repository. With `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` in the environment of the server, a pull sends no token.
+
 #### **Response**
 - **200 OK**: Download in progress.
 ```txt

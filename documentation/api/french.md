@@ -301,6 +301,8 @@ Content-Type: application/json
 - `model` : obligatoire. Chemin Hugging Face `<propriétaire>/<dépôt>/[<dossier>/]<fichier>`. Le dépôt est formé des deux premiers segments. Le fichier est le premier segment suivant qui se termine par `.rkllm`, `.gguf` ou `.rknn` (en minuscules seulement), et il peut être dans un ou plusieurs dossiers. Le répertoire du modèle reçoit le fichier sans le dossier.
 - `model_name` : facultatif. Nom du répertoire du modèle. Par défaut : le texte après `<fichier>/` dans `model`, ou le nom du fichier s'il n'y en a pas. Le nom peut commencer par `library/`, mais pas par un autre espace de noms (`model_naming.md`, section "Optional namespace"). `model_name` l'emporte.
 
+Si le serveur a un jeton Hugging Face (par exemple `HF_TOKEN` dans son environnement), le téléchargement l'utilise. Chaque client qui peut joindre le serveur peut donc télécharger chaque fichier auquel ce jeton donne accès, même depuis un dépôt privé ou à accès restreint. Avec `HF_HUB_DISABLE_IMPLICIT_TOKEN=1` dans l'environnement du serveur, le téléchargement n'envoie aucun jeton.
+
 #### **Réponse**
 - **Code 200** : Téléchargement en cours. Le serveur envoie ces lignes en anglais :
 ```txt

@@ -4,6 +4,7 @@ import functools
 import re
 import socket
 from huggingface_hub import hf_hub_url, HfFileSystem
+from huggingface_hub.utils import build_hf_headers
 from flask import Flask, request, jsonify, Response, stream_with_context, send_file
 from flask_cors import CORS
 from urllib3.exceptions import ProtocolError, ReadTimeoutError
@@ -441,7 +442,7 @@ def _pull_events(path, data):
         if not total:
             raise ApiError(500, "Unable to retrieve file size.")
 
-        with requests.get(url, stream=True, timeout=(10, 60)) as r:
+        with requests.get(url, headers=build_hf_headers(), stream=True, timeout=(10, 60)) as r:
             if r.status_code != 200:
                 raise requests.HTTPError(response=r)
             created = not os.path.isdir(model_dir)
