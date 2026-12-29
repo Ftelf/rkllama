@@ -389,6 +389,9 @@ def rm_model():
     return _delete_model(_request_model_name(data['model']))
 
 
+MODEL_FILE_ENDINGS = (".rkllm", ".gguf", ".rknn")
+
+
 def _pull_events(path, model_name):
     """Download a model file from Hugging Face into the directory of a model. `path` is
     <owner>/<repo>/<file>, and a further part is not read.
@@ -399,6 +402,8 @@ def _pull_events(path, model_name):
     parts = path.split("/")
     if len(parts) < 3:
         raise ApiError(400, f"Invalid path '{path}'")
+    if not parts[2].endswith(MODEL_FILE_ENDINGS):
+        raise ApiError(400, "Invalid path: the file must end with .rkllm, .gguf or .rknn")
     model_dir = _model_dir(_request_model_name(model_name, write=True))
     if not all(_fits_modelfile(part) for part in parts[:3]):
         raise ApiError(400, "Invalid path: owner, repo and file must each be a text on one line without a "

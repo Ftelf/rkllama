@@ -160,7 +160,7 @@ def test_create_and_delete_reject_a_bad_namespace(server, monkeypatch, tmp_path,
 
 PULL_BAD = [{"model": "o/r/f.rkllm", "model_name": n}
             for n in ("", ".", "..", "../victim", "{victim}", "a\0b", *LONG_BAD)] + \
-           [{"model": "o/r/.."}, {"model": "o/r/."}, {"model": "o/r/a\0b"}]
+           [{"model": f"o/r/f.rkllm/{n}"} for n in ("..", ".", "a\0b", "")]
 
 
 @pytest.fixture
