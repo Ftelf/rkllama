@@ -43,6 +43,8 @@ logging.basicConfig(
         logging.FileHandler(os.path.join(logs_dir, "rkllama_server.log"))
     ]
 )
+# At DEBUG, urllib3 logs the query of each request, and the query of a signed download address is a credential
+logging.getLogger("urllib3").setLevel(logging.INFO)
 logger = logging.getLogger("rkllama.server")
 
 def print_color(message, color):
@@ -903,7 +905,7 @@ def pull_model_ollama():
     path = _model_or_name(data)
 
     if DEBUG_MODE:
-        logger.debug(f"API pull request data: {data}")
+        logger.debug(f"API pull request for {path!r} with the fields {sorted(data)}")
 
     if path.count("/") < 2:
         raise ApiError(400, f"Cannot pull '{path}': rkllama has no access to the Ollama registry. Send a "
