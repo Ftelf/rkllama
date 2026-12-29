@@ -474,7 +474,7 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
     _set_parent_death_signal()
 
     from .callback import callback_impl, global_text, last_embeddings, global_metrics
-    # callback_impl rebinds split_byte_data and run_error, so they are reset on the module
+    # callback_impl rebinds run_error, so it is reset on the module
     from . import callback as callback_module
     from .rkllm import RKLLM
 
@@ -545,9 +545,8 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
                 global_metrics.clear()
                 # Tokens that an aborted or failed run left behind do not belong to this answer
                 global_text.clear()
-                # The same for the bytes of an incomplete UTF-8 character. In front of the first token they
-                # never decode, and the callback then drops all text of the answer
-                callback_module.split_byte_data = bytes(b"")
+                # The same for the bytes of a character that the end of an earlier run cut
+                callback_module.utf8_decoder.reset()
                 callback_module.run_error = None
                 # Embeddings and reset runs remove their own vectors, so a vector here is a fault
                 if last_embeddings:
