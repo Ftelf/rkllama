@@ -436,6 +436,19 @@ def _split_pull_path(path):
     return "/".join(parts[:2]), "/".join(parts[2:end]), "/".join(parts[end:] or parts[end - 1:end])
 
 
+def _set_tokenizer_aside(model_dir):
+    """Rename the tokenizer/ of the previous model, because a user can have made it by hand. Returns the
+    new path, or None without a tokenizer/."""
+    folder = os.path.join(model_dir, "tokenizer")
+    if not os.path.lexists(folder):
+        return None
+    number = 1
+    while os.path.lexists(f"{folder}.old-{number}"):
+        number += 1
+    os.rename(folder, f"{folder}.old-{number}")
+    return f"{folder}.old-{number}"
+
+
 def _pull_events(path, data):
     """Download the model file that `path` names (_split_pull_path) from Hugging Face into the directory
     of a model. `model_name` in the request body `data` wins over the name in the path.
@@ -485,9 +498,28 @@ def _pull_events(path, data):
         if received != total:
             raise ApiError(500, f"Download of '{file}' from '{repo}' is incomplete: {received} of {total} bytes")
 
-        modelfile_part = _write_modelfile_part(model_dir, _default_modelfile(repo, local_file))
+        modelfile = os.path.join(model_dir, "Modelfile")
+        has_modelfile = os.path.isfile(modelfile)
+        old_file = None
+        if has_modelfile and local_file.endswith(".rkllm"):
+            old_file = read_modelfile(Path(modelfile).read_text(errors="replace")).get("FROM")
+        # A vision encoder belongs to the model that the Modelfile names
+        if not (has_modelfile and local_file.endswith(".rknn")):
+            modelfile_part = _write_modelfile_part(model_dir, _default_modelfile(repo, local_file))
         os.replace(model_part, os.path.join(model_dir, local_file))
-        os.replace(modelfile_part, os.path.join(model_dir, "Modelfile"))
+        # Before the Modelfile, because only the old Modelfile tells the next pull that tokenizer/ is old
+        backup = None
+        if old_file and os.path.basename(old_file) != local_file:
+            backup = _set_tokenizer_aside(model_dir)
+        if modelfile_part:
+            try:
+                os.replace(modelfile_part, modelfile)
+            except OSError:
+                if backup:
+                    os.rename(backup, os.path.join(model_dir, "tokenizer"))
+                raise
+        if backup:
+            logger.info(f"Renamed the tokenizer of the previous model to '{backup}'")
     except ApiError as e:
         logger.error(e.message)
         raise

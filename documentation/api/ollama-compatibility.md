@@ -205,7 +205,11 @@ The answer has the shape of Ollama (`docs/api.md`, "Pull a Model"): one JSON obj
 - After an error or a disconnect of the client, an existing model with the same name is unchanged. A new pull starts from the beginning, but Ollama continues a cancelled pull.
 - If the server stops during a pull, the unfinished file stays in the model directory. As in Ollama, the server removes unfinished files at its start, if they did not change for one hour. After a restart within one hour, the file stays until a later start. The log names each removed file.
 - With `"stream": false`, a disconnect also stops the download (**HTTP 499**).
-- A successful pull replaces a file with the same name and writes a new Modelfile with the defaults of the configuration. Other files of the model directory stay. A model directory with two `.gguf` files loads only one of them, so delete the old model first if the new file has another name. If the pull puts an `.rkllm` file into the directory of a `.gguf` model, the `.rkllm` file wins. If the model is loaded, the next request waits for its running requests, unloads it and loads the `.rkllm` file.
+- A successful pull replaces a file with the same name. Other files of the model directory stay. The rest depends on the kind of file:
+  - `.rkllm`: the pull writes a new Modelfile with the defaults of the configuration. If the old Modelfile names another file in `FROM=`, the file is a new model. The pull then renames the `tokenizer/` directory to `tokenizer.old-1`, or to the next free number, because the tokenizer belongs to the old model. The server log names the backup. rkllama does not use a backup and does not delete it. If the file has the same name, or if there is no old Modelfile or no `FROM=` in it, `tokenizer/` stays. So a file with the same name from another repository keeps the old tokenizer.
+  - `.rknn` (vision encoder): an existing Modelfile stays as it is. Without a Modelfile, the pull writes one.
+  - `.gguf`: the pull writes a new Modelfile with the defaults of the configuration.
+- A model directory with two `.gguf` files loads only one of them, so delete the old model first if the new file has another name. If the pull puts an `.rkllm` file into the directory of a `.gguf` model, the `.rkllm` file wins. If the model is loaded, the next request waits for its running requests, unloads it and loads the `.rkllm` file.
 
 ### List Models
 
