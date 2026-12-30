@@ -11,6 +11,8 @@ logger = logging.getLogger("rkllama.audio.omniasr")
 
 SAMPLE_RATE = 16000 # The sample rate that the model takes
 BLANK_ID = 0
+OVERLAP = SAMPLE_RATE # Samples that two neighboring chunks share
+FRAME_STEP = 320 # Samples from one output frame to the next: the product of the convolution strides 5, 2, 2, 2, 2, 2, 2 of the 300M model
 
 class OmniCtcSTTModelRKNN:
     """omniASR CTC on the NPU. load_tokens, load_audio_from_bytes and ctc_decode follow
@@ -104,24 +106,24 @@ class OmniCtcSTTModelRKNN:
         return 10
     
 
-    def split_audio(self, samples, overlap_sec=1.0):
-        """Returns the list of chunks and the input length of the model in samples. A chunk can be
-        shorter than that length. A chunk starts every (input length - overlap) samples, so the last
-        one can hold only samples that the chunk before it holds too."""
+    def split_audio(self, samples):
+        """Returns the list of chunks and the input length of the model in samples. Only the last
+        chunk can be shorter than that length. Neighboring chunks share OVERLAP samples."""
         
         chunk_sec = self.get_best_chunk_size_for_input(samples)
         logger.debug(f"chunk_sec: {chunk_sec}")
 
 
         chunk_len = int(chunk_sec * SAMPLE_RATE)
-        overlap = int(overlap_sec * SAMPLE_RATE)
-        step = chunk_len - overlap
-        logger.debug(f"chunk_len: {chunk_len} | overlap: {overlap} | step: {step}  | samples: {len(samples)} ")
+        step = chunk_len - OVERLAP
+        logger.debug(f"chunk_len: {chunk_len} | overlap: {OVERLAP} | step: {step}  | samples: {len(samples)} ")
 
         chunks = []
         pos = 0
         while pos < len(samples):
             chunks.append(samples[pos : pos + chunk_len])
+            if pos + chunk_len >= len(samples):
+                break
             pos += step
 
         logger.debug(f"Number of generated chunks: {len(chunks)}")
@@ -180,22 +182,18 @@ class OmniCtcSTTModelRKNN:
 
         chunks, chunks_len = self.split_audio(samples)
 
-        all_ids = []
-        for chunk in chunks:
+        # The cut is in the middle of the overlap, so that both chunks have audio on each side of it
+        half = OVERLAP // 2 // FRAME_STEP
+        frame_ids = []
+        for i, chunk in enumerate(chunks):
 
             logits = self.__call__(chunk[None], chunks_len)
-            
-            ids = logits[0].argmax(axis=-1)
 
-            decoded = self.ctc_decode(ids)
+            start = half if i > 0 else 0
+            end = chunks_len // FRAME_STEP - half if i < len(chunks) - 1 else None
+            frame_ids.extend(logits[0, start:end].argmax(axis=-1))
 
-            # The chunks overlap, so tokens can come twice. This removes at most one of them
-            if all_ids and decoded and all_ids[-1] == decoded[0]:
-                decoded = decoded[1:]
-
-            all_ids.extend(decoded)
-
-        transcription = "".join(self.tokens[i] for i in all_ids)
+        transcription = "".join(self.tokens[i] for i in self.ctc_decode(frame_ids))
 
         return transcription
 
