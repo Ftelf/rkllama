@@ -2,9 +2,7 @@ import numpy as np
 import logging
 import cv2
 import base64
-import requests
 from rknnlite.api.rknn_lite import RKNNLite    
-import os
 
 from .rknn_load import load_rknn_file
 
@@ -42,32 +40,18 @@ def run_vision_encoder(model_encoder_path, images_source, image_width, image_hei
 
 
 def load_image(source: str):
-    """Returns the image as an RGB array, or None if it cannot be loaded. source is a path on the
-    server, an http(s) URL, or base64 with or without a "data:...;base64," prefix. A path that exists
-    wins."""
+    """Returns the image as an RGB array, or None if it cannot be decoded. source is base64 with or
+    without a "data:...;base64," prefix."""
     img = None
     
-    if os.path.exists(source):
-        img = cv2.imread(source)
-    
-    elif source.startswith("http://") or source.startswith("https://"):
-        try:
-            response = requests.get(source, timeout=10)
-            response.raise_for_status()
-            img_array = np.frombuffer(response.content, np.uint8)
-            img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-        except Exception as e:
-            logger.error(f"Error loading from URL: {e}")
-    
-    else:
-        try:
-            if "," in source:
-                source = source.split(",")[1]
-            img_data = base64.b64decode(source)
-            img_array = np.frombuffer(img_data, np.uint8)
-            img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-        except Exception as e:
-            logger.error(f"Error loading from Base64: {e}")
+    try:
+        if "," in source:
+            source = source.split(",")[1]
+        img_data = base64.b64decode(source)
+        img_array = np.frombuffer(img_data, np.uint8)
+        img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+    except Exception as e:
+        logger.error(f"Error loading from Base64: {e}")
     
     if img is not None:
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
@@ -81,7 +65,7 @@ import numpy as np
 def prepare_image(image_source, image_width, image_height) -> np.ndarray:
     """Returns a float32 array of shape (1, image_height, image_width, 3) in RGB, with values from 0 to
     255. The image keeps its aspect ratio and is centered on black. Raises FileNotFoundError for each
-    source that load_image cannot load, also for a URL or base64."""
+    source that load_image cannot decode."""
     img = load_image(image_source)
     if img is None:
         raise FileNotFoundError(image_source)

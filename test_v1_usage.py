@@ -155,7 +155,7 @@ def test_a_request_with_images_has_the_count_of_the_runtime_and_no_cached_count(
         _, last = api_answer(ask, path, streamed, images=["QUJD"])
         assert prompt_counts(last) == {"prompt_eval_count": 8}
         return
-    fields = {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "QUJD"}}]}]}
+    fields = {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]}]}
     if streamed:
         answer = stream(ask, path, **fields, stream_options={"include_usage": True})[-1]
     else:
