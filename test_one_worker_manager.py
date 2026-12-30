@@ -63,9 +63,10 @@ def test_server_startup_builds_exactly_one_worker_manager(monkeypatch, tmp_path)
 
     monkeypatch.setattr(test_gguf_proxy_busy, "_stub_module", stub_module)
 
-    _load_server(monkeypatch, tmp_path, manager)
-
-    assert built == [manager]
+    try:
+        _load_server(monkeypatch, tmp_path, manager)
+    finally:
+        assert built == [manager]
     assert sys.modules["rkllama.api.variables"].worker_manager_rkllm is manager
 
 

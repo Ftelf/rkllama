@@ -85,7 +85,7 @@ class _LockedPipeLog:
 
 @pytest.fixture
 def locked_log(request):
-    logger = logging.getLogger(f"test41.{request.node.name}")
+    logger = logging.getLogger(request.node.name)
     logger.propagate = False
     logger.setLevel(logging.INFO)
     log = _LockedPipeLog(logger)
@@ -188,7 +188,7 @@ def test_a_log_file_is_reopened_by_name_in_append_mode(worker_mod, tmp_path):
     path = tmp_path / "server.log"
     path.write_text("before the fork\n")
     file_handler = logging.FileHandler(str(path))
-    logger = logging.getLogger("test41.file")
+    logger = logging.getLogger("test_a_log_file")
     logger.addHandler(file_handler)
     try:
         if sys.stdout.fileno() < 0:

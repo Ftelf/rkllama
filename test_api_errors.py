@@ -469,9 +469,9 @@ BAD_MESSAGES = [("missing", {}), ("empty", {"messages": []}), ("null", {"message
 
 
 def _chat_spied(server, manager, monkeypatch, path, data):
-    """_model_route_spied for chat_ollama. "stop_worker" has the calls of unload_when_idle."""
+    """_model_route_spied for chat_ollama."""
     calls = _model_route_spied(server, monkeypatch, "chat_ollama", "ChatEndpointHandler", path, data)
-    calls["converter"], calls["stop_worker"] = [], []
+    calls["converter"], calls["unload_when_idle"] = [], []
     converter = server.openai_to_ollama_chat_request
 
     def spy(payload):
@@ -479,7 +479,7 @@ def _chat_spied(server, manager, monkeypatch, path, data):
         return converter(payload)
 
     monkeypatch.setattr(server, "openai_to_ollama_chat_request", spy)
-    manager.unload_when_idle = lambda *args, **kwargs: calls["stop_worker"].append(args)
+    manager.unload_when_idle = lambda *args, **kwargs: calls["unload_when_idle"].append(args)
     return calls
 
 
@@ -491,7 +491,7 @@ def test_v1_chat_without_messages_is_400_and_loads_nothing(server, manager, monk
     with pytest.raises(server.ApiError) as info:
         server.chat_ollama()
     assert_api_error(info.value, 400, "Missing messages", "invalid_request_error", "messages")
-    assert (calls["converter"], calls["handler"], calls["stop_worker"]) == ([], [], [])
+    assert (calls["converter"], calls["handler"], calls["unload_when_idle"]) == ([], [], [])
 
 
 def _reasoning_messages(role, reasoning):
@@ -655,7 +655,7 @@ def test_api_chat_with_no_messages_reaches_the_handler_as_a_load(server, manager
     """For messages=None, the handler only loads the model (Ollama server/routes.go, ChatHandler)."""
     calls = _chat_spied(server, manager, monkeypatch, "/api/chat", data)
     server.chat_ollama()
-    assert ([c["messages"] for c in calls["handler"]], calls["stop_worker"]) == ([None], [])
+    assert ([c["messages"] for c in calls["handler"]], calls["unload_when_idle"]) == ([None], [])
 
 
 @pytest.mark.parametrize("prompt", [[1212, 318], [[1212], [318]], ["a", 5], ["a", "b"], [], 0, False, {"text": "a"}],

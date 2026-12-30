@@ -232,7 +232,7 @@ def test_a_request_that_started_on_the_model_meanwhile_keeps_the_worker(sm, drop
     assert isinstance(result, tuple) and result[1] == 499, result
     assert drop["stops"] == []
     assert manager.workers[MODEL] is drop["worker"]
-    assert manager.is_busy(MODEL)
+    assert manager._busy == {MODEL: 1}
     assert_not_killed_line(caplog)
     manager.end_request(MODEL)
 

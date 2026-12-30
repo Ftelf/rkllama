@@ -550,7 +550,7 @@ def test_a_tool_call_tag_inside_the_thinking_does_not_hold_the_stream(monkeypatc
     unread_at_first_chunk = len(pipes[0].messages)
     chunks = [first] + [json.loads(line) for line in lines]
 
-    assert unread_at_first_chunk > 0
+    assert unread_at_first_chunk == 1 + 150 + 1    # </think>, the answer tokens and the end message
     assert all("tool_calls" not in c["message"] for c in chunks)
     assert _pairs(chunks) == [("maybe <tool_call> later ", "")] + [("", token) for token in tokens[3:]]
     assert chunks[-1]["done"] is True

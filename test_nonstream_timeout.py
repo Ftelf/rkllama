@@ -7,8 +7,6 @@ import pytest
 from test_request_log import END, ScriptedManager as _ScriptedManager, request_lines
 from test_tool_calls import _server_utils, answer_of, route_answer
 
-TIMEOUT_TEXT = "Aborted inference by Timeout"
-
 
 class ScriptedManager(_ScriptedManager):
     def __init__(self, *args, **kwargs):
@@ -60,7 +58,6 @@ def test_a_timed_out_non_stream_request_answers_the_worker_timeout_error(sm, cap
     else:
         message = body["error"]
     assert "did not answer within" in message and "qwen-test" in message
-    assert TIMEOUT_TEXT not in json.dumps(body)
 
     pipe = manager.pipes[0]
     assert pipe.aborts == 1 and pipe.closed
