@@ -195,7 +195,7 @@ def test_the_load_gets_a_positive_limit(monkeypatch, tmp_path, value):
 
 @pytest.mark.parametrize("value, prompt_tokens, limit", [
     ("-1", 12, 500), ("-2", 12, 500), ("0", 12, 500), ("1", 12, 1), ("500", 12, 500), ("501", 12, 500),
-    ("-1", 512, 1), ("-1", None, 512), ("600", None, 512)])
+    ("-1", 512, 1)])
 def test_the_limit_of_a_run_fits_the_free_context(sm, value, prompt_tokens, limit):
     options = {"max_new_tokens": value, "num_ctx": "4096", "top_k": "7"}
     limited = sm.EndpointHandler.limit_to_free_context(options, prompt_tokens, 512)
@@ -216,8 +216,7 @@ def test_an_answer_without_a_limit_ends_at_the_free_context_with_length(sm, capl
         def multimodal(self, model_name, prompt, images, prompt_cache_file, options, request_id=None):
             return self.inference(model_name, prompt, prompt_cache_file, options, request_id)
 
-    context_length = 6 if images else 9
-    response, status = handler(sm, Manager(["a"], "finished", context_length=context_length), False,
+    response, status = handler(sm, Manager(["a"], "finished", context_length=9), False,
                                options={"max_new_tokens": "-1"}, images=images)
     assert (status, sent, json.loads(response.get_data())["done_reason"]) == (200, [6], "length")
     assert one_start_and_one_end(caplog)[1]["outcome"] == "token limit"

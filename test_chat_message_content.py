@@ -13,7 +13,7 @@ import json
 import pytest
 
 import test_answer_at_route
-from test_empty_prompt import LOADED, _client
+from test_empty_prompt import LOADED, MODEL, _client
 from test_modelfile_system_default import _handler_kwargs, server  # noqa: F401
 from test_thinking_output import FakeTokenizer
 
@@ -25,6 +25,7 @@ CALL = {"id": "a", "type": "function", "function": {"name": "f", "arguments": {}
 class ConcatenatingTokenizer(FakeTokenizer):
     """The chat template adds the role and the content to a text, like that of TinyLlama."""
     chat_template = "{{ messages }}"
+    bos_token_id = None
 
     def apply_chat_template(self, messages, **kwargs):
         return "".join("<" + message["role"] + ">" + message["content"] for message in messages)
@@ -35,10 +36,14 @@ class ConcatenatingTokenizer(FakeTokenizer):
 
 @pytest.fixture
 def ask(monkeypatch, tmp_path):
-    """The real route, handler and prepare_prompt. ``ask.prompt`` returns what the worker gets."""
+    """The real route, handler and prepare_prompt, for a model with a vision encoder. ``ask.prompt``
+    returns what the worker gets."""
     monkeypatch.setattr(test_answer_at_route, "_server_utils",
                         functools.partial(test_answer_at_route._server_utils, patch_prepare_prompt=False))
     ask = _client(monkeypatch, tmp_path)
+    (tmp_path / MODEL / "m.rkllm").touch()
+    (tmp_path / MODEL / "encoder.rknn").touch()
+    (tmp_path / MODEL / "Modelfile").write_text("IMAGE_WIDTH=8\nIMAGE_HEIGHT=8\nN_IMAGE_TOKENS=4\n")
     ask.manager.tokenizer = lambda model_name, load: ConcatenatingTokenizer()
     sent = []
     answer = ask.manager.inference

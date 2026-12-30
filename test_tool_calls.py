@@ -119,6 +119,7 @@ def _server_utils(monkeypatch, tokens, prompt_text="prompt", patch_prepare_promp
     if patch_prepare_prompt:
         monkeypatch.setattr(mod.EndpointHandler, "prepare_prompt",
                             staticmethod(lambda *args, **kwargs: ([1, 2, 3], "prompt-cache-file", prompt_text)))
+        monkeypatch.setattr(mod.EndpointHandler, "image_prompt_tokens", staticmethod(lambda *args: 3))
     monkeypatch.setattr(mod.EndpointHandler, "chat_template", staticmethod(lambda model_name, tools: template))
     return mod
 

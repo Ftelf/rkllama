@@ -63,7 +63,7 @@ def test_context_length_uses_num_ctx_else_the_configured_default():
 def test_prompt_check_uses_the_loaded_context(monkeypatch, loaded, requested, n_tokens, rejected):
     server_utils = _server_utils(monkeypatch)
 
-    error = server_utils.EndpointHandler.prompt_context_error(list(range(n_tokens)), {"num_ctx": str(requested)}, loaded)
+    error = server_utils.EndpointHandler.prompt_context_error(n_tokens, {"num_ctx": str(requested)}, loaded)
 
     if rejected:
         expected = loaded if loaded is not None else requested
