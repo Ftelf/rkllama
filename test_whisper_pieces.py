@@ -189,24 +189,33 @@ def test_a_request_after_a_short_one_has_the_full_token_limit(transcribe):
     pytest.param(12, even_words(12, 80), 7.5, 2, id="a-short-file-is-not-decoded-twice"),
 ])
 def test_audio_with_too_many_tokens_is_cut_again(transcribe, caplog, seconds, words, longest, count):
+    caplog.set_level(logging.DEBUG, logger="rkllama.audio.whisper")
     samples = audio_of(seconds, words)
     tokens, (failed, *pieces) = transcribe(samples)
     assert tokens == [token for _, token in words]
     assert len(failed) > longest * RATE
     assert len(pieces) == count and max(lengths(pieces)) <= longest * RATE
     assert np.array_equal(np.concatenate(pieces), samples)
-    assert caplog.records == []
+    assert [record.getMessage() for record in caplog.records if "token limit" in record.getMessage()] == [
+        f"The audio from 0.00s to {len(failed) / RATE:.2f}s reached the token limit of the model (a past of 64), "
+        f"so it is cut again into pieces of at most {longest}s"]
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
 
-@pytest.mark.parametrize("seconds, words, expected, end", [
-    pytest.param(40, [(1, LOOP), (35, 5)], [351200, 239200, 119200, 59200, 321600, 259200], "3.70", id="long-file"),
-    pytest.param(4, [(0.5, LOOP), (3.5, 5)], [64000, 46200, 17800], "2.89", id="search-range-of-a-short-piece"),
-    pytest.param(3, [(0.5, LOOP)], [48000], "3.00", id="short-file"),
+@pytest.mark.parametrize("seconds, words, expected, position", [
+    pytest.param(40, [(1, LOOP), (35, 5)], [351200, 239200, 119200, 59200, 321600, 259200], "0.00s to 3.70s",
+                 id="long-file"),
+    pytest.param(40, [(1, 7), (30, LOOP), (39, 5)], [351200, 288800, 175600, 119200, 114000, 59200, 110400],
+                 "29.40s to 33.10s", id="later-piece"),
+    pytest.param(4, [(0.5, LOOP), (3.5, 5)], [64000, 46200, 17800], "0.00s to 2.89s",
+                 id="search-range-of-a-short-piece"),
+    pytest.param(3, [(0.5, LOOP)], [48000], "0.00s to 3.00s", id="short-file"),
 ])
-def test_a_model_that_never_ends_keeps_the_text_of_the_shortest_piece(transcribe, caplog, seconds, words, expected, end):
+def test_a_model_that_never_ends_keeps_the_text_of_the_shortest_piece(transcribe, caplog, seconds, words, expected,
+                                                                       position):
     caplog.set_level(logging.WARNING)
     tokens, pieces = transcribe(audio_of(seconds, words))
-    assert tokens == [LOOP] * 63 + [token for _, token in words[1:]]
+    assert tokens == [token for _, word in words for token in [word] * (63 if word == LOOP else 1)]
     assert lengths(pieces) == expected
     assert [record.getMessage() for record in caplog.records] == [
-        f"The audio from 0.00s to {end}s reached the token limit of the model, so its text can be incomplete"]
+        f"The audio from {position} reached the token limit of the model (a past of 64), so its text can be incomplete"]

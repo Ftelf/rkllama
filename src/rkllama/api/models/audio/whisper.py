@@ -240,8 +240,9 @@ class WhisperSTTModelRKNN:
                 shorter = [seconds for seconds in PIECE_SECONDS if seconds * sample_rate < end - start]
                 if shorter:
                     max_seconds = shorter[0]
+                    logger.debug(f"The audio from {start / sample_rate:.2f}s to {end / sample_rate:.2f}s reached the token limit of the model (a past of {self.max_past}), so it is cut again into pieces of at most {max_seconds}s")
                     continue
-                logger.warning(f"The audio from {start / sample_rate:.2f}s to {end / sample_rate:.2f}s reached the token limit of the model, so its text can be incomplete")
+                logger.warning(f"The audio from {start / sample_rate:.2f}s to {end / sample_rate:.2f}s reached the token limit of the model (a past of {self.max_past}), so its text can be incomplete")
                 max_seconds = PIECE_SECONDS[0]
 
             all_tokens.extend(tokens)
