@@ -226,6 +226,7 @@ def create_rkllama_schema() -> ConfigSchema:
     server.integer("port", 8080, "Server port number", min_value=1, max_value=65535)
     server.string("host", "0.0.0.0", "Server host address")
     server.boolean("debug", False, "Enable debug mode")
+    server.string("origins", "", "Web origins that can use the API besides the default ones, separated by commas, with * for any text")
     
     paths = schema.add_section("paths", description="Path configuration")
     paths.path("models", "models", "Path to model files")

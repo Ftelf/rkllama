@@ -46,6 +46,9 @@ class FakeApp:
             return func
         return register
 
+    def before_request(self, func):
+        return func
+
     def register_error_handler(self, exception_class, handler):
         self.error_handlers[exception_class] = handler
 
@@ -141,7 +144,7 @@ def _real_model_utils():
     return mod
 
 
-def _load_server(monkeypatch, tmp_path, manager, debug=False):
+def _load_server(monkeypatch, tmp_path, manager, debug=False, real_flask=False):
     import rkllama.config
 
     monkeypatch.setattr(rkllama.config, "is_debug_mode", lambda: debug)
@@ -151,9 +154,10 @@ def _load_server(monkeypatch, tmp_path, manager, debug=False):
 
     _stub_module(monkeypatch, "huggingface_hub", hf_hub_url=None, HfFileSystem=None)
     _stub_module(monkeypatch, "huggingface_hub.utils", build_hf_headers=dict)
-    _stub_module(monkeypatch, "flask", Flask=FakeApp, request=None, jsonify=_jsonify, Response=FakeResponse,
-                 stream_with_context=lambda gen: gen, send_file=None)
-    _stub_module(monkeypatch, "flask_cors", CORS=lambda app: None)
+    if not real_flask:
+        _stub_module(monkeypatch, "flask", Flask=FakeApp, request=None, jsonify=_jsonify, Response=FakeResponse,
+                     stream_with_context=lambda gen: gen, send_file=None)
+        _stub_module(monkeypatch, "flask_cors", CORS=lambda app, origins: None)
 
     api_pkg = _stub_module(monkeypatch, "rkllama.api")
     api_pkg.__path__ = []

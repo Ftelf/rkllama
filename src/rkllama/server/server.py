@@ -326,8 +326,34 @@ def _delete_model(model_name):
     return jsonify({"message": "The model has been successfully deleted!"}), 200
 
 
+def _allowed_origins(configured):
+    """A pattern for the default origins of Ollama (envconfig/config.go, AllowedOrigins) and the ones of the
+    key, a text with commas. `*` stands for any text. As in gin-contrib/cors, only an entry without `*` is
+    lowercased (config.go, newCors)."""
+    origins = [f"{scheme}://{host}{port}" for scheme in ("http", "https")
+               for host in ("localhost", "127.0.0.1", "0.0.0.0") for port in ("", ":*")]
+    origins += ["app://*", "file://*", "tauri://*", "vscode-webview://*", "vscode-file://*"]
+    origins += [origin if "*" in origin else origin.lower() for origin in map(str.strip, configured.split(","))]
+    return re.compile("(?:" + "|".join(re.escape(origin).replace(r"\*", ".*") for origin in origins) + r")\Z")
+
+
+ALLOWED_ORIGINS = _allowed_origins(rkllama.config.get("server", "origins"))
+
 app = Flask(__name__)
-CORS(app)
+# A compiled pattern, because flask-cors sends each origin that is a plain string to a client without an Origin
+CORS(app, origins=ALLOWED_ORIGINS)
+
+
+@app.before_request
+def refuse_foreign_origin():
+    """The rules of gin-contrib/cors (config.go, applyCors), which Ollama uses for each route."""
+    origin = request.headers.get("Origin")
+    # Not request.host: it is empty for a host name with an underscore
+    host = request.headers.get("Host")
+    if origin and origin not in (f"http://{host}", f"https://{host}") and not ALLOWED_ORIGINS.match(origin):
+        logger.warning(f"Refused {request.method} {request.path!r}: the key origins in [server] does not allow "
+                       f"the origin {origin!r}")
+        raise ApiError(403, "This origin is not allowed. To allow it, add it to the key origins in [server]")
 
 
 def handle_api_error(e):
