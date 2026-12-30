@@ -15,6 +15,20 @@ from test_worker_pipe_guard import _install_fakes
 SIZE = 3
 
 
+def load_rknnlite(monkeypatch, runtime_class, **packages):
+    """The real rknnlite.py with a fake NPU package. ``packages`` are the attributes of other fake packages."""
+    for name, attrs in {"rknnlite": {}, "rknnlite.api": {}, "rknnlite.api.rknn_lite": {"RKNNLite": runtime_class},
+                        **packages}.items():
+        module = types.ModuleType(name)
+        module.__dict__.update(attrs)
+        monkeypatch.setitem(sys.modules, name, module)
+    path = Path(__file__).parent / "src" / "rkllama" / "api" / "rknnlite.py"
+    spec = importlib.util.spec_from_file_location("rkllama.api.rknnlite_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture
 def vision(monkeypatch):
     """The real rknnlite.py with fake packages. The value of each pixel is the number in the image source."""
@@ -22,15 +36,7 @@ def vision(monkeypatch):
     _install_fakes()
 
     def load(runtime_class):
-        for name, attrs in {"cv2": {}, "rknnlite": {}, "rknnlite.api": {},
-                            "rknnlite.api.rknn_lite": {"RKNNLite": runtime_class}}.items():
-            module = types.ModuleType(name)
-            module.__dict__.update(attrs)
-            monkeypatch.setitem(sys.modules, name, module)
-        path = Path(__file__).parent / "src" / "rkllama" / "api" / "rknnlite.py"
-        spec = importlib.util.spec_from_file_location("rkllama.api.rknnlite_under_test", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = load_rknnlite(monkeypatch, runtime_class, cv2={}, PIL={"Image": types.SimpleNamespace(), "ImageFile": types.SimpleNamespace()})
         monkeypatch.setattr(module, "prepare_image", lambda source, width, height: (
             np.full((1, height, width, 3), int(source), np.float32)))
         return module

@@ -255,6 +255,7 @@ def create_rkllama_schema() -> ConfigSchema:
     model.integer("max_number_models_loaded_in_memory", 9, "Max number of RKLLM/GGUF models loaded at once, and number of NPU domains that they share (a large GGUF model can take several). Loading another one unloads the least recently used idle model, or waits while all are busy")
     model.integer("max_seconds_waiting_worker_response", 300, "Max number of seconds waiting for a worker response in an inference, for a free model slot while all loaded models are busy, or for another image request")
     model.integer("max_days_prompt_cache", 1, "Max number of days to wait before delete unused prompt cache files")
+    model.integer("max_image_pixels", 89478485, "Max pixels (width x height) of one image in a request to an RKLLM vision model. 0 turns the limit off")
     model.integer("prefill_drop_kill_min_tokens", 1000, "Min prompt tokens of an RKLLM text request whose client left before the first token for its worker to be killed (the prefill cannot be aborted); the next request loads the model again. 0 turns it off")
 
     

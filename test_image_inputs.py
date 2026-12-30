@@ -1,6 +1,8 @@
 """Images, audio and video in a request are data. A path or a URL of a client is a 400 before the model
 loads, as in Ollama (api/types.go, ImageData; openai/openai.go, FromChatRequest and decodeImageURL)."""
+import contextlib
 import json
+import types
 
 import pytest
 
@@ -131,10 +133,13 @@ def test_valid_media_reach_llama_server_without_line_breaks(proxy):  # noqa: F81
 
 def test_load_image_opens_no_file_and_no_connection(vision, monkeypatch):  # noqa: F811
     module = vision(_FakeRKNNLite)
+    monkeypatch.setattr(module.Image, "open", lambda file, formats: contextlib.nullcontext(types.SimpleNamespace(size=(1, 1))),
+                        raising=False)
     monkeypatch.setattr("requests.get", lambda *args, **kwargs: pytest.fail("a connection"))
     for name, value in {"imread": lambda path: pytest.fail("a file"), "imdecode": lambda data, flags: data.tobytes(),
-                        "cvtColor": lambda image, code: image, "IMREAD_COLOR": 1, "COLOR_BGR2RGB": 4}.items():
+                        "cvtColor": lambda image, code: image, "IMREAD_COLOR": 1, "COLOR_BGR2RGB": 4, "error": Exception}.items():
         monkeypatch.setattr(module.cv2, name, value, raising=False)
     for source in (FILE, URL):
-        module.load_image(source)
+        with contextlib.suppress(ValueError):
+            module.load_image(source)
     assert [module.load_image(source) for source in ("QUJD", PNG)] == [b"ABC", b"ABC"]

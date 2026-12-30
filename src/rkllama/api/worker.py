@@ -168,6 +168,7 @@ WORKER_TASK_UNLOAD_MODEL = "UNLOAD"
 WORKER_TASK_EMBEDDING = "EMBEDDING"
 WORKER_TASK_INFERENCE = "INFERENCE"
 WORKER_TASK_VISION_ENCODER = "VISION_ENCODER"
+WORKER_BAD_IMAGE = "<RKLLM_BAD_IMAGE>"
 WORKER_TASK_FINISHED = "<RKLLM_TASK_FINISHED>"
 WORKER_TASK_ERROR = "<RKLLM_TASK_ERROR>"
 # Sent on the pipe of a request, not on the task queue: aborts the task of that request only
@@ -411,14 +412,18 @@ class _KeepLogLevelNames:
 
 
 def run_encoder(model_input):
+    """Returns the embeddings, or (WORKER_BAD_IMAGE, message) if an image of the request cannot be used."""
     with _KeepLogLevelNames():
-        from .rknnlite import run_vision_encoder
+        from .rknnlite import run_vision_encoder, BadImage
 
     model_encoder_path, images_source, image_width, image_height = model_input
 
-    image_embeddings = run_vision_encoder(model_encoder_path, images_source, image_width, image_height)
-    
-    return image_embeddings
+    try:
+        return run_vision_encoder(model_encoder_path, images_source, image_width, image_height)
+    except BadImage as e:
+        cause = f" ({type(e.__cause__).__module__}.{type(e.__cause__).__name__})" if e.__cause__ else ""
+        logger.warning(f"An image of the request cannot be used: {e}{cause}")
+        return WORKER_BAD_IMAGE, str(e)
 
 
 
@@ -1988,7 +1993,7 @@ class WorkerManager:
 
     def multimodal(self, model_name, prompt_input, images, prompt_cache_file, options, video = None, request_id=None):
         """inference() for a text prompt with images. Runs the vision encoder first and waits for it.
-        Raises like vision_encoder_settings, like _run_rknn_task if the encoder fails, and ApiError 500
+        Raises like vision_encoder_settings, like get_images_embed if the encoder fails, and ApiError 500
         if the model is not loaded or N_IMAGE_TOKENS does not match the encoder."""
 
         if model_name in self.workers.keys():
@@ -2031,9 +2036,9 @@ class WorkerManager:
 
 
     def get_images_embed(self, model_name, model_encoder_path, images, image_width, image_height):
-        """Run the vision encoder in the worker of the model and return the image embedding. Raises like
-        _run_rknn_task. The caller must hold the busy mark of the model, because the unload for memory in
-        this method skips only busy models."""
+        """Run the vision encoder in the worker of the model and return the image embedding. Raises
+        ApiError 400 for an image that cannot be used, else like _run_rknn_task. The caller must hold the
+        busy mark of the model, because the unload for memory in this method skips only busy models."""
         model_encoder_size = os.path.getsize(model_encoder_path)
         if not self.is_memory_available_for_model(model_encoder_size):
             self.unload_oldest_models_from_memory(model_encoder_size)
@@ -2042,7 +2047,10 @@ class WorkerManager:
             self.unload_oldest_rknn_models_from_memory(model_encoder_size)
 
         model_input = (model_encoder_path, images, image_width, image_height)
-        return self._run_rknn_task(model_name, (WORKER_TASK_VISION_ENCODER, None, None, model_input, None), "vision encoder")
+        answer = self._run_rknn_task(model_name, (WORKER_TASK_VISION_ENCODER, None, None, model_input, None), "vision encoder")
+        if isinstance(answer, tuple) and answer[0] == WORKER_BAD_IMAGE:
+            raise ApiError(400, answer[1], type="invalid_request_error")
+        return answer
 
 
     def generate_image(self, model_name,model_dir, prompt, size, num_images, seed, num_inference_steps, guidance_scale):
