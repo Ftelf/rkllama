@@ -33,8 +33,9 @@ BAD_SPEECH_FIELDS = [
 
 @pytest.fixture
 def speech(server, monkeypatch, rknn_handlers):
-    """Sends a speech request and returns the arguments that the handler gets."""
+    """Sends a speech request on a server with ffmpeg and returns the arguments that the handler gets."""
     given = []
+    monkeypatch.setattr(server.shutil, "which", {"ffmpeg": "/usr/bin/ffmpeg"}.get)
     monkeypatch.setattr(rknn_handlers["GenerateSpeechEndpointHandler"], "handle_request",
                         classmethod(lambda cls, **kwargs: given.append(kwargs)))
 
@@ -57,11 +58,38 @@ def test_a_wrong_speech_field_is_400_before_the_load(server, manager, speech):
     assert manager.begin_calls == 0
 
 
-def test_a_null_speech_field_counts_as_not_sent(speech):
-    defaults = {"model_name": "audio", "input": "x", "voice": None, "response_format": "mp3",
+def _assert_null_speech_fields_get_the_defaults(speech, tree, voice_files, response_format):
+    for voice_file in voice_files:
+        (tree / "models" / "audio" / voice_file).write_bytes(b"")
+    defaults = {"model_name": "audio", "input": "x", "voice": None, "response_format": response_format,
                 "stream_format": "audio", "speed": None}
     assert speech(input="x") == defaults
     assert speech(input="x", voice=None, response_format=None, stream_format=None, speed=None) == defaults
+
+
+def test_a_null_speech_field_counts_as_not_sent(speech, tree):
+    _assert_null_speech_fields_get_the_defaults(speech, tree, ["piper.json"], "mp3")
+
+
+@pytest.mark.parametrize("voice_files", [["mms_tts.json"], ["mms_tts.json", "piper.json"], []])
+def test_the_default_format_of_a_voice_that_is_not_piper_is_wav(speech, tree, voice_files):
+    _assert_null_speech_fields_get_the_defaults(speech, tree, voice_files, "wav")
+
+
+def test_a_format_that_needs_ffmpeg_is_400_before_the_load_on_a_server_without_it(server, manager, monkeypatch,
+                                                                                  speech, tree):
+    monkeypatch.setattr(server.shutil, "which", {}.get)
+    for value in ("wav", "pcm", None):
+        speech(input="x", response_format=value)
+    begin_calls = manager.begin_calls
+
+    # The default of a Piper voice is mp3
+    (tree / "models" / "audio" / "piper.json").write_bytes(b"")
+    for value, name in (("mp3", "mp3"), ("opus", "opus"), ("aac", "aac"), ("flac", "flac"), (None, "mp3")):
+        assert_api_error(_refused(server, lambda: speech(input="x", response_format=value)), 400,
+                         f'response_format "{name}" needs the program ffmpeg, which the server does not have, '
+                         "use wav or pcm", "invalid_request_error", "response_format")
+    assert manager.begin_calls == begin_calls
 
 
 def test_a_valid_speech_field_reaches_the_handler_unchanged(speech):

@@ -16,6 +16,7 @@ from test_worker_pipe_guard import SRC
 SERVER = SRC / "rkllama" / "server" / "server.py"
 ERRORS = SRC / "rkllama" / "api" / "errors.py"
 STT = SRC / "rkllama" / "api" / "stt.py"
+TTS = SRC / "rkllama" / "api" / "tts.py"
 AUDIO_INPUT = SRC / "rkllama" / "api" / "audio_input.py"
 JSON_SCHEMA = SRC / "rkllama" / "api" / "json_schema.py"
 MODEL_UTILS = SRC / "rkllama" / "api" / "model_utils.py"
@@ -170,6 +171,10 @@ def _load_server(monkeypatch, tmp_path, manager, debug=False, real_flask=False):
     stt = importlib.util.module_from_spec(stt_spec)
     monkeypatch.setitem(sys.modules, "rkllama.api.stt", stt)
     stt_spec.loader.exec_module(stt)
+    tts_spec = importlib.util.spec_from_file_location("rkllama.api.tts", str(TTS))
+    tts = importlib.util.module_from_spec(tts_spec)
+    monkeypatch.setitem(sys.modules, "rkllama.api.tts", tts)
+    tts_spec.loader.exec_module(tts)
     audio_input_spec = importlib.util.spec_from_file_location("rkllama.api.audio_input", str(AUDIO_INPUT))
     audio_input = importlib.util.module_from_spec(audio_input_spec)
     monkeypatch.setitem(sys.modules, "rkllama.api.audio_input", audio_input)

@@ -725,6 +725,29 @@ The URL is `<scheme>://<host>/files/<model>/images/<file>`. The host and port co
 
 rkllama does not delete the saved files. They stay until the model is deleted, and anyone who can reach the server can read them at their URL without a login. If you use `url` often, delete old files in `<model>/images/` yourself.
 
+## Speech
+
+`POST /v1/audio/speech` works with the Piper and MMS-TTS voices of the README section "For Speech Generation (TTS) Installation". It reads these fields:
+
+- `model`.
+- `input`: a text of 1 to 4,096 characters.
+- `voice`: the name of a speaker of a Piper voice. Without it, or with an unknown name, the default speaker talks. MMS-TTS has one speaker and ignores the field.
+- `response_format`: `mp3`, `opus`, `aac`, `flac`, `wav` or `pcm`. The default, also for `null`, is `wav` for MMS-TTS and `mp3` for Piper. Each format except `wav` and `pcm` needs the program `ffmpeg` on the server. Without it, the answer is a 400.
+- `speed`: a number from 0.25 to 4. The default is 1. A high speed can be weaker than asked (see the README section).
+- `stream_format`: only `audio`.
+
+Differences from Ollama:
+
+- Ollama accepts only the formats `wav` and `pcm`, and its default is `wav`. The other formats, and the default `mp3` of Piper, follow the OpenAI API.
+- Ollama accepts only the speed 1. rkllama follows the OpenAI API.
+- Ollama sends `wav` with 24 kHz. rkllama sends it with the sample rate of the voice, for example 16 kHz for MMS-TTS. `pcm` has 24 kHz in both, because it has no header that names the rate.
+- An unknown `voice` is not an error, and rkllama ignores `instructions`.
+- Ollama streams the audio. rkllama sends it when it is complete.
+
+An MMS-TTS model takes only a limited length of text and speech at a time. rkllama cuts a longer text at the end of a sentence or at a line break, else at a space, else in the middle of a word, and joins the audio. A line break counts as a space. The model does not speak a character that is not in its vocabulary (`mms_tts.json`), for example a digit in many voices. The server log then has one warning with the number of these letters and digits. If the model knows no character of the text, the answer is a 500.
+
+A long text can take more time than `max_seconds_waiting_worker_response`. The answer is a 504 then (see "Worker timeouts").
+
 ## Transcription and translation
 
 `POST /v1/audio/transcriptions` and `POST /v1/audio/translations` read a form with `file` and `model`, and the fields below.
@@ -815,6 +838,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | An `input` that is missing, `null`, not a text, empty or longer than 4,096 characters (`/v1/audio/speech`; message `input must be a string of 1 to 4096 characters`; the model is not loaded) | 400 | `invalid_request_error` | `"input"` | `null` |
 | A `voice` that is not a text or `null`, for example the object of a custom voice of OpenAI (`/v1/audio/speech`; message `voice must be a string`; the model is not loaded). A voice name that the model does not know gives the default speaker | 400 | `invalid_request_error` | `"voice"` | `null` |
 | A `response_format` that is not `"mp3"`, `"opus"`, `"aac"`, `"flac"`, `"wav"`, `"pcm"` or `null` (`/v1/audio/speech`; message `response_format must be one of mp3, opus, aac, flac, wav, pcm`; the model is not loaded) | 400 | `invalid_request_error` | `"response_format"` | `null` |
+| A `response_format` of `"mp3"`, `"opus"`, `"aac"` or `"flac"` on a server without the program `ffmpeg`, also the default `mp3` of a Piper voice (`/v1/audio/speech`; message `response_format "<value>" needs the program ffmpeg, which the server does not have, use wav or pcm`; the model is not loaded; see "Speech") | 400 | `invalid_request_error` | `"response_format"` | `null` |
 | An empty `file` (message `audio file is empty`), a `file` that cannot be opened (message `audio file cannot be read, use WAV, FLAC, MP3 or OGG`), that is longer than 7,200 seconds (message `audio longer than 7200 seconds`) or that has a sample rate over 384,000 Hz (message `unsupported sample rate <rate> Hz, the maximum is 384000 Hz`) (`/v1/audio/transcriptions`, `/v1/audio/translations`; the model is not loaded; see "Transcription and translation") | 400 | `invalid_request_error` | `"file"` | `null` |
 | A `file` over 512 MB (`/v1/audio/transcriptions`, `/v1/audio/translations`; message `audio uploads are limited to 512 MB`; the model is not loaded) | 413 | `api_error` | `"file"` | `null` |
 | A `response_format` that is not `json`, `text` or empty (`/v1/audio/transcriptions`, `/v1/audio/translations`; message `response_format "<value>" is not supported, use json or text`; the model is not loaded; see "Transcription and translation") | 400 | `invalid_request_error` | `"response_format"` | `null` |

@@ -5,7 +5,8 @@ from pydub import AudioSegment
 
 def convert_wav_to_bytes(wav_data: io.BytesIO, output_format: str) -> tuple[bytes, str]:
     """Returns the audio bytes and their media type. Raises ValueError for an unknown format. pydub
-    runs ffmpeg for each format except wav and pcm."""
+    runs ffmpeg for each format except wav and pcm. pcm has no header, so it has the 24 kHz of
+    Ollama (docs/api/openai-compatibility.mdx, /v1/audio/speech)."""
 
     output_format = output_format.lower()
     supported = {"mp3", "opus", "aac", "flac", "pcm", "wav"}
@@ -37,7 +38,7 @@ def convert_wav_to_bytes(wav_data: io.BytesIO, output_format: str) -> tuple[byte
         media_type = "audio/flac"
 
     elif output_format == "pcm":
-        out_buffer.write(audio.raw_data)
+        out_buffer.write(audio.set_frame_rate(24000).raw_data)
         media_type = "audio/pcm"
 
     return out_buffer.getvalue(), media_type
