@@ -16,7 +16,7 @@ from transformers import AutoTokenizer, PreTrainedTokenizerFast
 from transformers.utils import cached_file
 from flask import jsonify, Response
 from .format_utils import create_format_instruction, validate_format_response, get_base64_image_from_pil, get_url_image_from_pil, new_thinking_parser, ollama_empty_answer
-from .model_utils import get_property_modelfile, context_length_from_options, prompt_too_long_message
+from .model_utils import get_property_modelfile, context_length_from_options, prompt_too_long_message, vision_encoder_settings
 from .worker import ModelSlotsBusy
 from .parsers import GenericParser, new_answer_parser, log_parser_selection, ParserError
 from .errors import ApiError, WorkerDeadError, OLLAMA, INTERNAL_ERROR_MESSAGE
@@ -623,8 +623,8 @@ class RequestWrapper:
 class EndpointHandler:
     @staticmethod
     def prompt_context_error(prompt_tokens, options, loaded_context_length=None):
-        """The error text if the prompt has more tokens than the context length, else None. RKLLM.run
-        makes the same check, but only when the task runs.
+        """The error text if ``prompt_tokens``, the token count of the prompt, is above the context length,
+        else None. RKLLM.run makes the same check for a prompt without images, but only when the task runs.
 
         rkllm_init fixes the context length when the model loads, so ``loaded_context_length`` wins
         over a larger or smaller num_ctx of ``options``. None means that the length is not known. Then
@@ -635,9 +635,9 @@ class EndpointHandler:
                 max_context = context_length_from_options(options)
             except (TypeError, ValueError):
                 return None
-        if len(prompt_tokens) <= max_context:
+        if prompt_tokens <= max_context:
             return None
-        return prompt_too_long_message(len(prompt_tokens), max_context)
+        return prompt_too_long_message(prompt_tokens, max_context)
 
     @staticmethod
     def limit_to_free_context(options, prompt_tokens, loaded_context_length=None):
@@ -647,11 +647,10 @@ class EndpointHandler:
         uses the limit of the model load (rkllm.h, RKLLMInferParam). For this reason, the result is at
         least 1, also for a prompt that fills the context.
 
-        ``prompt_tokens`` is None for a request with images (prompt_tokens_of), and then the limit is
-        the whole context. For ``loaded_context_length`` see prompt_context_error."""
+        For ``prompt_tokens`` and ``loaded_context_length`` see prompt_context_error."""
         options = dict(options or {})
         context_length = loaded_context_length if loaded_context_length is not None else context_length_from_options(options)
-        free = max(context_length - (prompt_tokens or 0), 1)
+        free = max(context_length - prompt_tokens, 1)
         limit = int(options.get("max_new_tokens", rkllama.config.get("model", "default_max_new_tokens")))
         options["max_new_tokens"] = min(limit, free) if limit > 0 else free
         return options
@@ -668,8 +667,9 @@ class EndpointHandler:
     
     @staticmethod
     def prepare_prompt(model_name, messages, system="", tools=None, enable_thinking=False, images= None):
-        """Returns (token ids, name of the prompt cache file, rendered text). Raises ApiError 500 with the
-        text of the chat template if the template refuses the messages or the level."""
+        """Returns (token ids, name of the prompt cache file, rendered text). The token ids are None with
+        images. Raises ApiError 500 with the text of the chat template if the template refuses the messages
+        or the level."""
 
         tokenizer = EndpointHandler.get_tokenizer(model_name)
         # `enable_thinking` can be a level. The template of Qwen3.5-2B tests `enable_thinking is true`, which is
@@ -709,7 +709,7 @@ class EndpointHandler:
             raise ApiError(500, message) from e
         logger.debug(f"Chat Template generated:\n{final_prompt}")
 
-        tokenized = tokenizer(
+        tokenized = None if images else tokenizer(
             final_prompt,
             add_special_tokens=False,
         )["input_ids"]
@@ -732,6 +732,25 @@ class EndpointHandler:
         while tokens[:2] == [bos, bos]:
             tokens = tokens[1:]
         return tokens
+
+    @staticmethod
+    def image_prompt_tokens(model_name, prompt, images, options, param):
+        """The token count of a prompt text with images. RKLLM runtime 1.3.1 replaces each <image> with
+        IMG_START, the N_IMAGE_TOKENS tokens of the image and IMG_END. Raises like vision_encoder_settings,
+        and ApiError 400 if the prompt does not have one <image> for each image, because the runtime
+        refuses such a prompt."""
+        n_image_tokens = vision_encoder_settings(model_name)[-1]
+        marks = prompt.count("<image>")
+        if marks != len(images):
+            message = (f'The final prompt has the text "<image>" {marks} time(s) for {len(images)} image(s), but the '
+                       f"RKLLM runtime needs it exactly once for each image. rkllama adds it to the last user "
+                       f"message, but not to a raw prompt")
+            logger.error(f"Rejected request for model {model_name}: {message}")
+            raise ApiError(400, message, type="invalid_request_error", param=param)
+        options = options or {}
+        text = prompt.replace("<image>", options.get("img_start", "") + options.get("img_end", ""))
+        tokenizer = EndpointHandler.get_tokenizer(model_name)
+        return len(tokenizer(text, add_special_tokens=False)["input_ids"]) + marks * n_image_tokens
 
     @staticmethod
     def add_image_tag_to_last_user_message(messages, num_images = 1):
@@ -975,30 +994,23 @@ class ChatEndpointHandler(EndpointHandler):
                         break
         
         
-        final_prompt = None
-        prompt_cache_file = None
-        if not images:    
-            final_prompt, prompt_cache_file, prompt_text = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images)
-
-            # Before the response starts, so the client gets an HTTP 400. For an error line in a
-            # started stream, Open WebUI 0.13.3 shows an empty answer
-            context_error = cls.prompt_context_error(final_prompt, options,
-                                                     variables.worker_manager_rkllm.loaded_context_length(model_name))
-            if context_error:
-                logger.error(f"Rejected request for model {model_name}: {context_error}")
-                raise ApiError(400, context_error, type="invalid_request_error", param="messages")
-        
+        final_prompt, prompt_cache_file, prompt_text = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images)
+        if images:
+            # The runtime gets a prompt with images as text
+            final_prompt = prompt_text
+            prompt_tokens = cls.image_prompt_tokens(model_name, prompt_text, images, options, "messages")
         else:
-            if DEBUG_MODE:
-                logger.debug("Multimodal request: the prompt goes to the runtime as text, without a context length check.")
-            
-            # The runtime gets a prompt with images as text. Neither this handler nor RKLLM.run
-            # compares its length with the context length
-            _ , prompt_cache_file , final_prompt = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images)
-            prompt_text = final_prompt
+            prompt_tokens = len(final_prompt)
 
-        options = cls.limit_to_free_context(options, prompt_tokens_of(final_prompt, images),
-                                            variables.worker_manager_rkllm.loaded_context_length(model_name))
+        # Before the response starts, so the client gets an HTTP 400. For an error line in a
+        # started stream, Open WebUI 0.13.3 shows an empty answer
+        loaded_context_length = variables.worker_manager_rkllm.loaded_context_length(model_name)
+        context_error = cls.prompt_context_error(prompt_tokens, options, loaded_context_length)
+        if context_error:
+            logger.error(f"Rejected request for model {model_name}: {context_error}")
+            raise ApiError(400, context_error, type="invalid_request_error", param="messages")
+
+        options = cls.limit_to_free_context(options, prompt_tokens, loaded_context_length)
         
         if stream:
             ollama_chunk = cls.handle_streaming(model_name, final_prompt, 
@@ -1294,33 +1306,25 @@ class GenerateEndpointHandler(EndpointHandler):
                 messages[0]["content"] += format_instruction
 
         
-        final_prompt = None
-        if not images:    
-            if raw:
-                final_prompt, prompt_text = cls.raw_prompt_tokens(model_name, prompt), prompt
-            else:
-                final_prompt, _, prompt_text = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
-
-            # Before the response starts, so the client gets an HTTP 400
-            context_error = cls.prompt_context_error(final_prompt, options,
-                                                     variables.worker_manager_rkllm.loaded_context_length(model_name))
-            if context_error:
-                logger.error(f"Rejected request for model {model_name}: {context_error}")
-                raise ApiError(400, context_error, type="invalid_request_error", param="prompt")
+        if raw:
+            final_prompt, prompt_text = None if images else cls.raw_prompt_tokens(model_name, prompt), prompt
         else:
-            if DEBUG_MODE:
-                logger.debug("Multimodal request: the prompt goes to the runtime as text, without a context length check.")
+            final_prompt, _, prompt_text = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
+        if images:
+            # The runtime gets a prompt with images as text
+            final_prompt = prompt_text
+            prompt_tokens = cls.image_prompt_tokens(model_name, prompt_text, images, options, "prompt")
+        else:
+            prompt_tokens = len(final_prompt)
 
-            # The runtime gets a prompt with images as text. Neither this handler nor RKLLM.run
-            # compares its length with the context length
-            if raw:
-                final_prompt = prompt
-            else:
-                _ , _, final_prompt = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
-            prompt_text = final_prompt
+        # Before the response starts, so the client gets an HTTP 400
+        loaded_context_length = variables.worker_manager_rkllm.loaded_context_length(model_name)
+        context_error = cls.prompt_context_error(prompt_tokens, options, loaded_context_length)
+        if context_error:
+            logger.error(f"Rejected request for model {model_name}: {context_error}")
+            raise ApiError(400, context_error, type="invalid_request_error", param="prompt")
 
-        options = cls.limit_to_free_context(options, prompt_tokens_of(final_prompt, images),
-                                            variables.worker_manager_rkllm.loaded_context_length(model_name))
+        options = cls.limit_to_free_context(options, prompt_tokens, loaded_context_length)
             
         # No prompt cache file (None), because a generate request is not a turn of a chat
         if stream:
