@@ -1,0 +1,149 @@
+"""The cut of long audio into pieces for Whisper, and the join of their texts. The audio libraries and rknnlite
+are stubs, because they are missing off-device. In the fake audio, a sample above zero is a word. The fake
+encoder passes the audio on, and the fake decoders write the words that are in it."""
+import importlib.util
+import types
+
+import pytest
+
+from test_audio_translation import WHISPER_PY
+from test_gguf_proxy_busy import _stub_module
+
+np = pytest.importorskip("numpy")
+
+RATE = 16000
+END = 1000
+INSTRUCTIONS = [900, 901, 902]
+# A model that never ends must fail the test and not hang it
+MOST_PIECES = 30
+
+
+def audio_of(seconds, words=()):
+    """Silence with these words, as pairs of second and token."""
+    samples = np.zeros(round(seconds * RATE), dtype=np.float32)
+    for second, token in words:
+        samples[round(second * RATE)] = token / 1024
+    return samples
+
+
+class FakeModel:
+    """The runtimes of the encoder and both decoders. pieces has the audio of each encoder run."""
+
+    def __init__(self, past):
+        self.past, self.pieces = past, []
+        self.encoder = self._runtime(self.encode, [(b"mel", [1, 80, 3000])], [b"hidden"])
+        self.decoder = self._runtime(self.decode, [(b"input_ids", [1, 5]), (b"encoder_hidden_states", [1, 1500, 8])],
+                                     [b"logits", b"present.0.decoder.key", b"present.0.encoder.key"])
+        self.decoder_with_past = self._runtime(
+            self.decode_with_past,
+            [(b"input_ids", [1, 1]), (b"past_key_values.0.decoder.key", [1, past, 64, 8]),
+             (b"past_key_values.0.encoder.key", [1, 1500, 64, 8])],
+            [b"logits", b"present.0.decoder.key"])
+
+    @staticmethod
+    def _runtime(inference, inputs, outputs):
+        attrs = {False: [types.SimpleNamespace(name=name, dims=dims) for name, dims in inputs],
+                 True: [types.SimpleNamespace(name=name) for name in outputs]}
+        return types.SimpleNamespace(inference=inference, rknn_runtime=types.SimpleNamespace(
+            get_in_out_num=lambda: (len(inputs), len(outputs)),
+            get_tensor_attr=lambda index, is_output: attrs[is_output][index]))
+
+    def pad_or_trim(self, piece):
+        assert len(self.pieces) < MOST_PIECES
+        self.pieces.append(piece)
+        return np.pad(piece[:30 * RATE], (0, max(0, 30 * RATE - len(piece))))
+
+    def encode(self, inputs, data_format):
+        return [inputs[0]]
+
+    def _logits(self, length):
+        logits = np.zeros((1, length, 1025))
+        logits[0, :, next(self.words, END)] = 1
+        return logits
+
+    def decode(self, inputs, data_format):
+        heard = inputs[1][0]
+        self.words = iter([int(sample * 1024) for sample in heard[heard > 0]])
+        return [self._logits(5), np.zeros((1, 8, 5, 64)), np.zeros((1, 8, 1500, 64))]
+
+    def decode_with_past(self, inputs, data_format):
+        length = inputs[1].shape[1]
+        # The runtime refuses a longer past and returns None
+        return [self._logits(1), np.zeros((1, 8, length + 1, 64))] if length <= self.past else None
+
+
+@pytest.fixture
+def transcribe(monkeypatch, tmp_path):
+    """Transcribes samples with the fake model. Returns the tokens and the pieces that the encoder got."""
+    fake = types.SimpleNamespace()
+    mel = types.SimpleNamespace
+    _stub_module(monkeypatch, "whisper", pad_or_trim=lambda piece: fake.model.pad_or_trim(piece),
+                 log_mel_spectrogram=lambda audio, n_mels: mel(numpy=lambda: audio))
+    tokenizer = types.SimpleNamespace(decode=lambda tokens, skip_special_tokens: tokens)
+    _stub_module(monkeypatch, "transformers",
+                 WhisperTokenizerFast=types.SimpleNamespace(from_pretrained=lambda path: tokenizer))
+    _stub_module(monkeypatch, "rknnlite")
+    _stub_module(monkeypatch, "rknnlite.api", RKNNLite=None)
+    _stub_module(monkeypatch, "_test_api.models.audio.model_files",
+                 loaded_model=lambda runtime, folder, extension: getattr(fake.model, folder.rsplit("/", 1)[1]))
+    _stub_module(monkeypatch, "_test_api.audio_input", load_mono=lambda samples, rate: samples)
+    spec = importlib.util.spec_from_file_location("_test_api.models.audio.whisper", str(WHISPER_PY))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    (tmp_path / "whisper.ini").write_text(f"[DEFAULT]\nSAMPLE_RATE = {RATE}\nEOS_TOKEN_ID = {END}\n")
+
+    def run(samples, past=64, instructions=INSTRUCTIONS):
+        fake.model = FakeModel(past)
+        tokens = module.WhisperSTTModelRKNN({}, str(tmp_path)).transcribe(instructions, samples)
+        return tokens, fake.model.pieces
+
+    return run
+
+
+def lengths(pieces):
+    return [len(piece) for piece in pieces]
+
+
+# The lengths are those of Split of Ollama v0.40.21 for silence (mlxrunner/model/audio/audio.go)
+@pytest.mark.parametrize("samples, expected", [
+    (1, [1]),
+    (30 * RATE, [480000]),
+    (30 * RATE + 1, [271200, 208801]),
+    (60 * RATE, [480000, 480000]),
+    (75 * RATE, [431200, 415600, 353200]),
+])
+def test_long_audio_is_cut_into_the_fewest_even_pieces(transcribe, samples, expected):
+    assert lengths(transcribe(np.zeros(samples, dtype=np.float32))[1]) == expected
+
+
+def test_a_cut_goes_to_the_center_of_the_quietest_point_near_the_even_share(transcribe):
+    samples = np.full(40 * RATE, -0.5, dtype=np.float32)
+    # The even share ends at 20 s, so the silence at 17 s is too far away
+    for second, value in ((17, 0), (19, -0.1), (21, -0.2)):
+        samples[second * RATE:second * RATE + 1600] = value
+    assert lengths(transcribe(samples)[1]) == [19 * RATE + 800, 21 * RATE - 800]
+
+
+def test_the_pieces_hold_all_samples_in_order(transcribe):
+    samples = np.random.default_rng(0).uniform(-1, 0, 100 * RATE).astype(np.float32)
+    pieces = transcribe(samples)[1]
+    assert len(pieces) == 4
+    assert np.array_equal(np.concatenate(pieces), samples)
+
+
+def test_words_that_are_equal_on_both_sides_of_a_cut_stay(transcribe):
+    words = [(second, token) for start in (1, 31) for second, token in ((start, 7), (start + 1, 8), (start + 2, 7))]
+    tokens, pieces = transcribe(audio_of(40, words))
+    assert len(pieces) == 2
+    assert tokens == [7, 8, 7, 7, 8, 7]
+
+
+def test_a_silent_piece_goes_to_the_model_and_adds_no_text(transcribe):
+    tokens, pieces = transcribe(audio_of(75, [(1, 7), (74, 8)]))
+    assert len(pieces) == 3 and not pieces[1].any()
+    assert tokens == [7, 8]
+
+
+def test_a_nan_sample_is_0_and_a_loud_sample_keeps_its_sign(transcribe):
+    samples = np.array([np.nan, 1.0, -1.0, 1.5, np.inf, -np.inf, -0.25], dtype=np.float32)
+    assert transcribe(samples)[1][0].tolist() == [0, 1, -1, 1, 1, -1, -0.25]

@@ -712,6 +712,13 @@ The limits of `file`:
 
 All channels are mixed to one channel, as in Ollama.
 
+A Whisper model gets the audio in pieces of at most 30 seconds, by the rule of Ollama (`mlxrunner/model/audio/audio.go`, `Split`):
+
+- Audio of at most 30 seconds goes to the model in one piece.
+- Longer audio is cut into the fewest pieces of about equal length. Each cut goes to the quietest point within 2 seconds of the even share. No audio is lost.
+- The texts of all pieces are joined, and no repeated words are removed.
+- rkllama does not check for silence, and Ollama does not either. Each piece goes to the model. Whisper can write words for a piece without speech.
+
 The other fields:
 
 - `response_format`: `json` (the default, also for an empty value) answers `{"text": "..."}`. `text` answers only the text, with the media type `text/plain; charset=utf-8`. Any other value gets a 400. Ollama also has `verbose_json`, rkllama does not support it yet ([#512](https://github.com/Ftelf/rkllama/issues/512)).
