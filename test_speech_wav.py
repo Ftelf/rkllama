@@ -1,7 +1,7 @@
 """The speech code of Piper and MMS-TTS. The fakes stand for the packages of the board. The fake voice
 runs phoneme_ids_to_audio once for a text that is not empty, as PiperVoice.synthesize of piper-tts does
 for each sentence."""
-import importlib.util
+import importlib
 import io
 import json
 import os
@@ -99,12 +99,13 @@ def load(monkeypatch):
     ]:
         monkeypatch.setitem(sys.modules, module.__name__, module)
 
-    def load_module(name):
-        spec = importlib.util.spec_from_file_location(f"speech_{name}", AUDIO / f"{name}.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    return load_module
+    # A package without the code of its __init__.py, so that the relative imports work
+    package = _module("speech")
+    package.__path__ = [str(AUDIO)]
+    monkeypatch.setitem(sys.modules, "speech", package)
+    yield lambda name: importlib.import_module(f"speech.{name}")
+    for name in [name for name in sys.modules if name.startswith("speech.")]:
+        del sys.modules[name]
 
 
 @pytest.fixture
