@@ -1851,14 +1851,73 @@ def _text_field(fields, name, param):
     return text
 
 
+def _base64_text(text):
+    """The base64 text without its line breaks, None if ``text`` is not valid base64. As in Ollama, line
+    breaks are valid and unused bits in the last character are too (Go encoding/base64, StdEncoding)."""
+    text = text.replace("\r", "").replace("\n", "")
+    return text if len(text) % 4 == 0 and re.fullmatch("[A-Za-z0-9+/]*={0,2}", text) else None
+
+
 def _check_images(fields, param):
-    """Remove `images` from ``fields`` if they are null. Raises ApiError 400 if they are not a list of
-    texts (Ollama api/types.go, GenerateRequest and Message)."""
+    """Remove `images` from ``fields`` if they are null, else remove the line breaks in each image.
+    Raises ApiError 400 if they are not a list of base64 texts (Ollama api/types.go, GenerateRequest,
+    Message and ImageData)."""
     images = fields.get("images")
     if images is None:
         fields.pop("images", None)
     elif not isinstance(images, list) or not all(isinstance(image, str) for image in images):
         raise ApiError(400, "images must be a list of strings", type="invalid_request_error", param=param)
+    else:
+        fields["images"] = [_base64_text(image) for image in images]
+        if None in fields["images"]:
+            raise ApiError(400, "illegal base64 data", type="invalid_request_error", param=param)
+
+
+def _image_data_url(url, param):
+    """The data URL of a /v1 image without line breaks and with an image type, which llama-server needs.
+    Raises ApiError 400 for any other value (Ollama openai/openai.go, FromChatRequest and
+    decodeImageURL)."""
+    if not isinstance(url, str):
+        raise ApiError(400, "invalid message format", type="invalid_request_error", param=param)
+    if url.startswith(("http://", "https://")):
+        raise ApiError(400, "image URLs are not currently supported, please use base64 encoded data instead",
+                       type="invalid_request_error", param=param)
+    match = re.fullmatch("data:(?:image/(jpeg|jpg|png|webp))?;base64,(.*)", url, re.DOTALL)
+    data = _base64_text(match[2]) if match else None
+    if data is None:
+        raise ApiError(400, "invalid image input", type="invalid_request_error", param=param)
+    return f"data:image/{match[1] or 'jpeg'};base64,{data}"
+
+
+def _check_image_parts(parts, param):
+    """Check in place each image that the converters of a /v1 request read: the `url` of an `image_url`
+    object. ``parts`` is one part or a list, and any other value in it stays as it is."""
+    for part in parts if isinstance(parts, list) else [parts]:
+        image = part.get("image_url") if isinstance(part, dict) and part.get("type") == "image_url" else None
+        if isinstance(image, dict) and "url" in image:
+            image["url"] = _image_data_url(image["url"], param)
+
+
+def _check_media_parts(items, param):
+    """Check in place the lists of parts in the `content` of ``items``, one object or a list, for
+    llama-server, which opens a URL or a file in an image, an audio or a video. Raises ApiError 400 for
+    each part that is not a text, an image or audio (Ollama openai/openai.go, FromChatRequest)."""
+    for item in items if isinstance(items, list) else [items]:
+        content = item.get("content") if isinstance(item, dict) else None
+        for part in content if isinstance(content, list) else []:
+            kind = part.get("type") if isinstance(part, dict) else None
+            if kind == "image_url":
+                image = part.get("image_url")
+                part["image_url"] = {"url": _image_data_url(image.get("url") if isinstance(image, dict) else image, param)}
+            elif kind == "input_audio":
+                audio = part.get("input_audio")
+                data = audio.get("data") if isinstance(audio, dict) else None
+                data = _base64_text(data) if isinstance(data, str) else None
+                if data is None:
+                    raise ApiError(400, "invalid input_audio base64 data", type="invalid_request_error", param=param)
+                audio["data"] = data
+            elif kind != "text":
+                raise ApiError(400, "invalid message format", type="invalid_request_error", param=param)
 
 
 def _check_messages(messages):
@@ -1990,6 +2049,7 @@ def _completions_to_rkllm(data, model_name):
     include_usage = _include_usage(data)
     _check_token_limits(data, "max_tokens")
     _check_stop_texts(data)
+    _check_image_parts(data.get("images"), "images")
     data = openai_to_ollama_generate_request(data)
     data['suffix'] = suffix
     return Exchange(data, stream=stream,
@@ -2037,6 +2097,7 @@ def _chat_completions_to_rkllm(data, model_name):
             if message.get('tool_calls') is None:
                 raise ApiError(400, f"invalid message content type: {_go_type(content)}", type="invalid_request_error", param="messages")
             message['content'] = ""
+        _check_image_parts(content, "messages")
     _parse_tool_call_arguments(messages)
     think = _think_from_reasoning(data)
     format_spec = _format_from_response_format(data)
@@ -2094,6 +2155,19 @@ def _openai_to_llama_server(data, model_name):
     return Exchange(data, stream=data.get("stream", False))
 
 
+def _chat_completions_to_llama_server(data, model_name):
+    _check_media_parts(data.get("messages"), "messages")
+    return _openai_to_llama_server(data, model_name)
+
+
+def _embeddings_to_llama_server(data, model_name):
+    # llama-server takes both fields, and an object in them can have a content like that of a message
+    # (rk-llama.cpp, tools/server/server-context.cpp, handle_embeddings_impl)
+    for field in ("input", "content"):
+        _check_media_parts(data.get(field), field)
+    return _openai_to_llama_server(data, model_name)
+
+
 def _completions_to_llama_server(data, model_name):
     if not _has_no_prompt(data):
         return _openai_to_llama_server(data, model_name)
@@ -2115,6 +2189,11 @@ def _chat_to_llama_server(data, model_name):
     if _has_no_messages(data):
         return Exchange(data, empty_answer=lambda done_reason: ollama_empty_answer(model_name, done_reason, is_chat=True),
                         unload=unload)
+    # llama-server reads a list as parts, and a part can be a URL
+    _text_field(data, "system", "system")
+    for message in data["messages"]:
+        _text_field(message, "content", "messages")
+        _check_images(message, "messages")
     convert = _openai_to_ollama_stream if stream else openai_to_ollama_response
     return Exchange(ollama_to_openai_chat(dict(data, stream=stream)), stream=stream,
                     answer=lambda upstream: convert(upstream, model_name))
@@ -2122,6 +2201,9 @@ def _chat_to_llama_server(data, model_name):
 
 def _generate_to_llama_server(data, model_name):
     prompt = _prompt_text(data)
+    # llama-server reads a list as parts, and a part can be a URL
+    _text_field(data, "system", "system")
+    _check_images(data, "images")
     stream = _request_stream(data, default=True)
     # Before the test for a prompt, because a wrong keep_alive is always a 400
     unload = _keep_alive_is_zero(data)
@@ -2173,9 +2255,9 @@ ROUTES = {
     "/api/generate": RouteTranslators(_generate_to_rkllm, _generate_to_llama_server, "/v1/chat/completions"),
     "/api/embed": RouteTranslators(_embed_to_rkllm, _embed_to_llama_server, "/v1/embeddings"),
     "/api/embeddings": RouteTranslators(_legacy_embed_to_rkllm, _legacy_embed_to_llama_server, "/v1/embeddings"),
-    "/v1/chat/completions": RouteTranslators(_chat_completions_to_rkllm, _openai_to_llama_server, "/v1/chat/completions"),
+    "/v1/chat/completions": RouteTranslators(_chat_completions_to_rkllm, _chat_completions_to_llama_server, "/v1/chat/completions"),
     "/v1/completions": RouteTranslators(_completions_to_rkllm, _completions_to_llama_server, "/v1/completions"),
-    "/v1/embeddings": RouteTranslators(_embeddings_to_rkllm, _openai_to_llama_server, "/v1/embeddings"),
+    "/v1/embeddings": RouteTranslators(_embeddings_to_rkllm, _embeddings_to_llama_server, "/v1/embeddings"),
 }
 
 

@@ -58,7 +58,7 @@ def test_raw_accepts_empty_fields_and_a_normal_request_accepts_all(server, monke
 
 def test_the_route_passes_a_raw_request_on_unchanged(server, monkeypatch, tmp_path):
     _modelfile(server, tmp_path, "default")
-    body = {"prompt": " <|user|>\nQ\n", "images": ["x"], "format": "json", "think": True}
+    body = {"prompt": " <|user|>\nQ\n", "images": ["QUJD"], "format": "json", "think": True}
     handler = _handler_kwargs(server, monkeypatch, "/api/generate", {"raw": True, **body})
     assert (handler["prompt"], handler["images"], handler["format_spec"], handler["enable_thinking"]) == tuple(body.values())
 

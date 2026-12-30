@@ -98,16 +98,15 @@ IMAGE_PART = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,
 
 def test_the_images_of_calls_and_results_reach_llama_server(fu):
     result = {"role": "tool", "content": "chart", "images": ["QUJD"]}
-    png = "data:image/png;base64,QUJD"
-    calls, answered, without_id = _messages(fu, {**_calls("a"), "content": "look", "images": [png]},
+    calls, answered, without_id = _messages(fu, {**_calls("a"), "content": "look", "images": ["QUJD"]},
                                            {**result, "tool_call_id": "a"}, result)
     assert [call["id"] for call in calls["tool_calls"]] == ["a"]
-    assert calls["content"] == [{"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": png}}]
+    assert calls["content"] == [{"type": "text", "text": "look"}, IMAGE_PART]
     assert answered == {"role": "tool", "tool_call_id": "a", "content": [{"type": "text", "text": "chart"}, IMAGE_PART]}
     assert without_id == {"role": "tool", "content": answered["content"]}
 
-    [only_images] = _messages(fu, {"role": "tool", "tool_call_id": "a", "content": None, "images": ["QUJD", png]})
-    assert only_images["content"] == [IMAGE_PART, {"type": "image_url", "image_url": {"url": png}}]
+    [only_images] = _messages(fu, {"role": "tool", "tool_call_id": "a", "content": None, "images": ["QUJD", "QUJD"]})
+    assert only_images["content"] == [IMAGE_PART, IMAGE_PART]
 
 
 def test_null_options_and_a_null_content_are_empty(proxy, fu):

@@ -93,7 +93,7 @@ def test_a_v1_developer_message_is_joined_like_a_system_message(server, monkeypa
 
 def test_a_part_without_text_is_logged_when_system_messages_are_joined(server, monkeypatch, tmp_path, caplog):
     _modelfile(server, tmp_path, "empty")
-    image = {"type": "image_url", "image_url": {"url": "x"}}
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}
     messages = [system("A"), U1, A1, system([{"type": "text", "text": "B"}, image]), U2]
     assert chat(server, monkeypatch, V1, messages)[0] == "A\n\nB"
     assert "Dropped 1 parts without text from the system messages of a chat" in caplog.text

@@ -1364,8 +1364,7 @@ def _content_with_images(text, images):
         return text
     parts = [{"type": "text", "text": text}] if text else []
     for image in images:
-        url = image if image.startswith("data:") else "data:image/jpeg;base64," + image
-        parts.append({"type": "image_url", "image_url": {"url": url}})
+        parts.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}})
     return parts
 
 

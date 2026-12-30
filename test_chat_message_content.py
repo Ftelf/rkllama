@@ -138,6 +138,6 @@ def test_a_v1_content_that_is_a_list_reaches_the_handler_unchanged(server, monke
 
 
 def test_a_v1_content_that_is_one_image_part_still_gives_the_image(ask):
-    content = {"type": "image_url", "image_url": {"url": "QUJD"}}
+    content = {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}
     prompt, _, images = ask.prompt(V1, {"messages": [{"role": "user", "content": content}]})
-    assert (prompt, images) == ("<user><image>", ["QUJD"])
+    assert (prompt, images) == ("<user><image>", ["data:image/png;base64,QUJD"])
