@@ -1,3 +1,4 @@
+import threading
 import types
 from datetime import datetime
 
@@ -49,6 +50,30 @@ def test_the_rknn_budget_adds_the_rknn_models_only(env):
 
     assert env.manager.is_memory_available_for_rknn_model(int(0.4 * GB))
     assert not env.manager.is_memory_available_for_rknn_model(int(0.6 * GB))
+
+
+def test_no_model_is_removed_while_the_rknn_budget_is_added_up(env):
+    _worker(env, "tts", RKNN_DOMAIN, int(1.5 * GB), 10)
+    _worker(env, "stt", RKNN_DOMAIN, int(1.5 * GB), 5)
+
+    def remove_stt():
+        if env.manager._workers_cond.acquire(blocking=False):
+            env.manager.workers.pop("stt", None)
+            env.manager._workers_cond.release()
+
+    class Info:
+        size = int(1.5 * GB)
+
+        @property
+        def base_domain_id(self):
+            other_request = threading.Thread(target=remove_stt)
+            other_request.start()
+            other_request.join()
+            return [RKNN_DOMAIN]
+
+    env.manager.workers["tts"].worker_model_info = Info()
+
+    assert not env.manager.is_memory_available_for_rknn_model(2 * GB)
 
 
 def test_the_oldest_rknn_eviction_never_picks_a_gguf_model(env, stops, monkeypatch):

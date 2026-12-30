@@ -426,12 +426,17 @@ def run_image_generator(model_input, child_conn):
     _reopen_inherited_streams()
     _reset_inherited_signal_handlers()
 
-    with _KeepLogLevelNames():
-        from .image_generator import generate_image
+    try:
+        with _KeepLogLevelNames():
+            from .image_generator import generate_image
 
-    model_name, prompt, size, seed, num_inference_steps, guidance_scale = model_input
+        model_name, prompt, size, seed, num_inference_steps, guidance_scale = model_input
 
-    image = generate_image(model_name, prompt, size, seed, num_inference_steps, guidance_scale)
+        image = generate_image(model_name, prompt, size, seed, num_inference_steps, guidance_scale)
+    except Exception as e:
+        # multiprocessing prints the traceback only to stderr, not to the log file
+        logger.error(f"The image process failed: {type(e).__name__}: {clean(e)}")
+        raise
     
     child_conn.send(image)
 
@@ -870,6 +875,7 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
         with _KeepLogLevelNames():
             from .models import audio  # noqa: F401
             from rknnlite.api.rknn_lite import RKNNLite
+        from .rknn_load import load_rknn_file
         import onnxruntime
 
         rknn_onnx_models_path = get_rknn_onnx_files_from_model(model_dir)
@@ -878,8 +884,7 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
         for model in rknn_onnx_models_path:
             if model.endswith(".rknn"):
                 runtime = RKNNLite(verbose=False)
-                runtime.load_rknn(model)
-                runtime.init_runtime() 
+                load_rknn_file(runtime, model)
             else:
                 runtime = onnxruntime.InferenceSession(
                             model,
@@ -1624,7 +1629,7 @@ class WorkerManager:
 
     def unload_oldest_rknn_models_from_memory(self, memory_required):
         """Unload idle RKNN models, least recently used first, until memory_required bytes fit into
-        the budget of domain 0. Busy models stay, so it can end without enough memory. The load goes
+        the budget of domain 0. Busy models stay, so it can end without enough memory. The caller goes
         on in that case."""
         with self._workers_cond:
             worker_rknn_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if self._is_rknn_worker(self.workers[model].worker_model_info) and not self.is_busy(model)]
@@ -1692,7 +1697,8 @@ class WorkerManager:
     def is_memory_available_for_rknn_model(self, model_size) -> bool:
         """True if a model of model_size bytes fits next to the loaded RKNN models into NPU domain 0.
         The check assumes that the domain has 4 GB."""
-        rknn_worker_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if self._is_rknn_worker(self.workers[model].worker_model_info) ]
+        with self._workers_cond:
+            rknn_worker_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if self._is_rknn_worker(self.workers[model].worker_model_info) ]
 
         current_used_memory_by_rknn = 0
         for rknn_model_info in rknn_worker_models_info:
@@ -2042,6 +2048,9 @@ class WorkerManager:
             model_encoder_size = os.path.getsize(model_encoder_path)
             if not self.is_memory_available_for_model(model_encoder_size):
                 self.unload_oldest_models_from_memory(model_encoder_size)
+            # The encoder runs in NPU domain 0, as the RKNN models do
+            if not self.is_memory_available_for_rknn_model(model_encoder_size):
+                self.unload_oldest_rknn_models_from_memory(model_encoder_size)
 
             model_input = (model_encoder_path, images, image_width, image_height)
 

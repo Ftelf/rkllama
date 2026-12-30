@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import logging
 import multiprocessing
 import multiprocessing.connection
 import multiprocessing.util
@@ -14,7 +15,7 @@ from test_dead_worker import env  # noqa: F401 (fixture)
 from test_gguf_proxy_busy import FakeRequest
 from test_model_path_containment import manager, server, tree  # noqa: F401 (fixtures)
 from test_tool_calls import _server_utils, answer_of
-from test_worker_pipe_guard import SRC
+from test_worker_pipe_guard import SRC, _install_fakes
 from test_worker_signals import _wait_until_single_threaded
 
 FORK = multiprocessing.get_context("fork")
@@ -53,14 +54,24 @@ def generate(env, monkeypatch):
         started.join(10)
 
 
+@pytest.fixture
+def log_file(tmp_path):
+    """The log file of the worker module, which the image process reopens."""
+    handler = logging.FileHandler(tmp_path / "server.log")
+    logging.getLogger("rkllama.worker").addHandler(handler)
+    yield tmp_path / "server.log"
+    logging.getLogger("rkllama.worker").removeHandler(handler)
+    handler.close()
+
+
 class FakeImage:
     def save(self, target, format):
         target.write(b"image")
 
 
-def test_a_failed_image_process_answers_500_without_the_wait_for_the_timeout(generate, caplog):
+def test_a_failed_image_process_answers_500_without_the_wait_for_the_timeout(generate, caplog, log_file):
     def fail(*args):
-        raise RuntimeError("no outputs")
+        raise RuntimeError("no\noutputs")
 
     # A process whose death is not seen gives a 504 after these 20 seconds
     _, status, body = generate(fail, timeout=20)
@@ -70,6 +81,7 @@ def test_a_failed_image_process_answers_500_without_the_wait_for_the_timeout(gen
                               "type": "api_error", "param": None, "code": None}}
     assert f"The image generation of model {MODEL} failed: its process exited (exitcode=1)" in caplog.text
     assert [p.exitcode for p in generate.processes] == [1]
+    assert log_file.read_text().splitlines()[0] == "The image process failed: RuntimeError: no?outputs"
 
 
 def test_a_failed_image_process_is_seen_while_a_copy_of_its_pipe_end_is_open(generate, env, monkeypatch):
@@ -164,9 +176,9 @@ class AnyModule(types.ModuleType):
 
 
 @pytest.fixture
-def pipeline(monkeypatch, tmp_path):
-    """Calls the real generate_image and returns the arguments of the pipeline call, with the seed
-    that torch had before it."""
+def image_generator(monkeypatch):
+    """The real image_generator.py with fake packages."""
+    _install_fakes()
     for name in ("numpy", "PIL", "torch", "transformers", "diffusers", "diffusers.image_processor",
                  "diffusers.loaders", "diffusers.models", "diffusers.models.lora", "diffusers.schedulers",
                  "diffusers.utils", "diffusers.utils.torch_utils", "diffusers.pipelines",
@@ -174,17 +186,23 @@ def pipeline(monkeypatch, tmp_path):
                  "diffusers.pipelines.stable_diffusion_xl",
                  "diffusers.pipelines.stable_diffusion_xl.pipeline_output", "rknnlite", "rknnlite.api"):
         monkeypatch.setitem(sys.modules, name, AnyModule(name))
-    torch_seeds, seen = [None], {}
     sys.modules["diffusers.utils"].is_torch_xla_available = lambda: False
     sys.modules["diffusers.utils"].replace_example_docstring = lambda doc: lambda function: function
     sys.modules["torch"].no_grad = lambda: lambda function: function
-    sys.modules["torch"].manual_seed = torch_seeds.append
     sys.modules["numpy"].random = types.SimpleNamespace(RandomState=lambda seed: ("RandomState", seed))
-
-    spec = importlib.util.spec_from_file_location("_test_image_generator",
+    spec = importlib.util.spec_from_file_location("rkllama.api.image_generator_under_test",
                                                   SRC / "rkllama" / "api" / "image_generator.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def pipeline(image_generator, tmp_path):
+    """Calls the real generate_image and returns the arguments of the pipeline call, with the seed
+    that torch had before it."""
+    module, torch_seeds, seen = image_generator, [None], {}
+    sys.modules["torch"].manual_seed = torch_seeds.append
     module.LCMScheduler = types.SimpleNamespace(from_config=lambda config: None)
     module.RKNN2Model = lambda *args: None
     module.CLIPTokenizer = types.SimpleNamespace(from_pretrained=lambda *args, **kwargs: None)

@@ -71,6 +71,8 @@ logger = logging.getLogger(__name__)
 
 from rknnlite.api import RKNNLite
 
+from .rknn_load import load_rknn_file
+
 EXAMPLE_DOC_STRING = """
     Examples:
         ```py
@@ -152,7 +154,7 @@ class RKNN2Model:
 
     def __call__(self, **kwargs) -> List[np.ndarray]:
         """The order of the arguments is the order of the model inputs. Their names have no effect.
-        Raises RuntimeError if rknnlite returns no outputs."""
+        Raises RuntimeError if the load fails or if rknnlite returns no outputs."""
         if not self.loaded:
             self.load_model()      
         
@@ -195,9 +197,7 @@ class RKNN2Model:
         
         start = time.time()
         
-        # Both calls return -1 on a failure. The result is not checked, so `loaded` is then also True
-        self.rknnlite.load_rknn(self.model_dir)
-        self.rknnlite.init_runtime(core_mask=RKNNLite.NPU_CORE_AUTO)
+        load_rknn_file(self.rknnlite, self.model_dir)
         
         load_time = time.time() - start
         
