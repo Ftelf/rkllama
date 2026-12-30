@@ -9,7 +9,6 @@ import torch.nn as nn
 import json
 import io
 from pydub import AudioSegment
-import uuid
 import logging
 import time
 
@@ -33,8 +32,6 @@ class MMSTTSModelRKNN:
         self.decoder_rknn = model_runtime[decoder]
         
         self.vocab= self.read_json_file(vocab)
-
-        self.model_path = model_path
 
         self.load_inputs_outputs_from_rknn_models()
     
@@ -211,26 +208,24 @@ class MMSTTSModelRKNN:
         waveform = self.run_decoder(attn, output_padding_mask, prior_means, prior_log_variances)
         logger.debug(f"Decoder time: {(time.time() - decoder_start):.2f}s")
 
-        temp_output_path = f"{self.model_path}/{uuid.uuid4()}.wav"
+        wav_data = io.BytesIO()
         # 256 audio samples for each output frame: the product of the default upsample_rates in
         # VitsConfig of transformers
-        sf.write(file=temp_output_path, data=np.array(waveform[0][:predicted_lengths_max_real * 256]), samplerate=16000)
+        sf.write(file=wav_data, data=np.array(waveform[0][:predicted_lengths_max_real * 256]), samplerate=16000, format="WAV")
 
-        return convert_wav_to_bytes(temp_output_path, "wav") 
+        return convert_wav_to_bytes(wav_data, "wav")
 
 
-def convert_wav_to_bytes(wav_path: str, output_format: str) -> tuple[bytes, str]:
-    """Returns the audio bytes and their media type, and deletes wav_path. Raises ValueError for an
-    unknown format, and then wav_path stays. pydub runs ffmpeg for each format except wav and pcm."""
+def convert_wav_to_bytes(wav_data: io.BytesIO, output_format: str) -> tuple[bytes, str]:
+    """Returns the audio bytes and their media type. Raises ValueError for an unknown format. pydub
+    runs ffmpeg for each format except wav and pcm."""
 
     output_format = output_format.lower()
     supported = {"mp3", "opus", "aac", "flac", "pcm", "wav"}
     if output_format not in supported:
         raise ValueError(f"Unsupported format: {output_format}")
 
-    audio = AudioSegment.from_wav(wav_path)
-    
-    os.remove(wav_path)
+    audio = AudioSegment.from_wav(wav_data)
 
     out_buffer = io.BytesIO()
 
