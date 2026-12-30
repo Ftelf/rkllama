@@ -237,6 +237,11 @@ THINK_THEN_CALL = ["Need", " it", "\n<tool", "_call>", CALL[len("<tool_call>"):-
 LATE_CALL = ["Need it</think>"] + ["x"] * 150 + [" ", CALL + "\n", "end"]
 
 
+def test_a_level_turns_the_thinking_on(sm, tmp_path):
+    assert Run(sm, tmp_path, ["Need it</think>a"], thinking="low").body["message"] == {
+        "role": "assistant", "content": "a", "thinking": "Need it"}
+
+
 @pytest.mark.parametrize("openai", [False, True], ids=["ollama", "openai"])
 @pytest.mark.parametrize("pieces, content, thinking, count", [
     (THINK_THEN_CALL, "", "Need it", 1), (LATE_CALL, "x" * 150 + "end", "Need it", 1),

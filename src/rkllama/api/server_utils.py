@@ -669,11 +669,15 @@ class EndpointHandler:
     @staticmethod
     def prepare_prompt(model_name, messages, system="", tools=None, enable_thinking=False, images= None):
         """Returns (token ids, name of the prompt cache file, rendered text). Raises ApiError 500 with the
-        text of the chat template if the template refuses the messages."""
+        text of the chat template if the template refuses the messages or the level."""
 
         tokenizer = EndpointHandler.get_tokenizer(model_name)
+        # `enable_thinking` can be a level. The template of Qwen3.5-2B tests `enable_thinking is true`, which is
+        # false for a string, so a level goes in a second variable (Ollama llm/llama_server.go,
+        # llamaServerChatTemplateKwargs)
+        level = {"reasoning_effort": enable_thinking} if isinstance(enable_thinking, str) else {}
         render = functools.partial(tokenizer.apply_chat_template, tools=tools, tokenize=False,
-                                   add_generation_prompt=True, enable_thinking=enable_thinking)
+                                   add_generation_prompt=True, enable_thinking=bool(enable_thinking), **level)
 
         if images:
             messages = EndpointHandler.add_image_tag_to_last_user_message(messages, len(images))
@@ -684,7 +688,7 @@ class EndpointHandler:
         if system or not messages:
             chat = prompt_messages = [{"role": "system", "content": system or ""}] + messages
             if refuses_system_role(render):
-                logger.debug(f"The chat template of model {model_name} refuses the system role. The system "
+                logger.debug(f"The chat template of model {model_name} refuses a chat with a system message. The system "
                              f"prompt goes in front of the next message")
                 prompt_messages = system_in_next_message(system, messages)
 

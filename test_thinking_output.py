@@ -599,6 +599,15 @@ def test_v1_chat_without_thinking_has_no_reasoning_key(monkeypatch):
     assert all("reasoning" not in d for d in deltas(chunks))
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+@pytest.mark.parametrize("kind", ["chat", "generate"])
+def test_a_level_splits_the_thinking_like_true(monkeypatch, kind, stream):
+    low, on = (run(monkeypatch, ANSWER_AFTER_THINKING, kind=kind, stream=stream, thinking=thinking,
+                   prompt_text=THINK_PROMPT) for thinking in ("low", True))
+    assert low == on
+    assert "Let me" in json.dumps(low) and "</think>" not in json.dumps(low)
+
+
 def test_v1_completions_drop_the_thinking(monkeypatch):
     body = run(monkeypatch, ANSWER_AFTER_THINKING, kind="generate", openai=True, thinking=True,
                prompt_text=THINK_PROMPT)
