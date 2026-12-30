@@ -81,12 +81,13 @@ class TurboTokenizer:
 @pytest.fixture
 def instructions_of(monkeypatch):
     """The instructions that a method of the Whisper model gives to the decoder."""
-    for name, attrs in {"numpy": {"ndarray": object}, "soundfile": {}, "whisper": {}, "soxr": {}, "webrtcvad": {},
+    for name, attrs in {"numpy": {"ndarray": object}, "whisper": {}, "webrtcvad": {},
                         "transformers": {"WhisperTokenizerFast": None}, "rknnlite": {},
                         "rknnlite.api": {"RKNNLite": None}}.items():
         _stub_module(monkeypatch, name, **attrs)
-    _stub_module(monkeypatch, "_test_audio.model_files", loaded_model=None)
-    spec = importlib.util.spec_from_file_location("_test_audio.whisper", str(WHISPER_PY))
+    _stub_module(monkeypatch, "_test_api.models.audio.model_files", loaded_model=None)
+    _stub_module(monkeypatch, "_test_api.audio_input", load_mono=None)
+    spec = importlib.util.spec_from_file_location("_test_api.models.audio.whisper", str(WHISPER_PY))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 

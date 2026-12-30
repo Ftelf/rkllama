@@ -1693,6 +1693,19 @@ def _audio_language(form, model_name):
     return code
 
 
+def _audio_file(file):
+    """The content of the uploaded file of a transcription or translation form. Raises ApiError if it is
+    too large or not usable."""
+    from rkllama.api.audio_input import MAX_BYTES, audio_problem
+    data = file.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ApiError(413, f"audio uploads are limited to {MAX_BYTES >> 20} MB", param="file")
+    problem = audio_problem(data)
+    if problem:
+        raise ApiError(400, problem, type="invalid_request_error", param="file")
+    return data
+
+
 @app.route('/v1/audio/transcriptions', methods=['POST'])
 @_unexpected_error_is_500
 def generate_transcriptions_openai():
@@ -1720,8 +1733,6 @@ def generate_transcriptions_openai():
     except ValueError as e:
         raise ApiError(400, "stream must be true or false", type="invalid_request_error", param="stream") from e
 
-    file = file.read()
-
     if DEBUG_MODE:
         logger.debug(f"API OpenAI Generate Transcription request data: {form}")
 
@@ -1734,6 +1745,7 @@ def generate_transcriptions_openai():
     if form.get('to_language'):
         raise ApiError(400, "to_language is only supported for translations", type="invalid_request_error",
                        param="to_language")
+    file = _audio_file(file)
 
     from rkllama.api.server_utils import load_and_begin_request_or_error
     load_and_begin_request_or_error(model_name)
@@ -1777,8 +1789,7 @@ def generate_translations_openai():
     if to_language and whisper_language(to_language) != "en":
         raise ApiError(400, f"unsupported to_language {_quote(to_language)}, a Whisper model translates only to English",
                        type="invalid_request_error", param="to_language")
-
-    file = file.read()
+    file = _audio_file(file)
 
     if DEBUG_MODE:
         logger.debug(f"API OpenAI Generate Transcription request data: {form}")

@@ -569,7 +569,7 @@ Example directory structure for multimodal:
 - `LANGUAGE` in whisper.ini is the language of the audio if a request has no `language`. It is a code such as `es`, or empty. If it is empty, the model gets no language token (see `documentation/api/ollama-compatibility.md`, "Transcription and translation")
 - You must use rknn-toolkit 2.3.2/2.5.0 for RKNN conversion because is the one used by RKLLAMA
 
-Done! You are ready to test the OpenAI endpoint /v1/audio/transcriptions to generate transcriptions. You can add it to OpenWebUI in the Audio section for STT.
+Done! You are ready to test the OpenAI endpoint /v1/audio/transcriptions to generate transcriptions. You can add it to OpenWebUI in the Audio section for STT. The audio file must be WAV, FLAC, MP3 or OGG, with at most 512 MB and 2 hours (see `documentation/api/ollama-compatibility.md`, "Transcription and translation").
 
 
 

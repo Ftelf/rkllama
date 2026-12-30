@@ -1,11 +1,9 @@
 import numpy as np
-import soundfile as sf
 import logging
 import os
-import io
 from rknnlite.api import RKNNLite
-import soxr
 
+from ...audio_input import load_mono
 from .model_files import loaded_model, read_file
 
 logger = logging.getLogger("rkllama.audio.omniasr")
@@ -74,17 +72,8 @@ class OmniCtcSTTModelRKNN:
     
 
     def load_audio_from_bytes(self, data: bytes) -> np.ndarray:
-        """Returns the first channel at SAMPLE_RATE, normalized with its mean and variance. The other
-        channels are not used."""
-        audio, sr = sf.read(io.BytesIO(data), dtype="float32")
-        logger.debug(f"Original SR from audio file: {sr}")
-
-        if audio.ndim > 1:
-            audio = audio[:, 0] 
-
-        if sr != SAMPLE_RATE:
-            logger.debug(f"Resample audio file to {SAMPLE_RATE}")
-            audio = soxr.resample(audio, sr, SAMPLE_RATE)
+        """Returns the mean of all channels at SAMPLE_RATE, normalized with its mean and variance."""
+        audio = load_mono(data, SAMPLE_RATE)
 
         mean = np.mean(audio)
         var = np.var(audio)
