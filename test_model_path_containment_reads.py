@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from test_gguf_proxy_busy import FakeRequest
+from test_gguf_proxy_busy import FakeRequest, _stub_module
 from test_model_path_containment import LONG_BAD
 from test_model_path_containment import ManagerSpy, assert_invalid_name, manager, server, tree  # noqa: F401 (fixtures)
 
@@ -172,7 +172,7 @@ def test_the_files_404_has_the_ollama_error_shape(server, monkeypatch, spies, tr
 
 class FormRequest:
     class _File:
-        def read(self):
+        def read(self, size=-1):
             return b"audio"
 
     def __init__(self, path, form):
@@ -195,9 +195,30 @@ RKNN_ROUTES = [
 ]
 
 
+def stub_audio_header(monkeypatch, samplerate=16000, frames=16000, error=False):
+    """A soundfile that finds these values in the header of each file, or cannot open the file."""
+    class LibsndfileError(Exception):
+        pass
+
+    class SoundFile:
+        def __init__(self, file):
+            if error:
+                raise LibsndfileError()
+            self.samplerate, self.frames = samplerate, frames
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+    _stub_module(monkeypatch, "soundfile", SoundFile=SoundFile, LibsndfileError=LibsndfileError)
+
+
 @pytest.fixture
 def rknn_handlers(server, monkeypatch):
-    """Spies for the handlers of the RKNN routes, and a Whisper model "audio"."""
+    """Spies for the handlers of the RKNN routes, a Whisper model "audio", and a readable audio file."""
+    stub_audio_header(monkeypatch)
     audio = Path(server.rkllama.config.get_path("models"), "audio")
     audio.mkdir()
     for name in ("whisper.ini", "encoder.rknn"):

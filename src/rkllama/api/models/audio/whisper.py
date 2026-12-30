@@ -1,17 +1,15 @@
 import numpy as np
-import soundfile as sf
 import logging
 import os
-import io
 import whisper
 import time
-import soxr
 import webrtcvad
 import configparser
 import ast
 from transformers import WhisperTokenizerFast
 from rknnlite.api import RKNNLite
 
+from ...audio_input import load_mono
 from .model_files import loaded_model
 
 logger = logging.getLogger("rkllama.audio.whisper")
@@ -78,22 +76,14 @@ class WhisperSTTModelRKNN:
 
         vad = webrtcvad.Vad(vad_mode)
 
-        audio, sr = sf.read(io.BytesIO(wav_bytes), always_2d=False)
-        if audio.ndim > 1:
-            audio = audio.mean(axis=1)
-
-        if sr != sample_rate:
-            audio = soxr.resample(audio, sr, sample_rate)
-            sr = sample_rate
-
-        audio = np.clip(audio, -1.0, 1.0).astype(np.float32)
+        audio = np.clip(load_mono(wav_bytes, sample_rate), -1.0, 1.0)
 
         audio_i16 = (audio * 32768).astype(np.int16)
 
-        frame_size = int(sr * frame_ms / 1000)
+        frame_size = int(sample_rate * frame_ms / 1000)
         max_silence_frames = max_silence_ms // frame_ms
         min_chunk_frames = min_chunk_ms // frame_ms
-        pad = int(sr * pad_ms / 1000)
+        pad = int(sample_rate * pad_ms / 1000)
 
         chunks = []
         current = []
@@ -101,7 +91,7 @@ class WhisperSTTModelRKNN:
 
         for i in range(0, len(audio_i16) - frame_size, frame_size):
             frame_i16 = audio_i16[i:i + frame_size]
-            speech = vad.is_speech(frame_i16.tobytes(), sr)
+            speech = vad.is_speech(frame_i16.tobytes(), sample_rate)
 
             if speech:
                 current.append(frame_i16)

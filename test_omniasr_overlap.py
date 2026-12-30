@@ -33,10 +33,11 @@ class FakeNpu:
 
 @pytest.fixture
 def model(monkeypatch):
-    for name, attrs in {"soundfile": {}, "soxr": {}, "rknnlite": {}, "rknnlite.api": {"RKNNLite": None}}.items():
+    for name, attrs in {"rknnlite": {}, "rknnlite.api": {"RKNNLite": None}}.items():
         _stub_module(monkeypatch, name, **attrs)
-    _stub_module(monkeypatch, "_test_audio.model_files", loaded_model=None, read_file=None)
-    spec = importlib.util.spec_from_file_location("_test_audio.omniasr", str(OMNIASR_PY))
+    _stub_module(monkeypatch, "_test_api.models.audio.model_files", loaded_model=None, read_file=None)
+    _stub_module(monkeypatch, "_test_api.audio_input", load_mono=None)
+    spec = importlib.util.spec_from_file_location("_test_api.models.audio.omniasr", str(OMNIASR_PY))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     model = module.OmniCtcSTTModelRKNN.__new__(module.OmniCtcSTTModelRKNN)

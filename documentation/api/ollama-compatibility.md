@@ -678,7 +678,19 @@ rkllama does not delete the saved files. They stay until the model is deleted, a
 
 ## Transcription and translation
 
-`POST /v1/audio/transcriptions` and `POST /v1/audio/translations` read a form with `file` and `model`, and these fields:
+`POST /v1/audio/transcriptions` and `POST /v1/audio/translations` read a form with `file` and `model`, and the fields below.
+
+The limits of `file`:
+
+- Use WAV, FLAC, MP3 or OGG. rkllama also reads other formats that libsndfile knows, for example AIFF. A file that cannot be opened gets a 400, for example M4A, MP4 or WEBM. Ollama documents only WAV. OpenAI lists FLAC, MP3 and OGG too.
+- The file has at most 512 MB, or the answer is a 413. The audio has at most 7,200 seconds (2 hours) and a sample rate of at most 384,000 Hz, or the answer is a 400. These are the limits of Ollama. In Ollama, the 512 MB count for the complete form.
+- rkllama reads the length from the header of the file, before it loads the model. A FLAC file without a length in its header gets the 400 for the length.
+- A file that is cut in the middle can have a correct header. The model is loaded then. A cut FLAC file gives a 500. A cut WAV, MP3 or OGG file gives the text of the part that is there.
+- A long file can take more time than `max_seconds_waiting_worker_response`. The answer is a 504 then, also for a file within the limits (see "Worker timeouts").
+
+All channels are mixed to one channel, as in Ollama.
+
+The other fields:
 
 - `response_format`: `json` (the default, also for an empty value) answers `{"text": "..."}`. `text` answers only the text, with the media type `text/plain; charset=utf-8`. Any other value gets a 400. Ollama also has `verbose_json`, rkllama does not support it yet ([#512](https://github.com/Ftelf/rkllama/issues/512)).
 - `language`: the language of the audio, for a Whisper model. It is an ISO 639-1 code (`fr`), another code of Whisper (`yue`, `haw`), a language tag (`fr-CA`) or an English name (`French`), in upper or lower case. A language that Whisper does not know gets a 400. If Whisper knows the language, but this model has no token for it, the answer is a 500, and the server log names the language. An omniASR model accepts any value and ignores it.
@@ -754,12 +766,14 @@ An error that ends a chat, completion or embedding request before its answer sta
 | An `input` that is missing, `null`, not a text, empty or longer than 4,096 characters (`/v1/audio/speech`; message `input must be a string of 1 to 4096 characters`; the model is not loaded) | 400 | `invalid_request_error` | `"input"` | `null` |
 | A `voice` that is not a text or `null`, for example the object of a custom voice of OpenAI (`/v1/audio/speech`; message `voice must be a string`; the model is not loaded). A voice name that the model does not know gives the default speaker | 400 | `invalid_request_error` | `"voice"` | `null` |
 | A `response_format` that is not `"mp3"`, `"opus"`, `"aac"`, `"flac"`, `"wav"`, `"pcm"` or `null` (`/v1/audio/speech`; message `response_format must be one of mp3, opus, aac, flac, wav, pcm`; the model is not loaded) | 400 | `invalid_request_error` | `"response_format"` | `null` |
+| An empty `file` (message `audio file is empty`), a `file` that cannot be opened (message `audio file cannot be read, use WAV, FLAC, MP3 or OGG`), that is longer than 7,200 seconds (message `audio longer than 7200 seconds`) or that has a sample rate over 384,000 Hz (message `unsupported sample rate <rate> Hz, the maximum is 384000 Hz`) (`/v1/audio/transcriptions`, `/v1/audio/translations`; the model is not loaded; see "Transcription and translation") | 400 | `invalid_request_error` | `"file"` | `null` |
+| A `file` over 512 MB (`/v1/audio/transcriptions`, `/v1/audio/translations`; message `audio uploads are limited to 512 MB`; the model is not loaded) | 413 | `api_error` | `"file"` | `null` |
 | A `response_format` that is not `json`, `text` or empty (`/v1/audio/transcriptions`, `/v1/audio/translations`; message `response_format "<value>" is not supported, use json or text`; the model is not loaded; see "Transcription and translation") | 400 | `invalid_request_error` | `"response_format"` | `null` |
 | A `language` that Whisper does not know (`/v1/audio/transcriptions`, `/v1/audio/translations`, Whisper models; message `unsupported language "<value>", use an ISO 639-1 code such as "en"`; the model is not loaded; see "Transcription and translation") | 400 | `invalid_request_error` | `"language"` | `null` |
 | A `to_language` that is not empty (`/v1/audio/transcriptions`; message `to_language is only supported for translations`) or not English (`/v1/audio/translations`; message `unsupported to_language "<value>", a Whisper model translates only to English`); the model is not loaded | 400 | `invalid_request_error` | `"to_language"` | `null` |
 | A `speed` that is not a number from 0.25 to 4.0 or `null` (`/v1/audio/speech`; message `speed must be a number from 0.25 to 4.0`; the model is not loaded) | 400 | `invalid_request_error` | `"speed"` | `null` |
 | A `stream_format` that is not `"audio"`, `"sse"` (see the row about streams) or `null` (`/v1/audio/speech`; message `stream_format must be audio`; the model is not loaded) | 400 | `invalid_request_error` | `"stream_format"` | `null` |
-| A text field of a form that is longer than 500,000 bytes (`/v1/audio/transcriptions`, `/v1/audio/translations`; message `The data value transmitted exceeds the capacity limit.`; the model is not loaded). The `file` does not count | 413 | `api_error` | `null` | `null` |
+| A text field of a form that is longer than 500,000 bytes (`/v1/audio/transcriptions`, `/v1/audio/translations`; message `The data value transmitted exceeds the capacity limit.`; the model is not loaded). The `file` has its own limit | 413 | `api_error` | `null` | `null` |
 | An image for a model whose folder has no `.rknn` file, the vision encoder (`/v1/chat/completions`, rkllm models, also a stream; `/v1/completions` only for `images` as one part or a list of parts `{"type": "image_url", "image_url": {"url": ...}}`, because it ignores a list of plain texts; message `<model> does not support images: it has no vision encoder (.rknn file)`; the model is loaded, but does not run) | 400 | `invalid_request_error` | `"model"` | `null` |
 | A wrong number in the Modelfile (all three routes, rkllm models), or a wrong `ENABLE_THINKING` in it (`/v1/chat/completions` and `/v1/completions`, rkllm models; message `Modelfile of model '<name>': <KEY> must be a number, not "<value>"` or `... must be true or false, not "<value>"`; the model is not loaded; see "Wrong values in a Modelfile") | 500 | `api_error` | `null` | `null` |
 | An `.rkllm` or audio model that was unloaded after its load and before its task (all three routes and the RKNN audio routes; message `Model '<name>' is not loaded (it may have been unloaded for another model). Try again.`) | 500 | `api_error` | `null` | `null` |
