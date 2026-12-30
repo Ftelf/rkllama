@@ -27,13 +27,9 @@ def generate_speech(model_runtime, model_path,input,voice,response_format,stream
 
 
 def check_tts_model_type(model_path: str) -> str:
-    """Returns MMS_TTS if the folder has that file. Every other folder counts as PIPER, also without a
-    piper.json. Raises NotADirectoryError if model_path is not a folder."""
-    if not os.path.isdir(model_path):
-        raise NotADirectoryError(f"Not a model directory: {model_path}")
-
-    if os.path.isfile(os.path.join(model_path, MMS_TTS)):
-        return MMS_TTS
-    else:    
-        return PIPER
+    """Returns MMS_TTS if the folder has that file, else PIPER if it has that one."""
+    for name in (MMS_TTS, PIPER):
+        if os.path.isfile(os.path.join(model_path, name)):
+            return name
+    raise FileNotFoundError(f"No {PIPER} and no {MMS_TTS} in {model_path}")
     

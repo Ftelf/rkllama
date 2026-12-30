@@ -1,6 +1,5 @@
 import json
 import os
-import logging
 from pathlib import Path
 from typing import Any, Optional, Tuple, Union, Sequence
 import wave
@@ -16,9 +15,9 @@ import configparser
 
 from rknnlite.api import RKNNLite
 
-_DEFAULT_SYNTHESIS_CONFIG = SynthesisConfig()
+from .model_files import loaded_model, read_file
 
-_LOGGER = logging.getLogger(__name__)
+_DEFAULT_SYNTHESIS_CONFIG = SynthesisConfig()
 
 @dataclass
 class PhonemeAlignment:
@@ -50,28 +49,17 @@ class PiperVoiceRKNN(PiperVoice):
     @staticmethod
     def load(
         model_runtime: dict,
-        model_path: Union[str, Path],
-        config_path: Optional[Union[str, Path]] = None,
+        model_path: str,
         use_cuda: bool = False,
         espeak_data_dir: Union[str, Path] = ESPEAK_DATA_DIR,
     ) -> "PiperVoiceRKNN":
         """Returns the voice of the model folder model_path. model_runtime maps the path of each model
-        file to its loaded model. config_path and use_cuda have no effect: the configuration is the
-        first .json file of the folder."""
-
-        if config_path is None:
-            config_path = f"{model_path}.json"
-            _LOGGER.debug("Guessing voice config path: %s", config_path)
-
-        encoder, decoder, config_path = find_model_files(model_path)
-
-        with open(config_path, "r", encoding="utf-8") as config_file:
-            config_dict = json.load(config_file)
+        file to its loaded model. use_cuda has no effect."""
 
         return PiperVoiceRKNN(
-            config=PiperConfig.from_dict(config_dict),
-            session=model_runtime[encoder],
-            session_rknn=model_runtime[decoder],
+            config=read_file(os.path.join(model_path, "piper.json"), lambda file: PiperConfig.from_dict(json.load(file))),
+            session=loaded_model(model_runtime, model_path, ".onnx"),
+            session_rknn=loaded_model(model_runtime, model_path, ".rknn"),
             espeak_data_dir=Path(espeak_data_dir),
         )
 
@@ -325,37 +313,3 @@ def convert_wav_to_bytes(wav_data: io.BytesIO, output_format: str) -> tuple[byte
         media_type = "audio/pcm"
 
     return out_buffer.getvalue(), media_type
-
-
-def find_model_files(dir_path: str) -> Tuple[str, str, str]:
-    """The paths of the first .onnx, .rknn and .json file in the order of os.listdir, which is
-    arbitrary. A path is None if there is no such file. Raises NotADirectoryError if dir_path is
-    missing."""
-
-    if not os.path.isdir(dir_path):
-        raise NotADirectoryError(f"Not a directory: {dir_path}")
-
-    encoder_onnx = None
-    decoder_rknn = None
-    config_json = None
-
-    for name in os.listdir(dir_path):
-        path = os.path.join(dir_path, name)
-        if not os.path.isfile(path):
-            continue
-
-        ext = os.path.splitext(name)[1].lower()
-        if ext == ".onnx":
-            if not encoder_onnx:
-                encoder_onnx = path
-        elif ext == ".rknn":
-            if not decoder_rknn:
-                decoder_rknn = path
-        elif ext == ".json":
-            if not config_json:
-                config_json = path
-        
-        if encoder_onnx and decoder_rknn and config_json:
-            break
-
-    return ( encoder_onnx, decoder_rknn, config_json)

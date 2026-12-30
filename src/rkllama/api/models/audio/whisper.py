@@ -1,7 +1,6 @@
 import numpy as np
 import soundfile as sf
 import logging
-from typing import Tuple
 import os
 import io
 import whisper
@@ -12,6 +11,8 @@ import configparser
 import ast
 from transformers import WhisperTokenizerFast
 from rknnlite.api import RKNNLite
+
+from .model_files import loaded_model
 
 logger = logging.getLogger("rkllama.audio.whisper")
 
@@ -26,64 +27,16 @@ class WhisperSTTModelRKNN:
         model_path: str,
     ):
 
-        encoder, decoder, decoder_with_past, tokenizer, configuration = self.find_model_files(model_path)
+        self.encoder_rknn = loaded_model(model_runtime, os.path.join(model_path, "encoder"), ".rknn")
+        self.decoder_rknn = loaded_model(model_runtime, os.path.join(model_path, "decoder"), ".rknn")
+        self.decoder_with_past_rknn = loaded_model(model_runtime, os.path.join(model_path, "decoder_with_past"), ".rknn")
 
-        self.encoder_rknn = model_runtime[encoder]
-        self.decoder_rknn = model_runtime[decoder]
-        self.decoder_with_past_rknn = model_runtime[decoder_with_past]
-        
-        self.tokenizer = WhisperTokenizerFast.from_pretrained(tokenizer)
+        self.tokenizer = WhisperTokenizerFast.from_pretrained(os.path.join(model_path, "tokenizer"))
 
         self.configuration = configparser.ConfigParser()
-        self.configuration.read(configuration)
+        self.configuration.read(os.path.join(model_path, "whisper.ini"))
     
         self.load_inputs_outputs_from_rknn_models()
-
-
-    def find_model_files(self, dir_path: str) -> Tuple[str, str]:
-        """The paths of the encoder, the decoder, the decoder with past, the tokenizer folder and
-        whisper.ini. The path of a model is None if its folder has no .rknn file. The tokenizer and
-        whisper.ini are not checked. Raises NotADirectoryError if dir_path or the folder of a model is
-        missing."""
-
-        if not os.path.isdir(dir_path):
-            raise NotADirectoryError(f"Not a directory: {dir_path}")
-
-        
-        encoder_rknn = self.get_rknn_model_path(os.path.join(dir_path, "encoder"))
-
-        decoder_rknn = self.get_rknn_model_path(os.path.join(dir_path, "decoder"))
-
-        decoder_with_past_rknn = self.get_rknn_model_path(os.path.join(dir_path, "decoder_with_past"))
-
-        tokenizer = os.path.join(dir_path, "tokenizer")
-
-        configuration = os.path.join(dir_path, "whisper.ini")
-
-        return ( encoder_rknn, decoder_rknn, decoder_with_past_rknn, tokenizer, configuration)
-
-
-    def get_rknn_model_path(self, dir_path) -> str:
-        """The first .rknn file of the folder in the order of os.listdir, which is arbitrary, or None.
-        Raises NotADirectoryError if the folder is missing."""
-
-        if not os.path.isdir(dir_path):
-            raise NotADirectoryError(f"Not a directory: {dir_path}")
-
-        model_rknn = None
-
-        for name in os.listdir(dir_path):
-            path = os.path.join(dir_path, name)
-            if not os.path.isfile(path):
-                continue
-
-            ext = os.path.splitext(name)[1].lower()
-            if ext == ".rknn":
-                if not model_rknn:
-                    model_rknn = path
-                    break
-
-        return model_rknn
 
 
     def load_inputs_outputs_from_rknn_models(self):

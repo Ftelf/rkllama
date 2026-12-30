@@ -35,7 +35,8 @@ class FakeNpu:
 def model(monkeypatch):
     for name, attrs in {"soundfile": {}, "soxr": {}, "rknnlite": {}, "rknnlite.api": {"RKNNLite": None}}.items():
         _stub_module(monkeypatch, name, **attrs)
-    spec = importlib.util.spec_from_file_location("_test_omniasr", str(OMNIASR_PY))
+    _stub_module(monkeypatch, "_test_audio.model_files", loaded_model=None, read_file=None)
+    spec = importlib.util.spec_from_file_location("_test_audio.omniasr", str(OMNIASR_PY))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     model = module.OmniCtcSTTModelRKNN.__new__(module.OmniCtcSTTModelRKNN)

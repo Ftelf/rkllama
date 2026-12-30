@@ -1,7 +1,6 @@
 import numpy as np
 import os
 import soundfile as sf
-from typing import Tuple
 from rknnlite.api.rknn_lite import RKNNLite
 import configparser
 import torch
@@ -11,6 +10,8 @@ import io
 from pydub import AudioSegment
 import logging
 import time
+
+from .model_files import loaded_model, read_file
 
 
 logger = logging.getLogger("rkllama.audio.mms_tts")
@@ -26,74 +27,19 @@ class MMSTTSModelRKNN:
         model_path: str,
     ):
 
-        encoder, decoder, vocab = self.find_model_files(model_path)
+        self.encoder_rknn = loaded_model(model_runtime, os.path.join(model_path, "encoder"), ".rknn")
+        self.decoder_rknn = loaded_model(model_runtime, os.path.join(model_path, "decoder"), ".rknn")
 
-        self.encoder_rknn = model_runtime[encoder]
-        self.decoder_rknn = model_runtime[decoder]
-        
-        self.vocab= self.read_json_file(vocab)
+        self.vocab = read_file(os.path.join(model_path, "mms_tts.json"), self.load_vocab)
 
         self.load_inputs_outputs_from_rknn_models()
     
 
-
-    def read_json_file(self, file_path):
-        """Returns None if the file cannot be read or is not JSON. The reason goes to stdout, not to
-        the log."""
-        if not os.path.isfile(file_path):
-            print(f"Error: File '{file_path}' not found.")
-            return None
-
-        try:
-            with open(file_path, 'r', encoding='utf-8') as file:
-                data = json.load(file)
-                return data
-        except json.JSONDecodeError as e:
-            print(f"Error: Invalid JSON format. Details: {e}")
-        except Exception as e:
-            print(f"Error reading file: {e}")
-        
-        return None
-
-
-    def find_model_files(self, dir_path: str) -> Tuple[str, str, str]:
-        """The paths of the encoder, the decoder and the vocabulary. The path of a model is None if
-        its folder has no .rknn file. The vocabulary file is not checked. Raises NotADirectoryError if
-        dir_path or the folder of a model is missing."""
-
-        if not os.path.isdir(dir_path):
-            raise NotADirectoryError(f"Not a directory: {dir_path}")
-
-        
-        encoder_rknn = self.get_rknn_model_path(os.path.join(dir_path, "encoder"))
-
-        decoder_rknn = self.get_rknn_model_path(os.path.join(dir_path, "decoder"))
-
-        vocab = os.path.join(dir_path, "mms_tts.json")
-
-        return ( encoder_rknn, decoder_rknn, vocab)
-    
-    def get_rknn_model_path(self, dir_path) -> str:
-        """The first .rknn file of the folder in the order of os.listdir, which is arbitrary, or None.
-        Raises NotADirectoryError if the folder is missing."""
-
-        if not os.path.isdir(dir_path):
-            raise NotADirectoryError(f"Not a directory: {dir_path}")
-
-        model_rknn = None
-
-        for name in os.listdir(dir_path):
-            path = os.path.join(dir_path, name)
-            if not os.path.isfile(path):
-                continue
-
-            ext = os.path.splitext(name)[1].lower()
-            if ext == ".rknn":
-                if not model_rknn:
-                    model_rknn = path
-                    break
-
-        return model_rknn
+    def load_vocab(self, file):
+        vocab = json.load(file)
+        if not isinstance(vocab, dict) or not vocab:
+            raise ValueError("no vocabulary")
+        return vocab
 
     def load_inputs_outputs_from_rknn_models(self):
         """Set max_length, the number of token ids that the encoder takes, and the tensor names of the

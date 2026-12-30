@@ -85,7 +85,8 @@ def instructions_of(monkeypatch):
                         "transformers": {"WhisperTokenizerFast": None}, "rknnlite": {},
                         "rknnlite.api": {"RKNNLite": None}}.items():
         _stub_module(monkeypatch, name, **attrs)
-    spec = importlib.util.spec_from_file_location("_test_whisper", str(WHISPER_PY))
+    _stub_module(monkeypatch, "_test_audio.model_files", loaded_model=None)
+    spec = importlib.util.spec_from_file_location("_test_audio.whisper", str(WHISPER_PY))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 

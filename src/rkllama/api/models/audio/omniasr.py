@@ -1,11 +1,12 @@
 import numpy as np
 import soundfile as sf
 import logging
-from typing import Tuple
 import os
 import io
 from rknnlite.api import RKNNLite
 import soxr
+
+from .model_files import loaded_model, read_file
 
 logger = logging.getLogger("rkllama.audio.omniasr")
 
@@ -25,11 +26,9 @@ class OmniCtcSTTModelRKNN:
         model_path: str,
     ):
 
-        model_name, tokens_file = self.find_model_files(model_path)
+        self.tokens = read_file(os.path.join(model_path, "omniasr.txt"), self.load_tokens)
 
-        self.model_rknn = model_runtime[model_name]
-
-        self.tokens = self.load_tokens(tokens_file)
+        self.model_rknn = loaded_model(model_runtime, model_path, ".rknn")
 
     def __call__(self, x: np.ndarray, chunk_len: int):
         """Returns the logits of x, without the frames of the zero padding. chunk_len is the input
@@ -59,17 +58,18 @@ class OmniCtcSTTModelRKNN:
         return result[:, :T_real, :]
 
 
-    def load_tokens(self, tokens_file_path):
+    def load_tokens(self, file):
         """Returns a dict from id to token. A line with only an id is the space token."""
         id2token = dict()
-        with open(tokens_file_path, encoding="utf-8") as f:
-            for line in f:
-                fields = line.split()
-                if len(fields) == 1:
-                    id2token[int(fields[0])] = " "
-                else:
-                    t, idx = fields
-                    id2token[int(idx)] = t
+        for line in file:
+            fields = line.split()
+            if len(fields) == 1:
+                id2token[int(fields[0])] = " "
+            else:
+                t, idx = fields
+                id2token[int(idx)] = t
+        if not id2token:
+            raise ValueError("no tokens")
         return id2token
     
 
@@ -140,36 +140,6 @@ class OmniCtcSTTModelRKNN:
             prev = i
         return out
 
-
-    def find_model_files(self, dir_path: str) -> Tuple[str, str]:
-        """The paths of the first .rknn file and the first .txt file in the order of os.listdir, which
-        is arbitrary. A path is None if there is no such file. The name omniasr.txt is not checked, so
-        another .txt file in the folder can be taken as the token file. Raises NotADirectoryError if
-        dir_path is missing."""
-
-        if not os.path.isdir(dir_path):
-            raise NotADirectoryError(f"Not a directory: {dir_path}")
-
-        model_rknn = None
-        tokens_txt = None
-
-        for name in os.listdir(dir_path):
-            path = os.path.join(dir_path, name)
-            if not os.path.isfile(path):
-                continue
-
-            ext = os.path.splitext(name)[1].lower()
-            if ext == ".rknn":
-                if not model_rknn:
-                    model_rknn = path
-            elif ext == ".txt":
-                if not tokens_txt:
-                    tokens_txt = path
-            
-            if model_rknn and tokens_txt:
-                break
-
-        return ( model_rknn, tokens_txt)
 
     def release_rknn_models(self):
         self.model_rknn.release()
