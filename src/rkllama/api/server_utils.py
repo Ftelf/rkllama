@@ -45,14 +45,14 @@ def worker_timeout_message(model_name, timeout):
             f"try again later, or raise the limit.")
 
 
-def worker_timeout_error(model_name, timeout):
+def worker_timeout_error(model_name, timeout, message=None):
     """Returns the error, and the caller raises it.
 
     ``x-should-retry: false`` stops the automatic retries of the OpenAI Python SDK, which retries each
     5xx (openai-python 3.76.1, _base_client.py, _should_retry). The worker can still be busy with the
     run after the timeout, so a retry waits behind it: with RKLLM runtime 1.3.1 on RK3588,
     rkllm_abort does not cut a prefill short."""
-    return ApiError(WORKER_TIMEOUT_STATUS, worker_timeout_message(model_name, timeout),
+    return ApiError(WORKER_TIMEOUT_STATUS, message or worker_timeout_message(model_name, timeout),
                     code="timeout", headers={"x-should-retry": "false"})
 
 
@@ -106,7 +106,8 @@ def abort_on_close(stream, parent_pipe, model_name, trace):
 EMBED_TEMPLATE_MARGIN = 64
 
 
-# The longest time in seconds between two checks of the client socket in wait_for_worker_message
+# The longest time in seconds between two checks of the client socket in wait_for_worker_message and
+# wait_for_image_lock
 FIRST_MESSAGE_POLL_SLICE = 0.25
 
 
@@ -166,6 +167,31 @@ def wait_for_worker_message(parent_pipe, timeout, check_ready=False):
             return WAIT_CLIENT_GONE
         if ready:
             return WAIT_MESSAGE
+
+
+def wait_for_image_lock(lock, model_name):
+    """Take the lock of the image requests. The caller must release it. Raises the worker timeout error
+    after max_seconds_waiting_worker_response, and ApiError 499 if the client left, also if the lock
+    is free (Ollama server/sched.go, processPending, skips a canceled request)."""
+    timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
+    client = _client_socket()
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        taken = lock.acquire(timeout=max(0, min(FIRST_MESSAGE_POLL_SLICE, remaining)))
+        if client is not None and _peer_closed(client):
+            if taken:
+                lock.release()
+            logger.info(f"The client of model {model_name} disconnected before its image request started")
+            raise ApiError(CLIENT_GONE_STATUS, "The client disconnected before the image request started.")
+        if taken:
+            return
+        if remaining <= 0:
+            logger.error(f"The image request for model {model_name} waited {timeout} seconds for another image request.")
+            raise worker_timeout_error(
+                model_name, timeout,
+                f"The request waited {timeout} seconds (max_seconds_waiting_worker_response) for another image "
+                f"request, and no image was generated. Try again later, or raise the limit.")
 
 
 PREFILL_DROP_UNLOAD_REASON = "prefill drop"
@@ -1704,8 +1730,13 @@ class GenerateImageEndpointHandler(EndpointHandler):
     def handle_complete(cls, model_name, prompt, size, response_format, output_format, num_images, seed, num_inference_steps, guidance_scale, base_url):
         model_dir = os.path.join(rkllama.config.get_path("models"), model_name)
 
-        image_list = rknn_task_result(model_name, lambda: variables.worker_manager_rkllm.generate_image(
-            model_name, model_dir, prompt, size, num_images, seed, num_inference_steps, guidance_scale))
+        manager = variables.worker_manager_rkllm
+        wait_for_image_lock(manager.image_lock, model_name)
+        try:
+            image_list = rknn_task_result(model_name, lambda: manager.generate_image(
+                model_name, model_dir, prompt, size, num_images, seed, num_inference_steps, guidance_scale))
+        finally:
+            manager.image_lock.release()
         
         response = cls.format_complete_response(image_list, model_name, model_dir, output_format, response_format, base_url)
 

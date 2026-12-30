@@ -36,6 +36,10 @@ ORPHAN_EXIT_WAIT_SECONDS = 15
 
 KILL_EXIT_WAIT_SECONDS = 5
 
+# Limit of the wait for an image process after SIGTERM. Measured on RK3588 with an LCM Stable Diffusion 1.5
+# model in its UNet phase: 3.8 to 4.6 s.
+IMAGE_EXIT_WAIT_SECONDS = 15
+
 
 def _is_process_ending(process) -> bool:
     """True if the sentinel of the process is ready. The process can still run then: is_alive() of a
@@ -971,21 +975,23 @@ def run_rknn_process(name, task, model_input):
                 raise EOFError
             return parent_pipe.recv()
         except (EOFError, OSError) as e:
-            rknn_process.join(DEAD_WORKER_EXIT_WAIT_SECONDS)
+            _wait_for_exit(rknn_process.is_alive, DEAD_WORKER_EXIT_WAIT_SECONDS)
             logger.error(f"The image generation of model {name} failed: its process exited "
                          f"(exitcode={rknn_process.exitcode}) without an image.")
             raise RuntimeError(f"The image generation of model '{name}' failed. Check the rkllama server log.") from e
     finally:
         parent_pipe.close()
         rknn_process.terminate()
-        rknn_process.join(DEAD_WORKER_EXIT_WAIT_SECONDS)
+        if not _wait_for_exit(rknn_process.is_alive, IMAGE_EXIT_WAIT_SECONDS):
+            logger.warning("The image process of model %s (pid %s) is still alive %s s after SIGTERM. "
+                           "It keeps its memory and its NPU domain.",
+                           clean(name), rknn_process.pid, IMAGE_EXIT_WAIT_SECONDS)
 
 
 # Limit of the wait for a worker process to exit after its request pipe closed without a result, after a
-# failed connection to its llama-server, and after the SIGTERM of a failed load or of an image process. For
-# a loaded worker and a failed load, the wait holds _load_lock, so it also delays the loads and unloads of
-# other models. Measured on RK3588 only with a killed RKLLM worker (2.9 GB model): it exited about 1 s after
-# its pipe closed.
+# failed connection to its llama-server, and after the SIGTERM of a failed load. For a loaded worker and a
+# failed load, the wait holds _load_lock, so it also delays the loads and unloads of other models. Measured
+# on RK3588 only with a killed RKLLM worker (2.9 GB model): it exited about 1 s after its pipe closed.
 DEAD_WORKER_EXIT_WAIT_SECONDS = 3
 
 
@@ -1130,6 +1136,12 @@ class WorkerManager:
         # waits for these loads. self._busy cannot show a load: /load_model sets no busy mark, and a
         # busy mark can outlive the worker.
         self._loading = []
+
+        # Held for a whole image request, so only one image process runs at a time. Always taken
+        # before _load_lock
+        self.image_lock = threading.Lock()
+
+        self._shutting_down = False
 
         self._model_loader = None
 
@@ -1920,6 +1932,7 @@ class WorkerManager:
             for model_name in model_names:
                 self.unload_when_idle(model_name, reason=reason, timeout=max(0.0, deadline - time.monotonic()))
             return
+        self._shutting_down = True
         for model_name in list(self.workers.keys()):
             logger.info("Unloading model %s (reason: %s)", clean(model_name), reason)
         alive = _kill_child_processes()
@@ -2059,7 +2072,7 @@ class WorkerManager:
 
     def generate_image(self, model_name,model_dir, prompt, size, num_images, seed, num_inference_steps, guidance_scale):
         """Generate the images one after the other, each in a new process. Raises like
-        run_rknn_process if one of them fails."""
+        run_rknn_process if one of them fails. Caller must hold self.image_lock."""
 
         image_list = []
 
@@ -2067,6 +2080,10 @@ class WorkerManager:
         self.unload_all_rknn_models_from_memory()
 
         for image in range(num_images):
+            # The kill of the running image process frees the lock for a request that waits, and a process
+            # that starts after the last search of _kill_child_processes outlives the server
+            if self._shutting_down:
+                raise RuntimeError("The server is shutting down.")
 
             image_seed = (seed + image) % 2**32
 

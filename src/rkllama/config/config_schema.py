@@ -252,7 +252,7 @@ def create_rkllama_schema() -> ConfigSchema:
     model.float("default_mirostat_eta", 0.1, "Default Mirostat Eta for the model to use")
     model.integer("max_minutes_loaded_in_memory", 30, "Max minutes allowed to be load in memory a model without any activity/inference")
     model.integer("max_number_models_loaded_in_memory", 9, "Max number of RKLLM/GGUF models loaded at once, and number of NPU domains that they share (a large GGUF model can take several). Loading another one unloads the least recently used idle model, or waits while all are busy")
-    model.integer("max_seconds_waiting_worker_response", 300, "Max number of seconds waiting for a worker response in an inference, or for a free model slot while all loaded models are busy")
+    model.integer("max_seconds_waiting_worker_response", 300, "Max number of seconds waiting for a worker response in an inference, for a free model slot while all loaded models are busy, or for another image request")
     model.integer("max_days_prompt_cache", 1, "Max number of days to wait before delete unused prompt cache files")
     model.integer("prefill_drop_kill_min_tokens", 1000, "Min prompt tokens of an RKLLM text request whose client left before the first token for its worker to be killed (the prefill cannot be aborted); the next request loads the model again. 0 turns it off")
 
