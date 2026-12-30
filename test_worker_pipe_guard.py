@@ -45,6 +45,7 @@ def _install_fakes():
     callback_mod.global_text = []
     callback_mod.last_embeddings = []
     callback_mod.global_metrics = []
+    callback_mod.character_open = False
     callback_mod.utf8_decoder = types.SimpleNamespace(reset=lambda: None)
     sys.modules["rkllama.api.callback"] = callback_mod
 

@@ -369,6 +369,29 @@ def _reset_after_embedding(model_rkllm, name, prompt_tokens, last_embeddings):
                 f"{len(reset_tokens)} tokens, {int((time.monotonic() - started) * 1000)} ms")
 
 
+def _complete_open_character(model_rkllm, callback_module, name):
+    """Generate one token after a run that ended inside a character.
+
+    RKLLM runtime 1.3.1 keeps the first bytes of that character, also over rkllm_clear_kv_cache, and
+    the next run gives no text until one of its tokens holds whole characters by itself. There is one
+    try for each run, also if it fails."""
+    started = time.monotonic()
+    callback_module.run_error = None
+    try:
+        # The run before it can have filled the context
+        _warn_if_failed("rkllm_clear_kv_cache", model_rkllm.clear_cache(), name)
+        model_rkllm.run(RKLLMInferMode.RKLLM_INFER_GENERATE, RKLLMInputType.RKLLM_INPUT_TOKEN, ([0, 0], None),
+                        {"max_new_tokens": 1, "top_k": 1})
+        if callback_module.character_open:
+            reason = _run_failure_reason(model_rkllm, callback_module.run_error, "the extra run gave no whole character")
+            logger.warning(f"Model {name} still holds a part of a character, so the next answer can lose its start: {reason}")
+        else:
+            logger.info(f"Extra run of model {name} after an answer that ended inside a character: "
+                        f"{(time.monotonic() - started) * 1000:.0f} ms")
+    finally:
+        callback_module.character_open = False
+
+
 def _stop_rkllm_run(model_rkllm, thread_model, name):
     """Stop the run of ``thread_model`` and wait for its end, because two runs, or a run and a
     cache clear, must not use the runtime handle at the same time.
@@ -520,7 +543,10 @@ def run_rkllm_worker(name, task_queue, result_queue, model_path, model_dir, opti
         child_conn = task = None
 
         try:
-        
+            # Before the next task, so that the last run is never an embedding: see _needs_reset_after_embedding
+            if callback_module.character_open:
+                _complete_open_character(model_rkllm, callback_module, name)
+
             # The error handler below needs the pipe and the name also for a task with a wrong length
             child_conn, task, *fields = task_queue.get()
             inference_mode, model_input_type, model_input, options, *rest = fields
