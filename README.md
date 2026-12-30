@@ -488,6 +488,11 @@ Example directory structure for multimodal:
 
 5. Done! You are ready to test the OpenAI endpoint /v1/audio/speech to generate audio. You can add it to OpenWebUI in the Audio section for TTS.
 
+**Formats and speed** (for Piper and MMS-TTS):
+- The formats `mp3`, `opus`, `aac` and `flac` need the program `ffmpeg` on the server. The Docker image has it. On another host, install it with the package manager, for example `sudo apt install ffmpeg`. The pip package `ffmpeg` is not this program. Without the program, a request for one of these formats gets a 400. The formats `wav` and `pcm` do not need it.
+- Without `response_format`, a Piper voice answers `mp3`, so it needs `ffmpeg`. An MMS-TTS voice answers `wav`.
+- `speed` is a number from 0.25 to 4. A high speed can be weaker than asked, because each sound has a shortest length. In a test with the English MMS-TTS voice, speed 2 made the speech about 1.5 times faster, and speed 4 less than 2 times.
+
 **IMPORTANT**
 **For Piper**:
 - You must convert only your decoder (.rknn) for your specific platform (for example rk3588).

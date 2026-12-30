@@ -1918,11 +1918,12 @@ def get_generated_image(model_name, file_name):
     return send_file(file_path, as_attachment=True)
 
 
-def _speech_fields(data):
-    """The fields of a speech request for the handler. Null counts as missing. A missing response_format or
-    stream_format gets the default of OpenAI. Raises ApiError 400 for a value outside of the OpenAI API
-    (openapi.yaml, CreateSpeechRequest), and for an empty input, `sse` and a custom voice object, which
-    rkllama does not support."""
+def _speech_fields(data, model_name):
+    """The fields of a speech request for the handler. Null counts as missing. A missing response_format is
+    mp3 for a Piper voice, as in OpenAI, and wav for MMS-TTS, as in Ollama (server/speech.go). Raises
+    ApiError 400 for a value outside of the OpenAI API (openapi.yaml, CreateSpeechRequest), for an empty
+    input, `sse` and a custom voice object, which rkllama does not support, and for a format that needs
+    ffmpeg if the server does not have it."""
     def refuse(param, message):
         raise ApiError(400, message, type="invalid_request_error", param=param)
 
@@ -1934,9 +1935,17 @@ def _speech_fields(data):
         refuse("voice", "voice must be a string")
     response_format = data.get('response_format')
     if response_format is None:
-        response_format = "mp3"
+        from rkllama.api.tts import PIPER, check_tts_model_type
+        try:
+            response_format = "mp3" if check_tts_model_type(_model_dir(model_name)) == PIPER else "wav"
+        except FileNotFoundError:
+            # Not a voice. The load or the worker answers the error
+            response_format = "wav"
     if response_format not in ("mp3", "opus", "aac", "flac", "wav", "pcm"):
         refuse("response_format", "response_format must be one of mp3, opus, aac, flac, wav, pcm")
+    if response_format not in ("wav", "pcm") and not shutil.which("ffmpeg"):
+        refuse("response_format", f"response_format {_quote(response_format)} needs the program ffmpeg, "
+                                  "which the server does not have, use wav or pcm")
     speed = data.get('speed')
     if speed is not None and (type(speed) not in (int, float) or not 0.25 <= speed <= 4):
         refuse("speed", "speed must be a number from 0.25 to 4.0")
@@ -1966,7 +1975,7 @@ def generate_speech_openai():
         logger.debug(f"API OpenAI Generate Speech request data: {data}")
 
     _refuse_rkllm_and_gguf_model(data.get("model"), model_name, "speech")
-    fields = _speech_fields(data)
+    fields = _speech_fields(data, model_name)
 
     from rkllama.api.server_utils import load_and_begin_request_or_error
     load_and_begin_request_or_error(model_name)

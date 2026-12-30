@@ -1,10 +1,9 @@
 import numpy as np
 import os
+import re
 import soundfile as sf
 from rknnlite.api.rknn_lite import RKNNLite
 import configparser
-import torch
-import torch.nn as nn
 import json
 import io
 import logging
@@ -17,9 +16,9 @@ from .model_files import loaded_model, read_file
 logger = logging.getLogger("rkllama.audio.mms_tts")
 
 class MMSTTSModelRKNN:
-    """MMS-TTS with the encoder and the decoder on the NPU. pad_or_trim, preprocess_input and
-    middle_process follow rknn_model_zoo, examples/mms_tts/python/mms_tts.py. model_runtime maps the
-    path of each model file to its loaded model."""
+    """MMS-TTS with the encoder and the decoder on the NPU. The token ids and the attention follow
+    rknn_model_zoo, examples/mms_tts/python/mms_tts.py. model_runtime maps the path of each model file to
+    its loaded model."""
 
     def __init__(
         self,
@@ -71,92 +70,70 @@ class MMSTTSModelRKNN:
         
         return waveform
 
-    def pad_or_trim(self, token_id, attention_mask):
-        pad_len = self.max_length - len(token_id)
-        if pad_len <= 0:
-            token_id = token_id[:self.max_length]
-            attention_mask = attention_mask[:self.max_length]
+    def token_ids(self, text):
+        ids = [0]
+        for char in text.lower():
+            char = " " if char.isspace() else char
+            if char in self.vocab:
+                ids += [int(self.vocab[char]), 0]
+        return ids
 
-        if pad_len > 0:
-            token_id = token_id + [0] * pad_len
-            attention_mask = attention_mask + [0] * pad_len
+    def speak(self, text, speed):
+        """Returns the audio of the text as a list of arrays. Cuts a text in two (best_cut) if it does not
+        fit into the max_length ids of the encoder or into the max_length * 2 output frames of the
+        decoder."""
+        ids = self.token_ids(text)
+        if len(ids) == 1:
+            return []
+        if len(ids) <= self.max_length:
+            padding = [0] * (self.max_length - len(ids))
+            encoder_start = time.time()
+            log_duration, input_padding_mask, prior_means, prior_log_variances = self.run_encoder(
+                np.array([ids + padding]), np.array([[1] * len(ids) + padding]))
+            logger.debug(f"Encoder time: {(time.time() - encoder_start):.2f}s")
 
-        return token_id, attention_mask
+            max_frames = self.max_length * 2
+            durations = np.ceil(np.exp(log_duration) * input_padding_mask / speed).astype(int).ravel()
+            frames = durations.sum()
+            if frames <= max_frames:
+                attn = np.zeros((1, 1, max_frames, self.max_length), np.float32)
+                attn[0, 0, np.arange(frames), np.repeat(np.arange(self.max_length), durations)] = 1
+                output_padding_mask = (np.arange(max_frames) < frames).astype(np.float32)[None, None]
 
-    def preprocess_input(self, text):
-        """Characters that are not in the vocabulary, and the ids after max_length, are dropped
-        without a message. Each character needs two ids."""
-        text = list(text.lower())
-        input_id = []
-        for token in text:
-            if token not in self.vocab:
-                continue
-            input_id.append(0)
-            input_id.append(int(self.vocab[token]))
-        input_id.append(0)
-        attention_mask = [1] * len(input_id)
-
-        input_id, attention_mask = self.pad_or_trim(input_id, attention_mask)
-
-        input_ids_array = np.array(input_id)[None,...]
-        attention_mask_array = np.array(attention_mask)[None,...]
-
-        return input_ids_array, attention_mask_array
-
-    def middle_process(self, log_duration, input_padding_mask):
-        """Returns the attention, the padding mask of the output and the predicted number of output
-        frames. The two arrays hold max_length * 2 frames. If more are predicted, the end of the
-        speech is cut without a message."""
-        log_duration = torch.tensor(log_duration)
-        input_padding_mask = torch.tensor(input_padding_mask)
-        
-        speaking_rate = 1
-        length_scale = 1.0 / speaking_rate
-        duration = torch.ceil(torch.exp(log_duration) * input_padding_mask * length_scale)
-        predicted_lengths = torch.clamp_min(torch.sum(duration, [1, 2]), 1).long()
-
-        # Create a padding mask for the output lengths of shape (batch, 1, max_output_length)
-        predicted_lengths_max_real = predicted_lengths.max()
-        predicted_lengths_max = self.max_length * 2
-
-        indices = torch.arange(predicted_lengths_max, dtype=predicted_lengths.dtype)
-        output_padding_mask = indices.unsqueeze(0) < predicted_lengths.unsqueeze(1)
-        output_padding_mask = output_padding_mask.unsqueeze(1).to(input_padding_mask.dtype)
-
-        # Reconstruct an attention tensor of shape (batch, 1, out_length, in_length)
-        attn_mask = torch.unsqueeze(input_padding_mask, 2) * torch.unsqueeze(output_padding_mask, -1)
-        batch_size, _, output_length, input_length = attn_mask.shape
-        cum_duration = torch.cumsum(duration, -1).view(batch_size * input_length, 1)
-        indices = torch.arange(output_length, dtype=duration.dtype)
-        valid_indices = indices.unsqueeze(0) < cum_duration
-        valid_indices = valid_indices.to(attn_mask.dtype).view(batch_size, input_length, output_length)
-        padded_indices = valid_indices - nn.functional.pad(valid_indices, [0, 0, 1, 0, 0, 0])[:, :-1]
-        attn = padded_indices.unsqueeze(1).transpose(2, 3) * attn_mask
-
-        attn = attn.numpy()
-        output_padding_mask = output_padding_mask.numpy()
-        
-        return attn, output_padding_mask, predicted_lengths_max_real
+                decoder_start = time.time()
+                waveform = self.run_decoder(attn, output_padding_mask, prior_means, prior_log_variances)
+                logger.debug(f"Decoder time: {(time.time() - decoder_start):.2f}s")
+                # 256 audio samples for each output frame: the product of the default upsample_rates in
+                # VitsConfig of transformers
+                # A copy, so that the next run cannot change it if the runtime uses its buffer again
+                return [np.array(waveform[0][:frames * 256])]
+        cut = best_cut(text)
+        parts = [part for part in (text[:cut], text[cut:]) if part.strip()]
+        return [audio for part in parts for audio in self.speak(part, speed)]
 
     def generate_speech(self, input,voice = None,response_format = None,stream_format = None,speed = None) -> tuple[bytes, str]:
-        """Returns WAV bytes and their media type. Only input has an effect: voice, response_format,
-        stream_format and speed are not used."""
-    
-        input_ids_array, attention_mask_array = self.preprocess_input(input)
+        """Returns the audio bytes and their media type. response_format is required, although its
+        default is None. speed is the speaking_rate of VitsModel in transformers: each id gets at least
+        one frame, so a high speed is weaker than asked. voice and stream_format are not used."""
+        dropped = sum(char.isalnum() and char not in self.vocab for char in input.lower())
+        if dropped:
+            logger.warning(f"{dropped} letters or digits of the text are not in the vocabulary of the model and are not spoken")
 
-        encoder_start = time.time()
-        log_duration, input_padding_mask, prior_means, prior_log_variances = self.run_encoder(input_ids_array, attention_mask_array)
-        logger.debug(f"Encoder time: {(time.time() - encoder_start):.2f}s")
-
-        attn, output_padding_mask, predicted_lengths_max_real = self.middle_process(log_duration, input_padding_mask)
-
-        decoder_start = time.time()
-        waveform = self.run_decoder(attn, output_padding_mask, prior_means, prior_log_variances)
-        logger.debug(f"Decoder time: {(time.time() - decoder_start):.2f}s")
+        pieces = self.speak(input, speed or 1)
+        if not pieces:
+            raise ValueError("No character of the text is in the vocabulary of the model")
 
         wav_data = io.BytesIO()
-        # 256 audio samples for each output frame: the product of the default upsample_rates in
-        # VitsConfig of transformers
-        sf.write(file=wav_data, data=np.array(waveform[0][:predicted_lengths_max_real * 256]), samplerate=16000, format="WAV")
+        sf.write(file=wav_data, data=np.concatenate(pieces), samplerate=16000, format="WAV")
 
-        return convert_wav_to_bytes(wav_data, "wav")
+        return convert_wav_to_bytes(wav_data, response_format)
+
+
+def best_cut(text):
+    """The end of a sentence or of a line, else the end of a space, else the middle. If there are more, the
+    one next to the middle of the text."""
+    for pattern in (r"[.!?\u2026]\s+|[\u3002\uff01\uff1f\n]", r"\s+", ""):
+        cuts = [match.end() for match in re.finditer(pattern, text) if 0 < match.end() < len(text)]
+        if cuts:
+            return min(cuts, key=lambda cut: abs(cut - len(text) // 2))
+    raise ValueError("One character of the text does not fit into the model")
