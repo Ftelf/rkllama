@@ -345,7 +345,6 @@ def test_a_failing_stop_sequence_does_not_break_the_next_request(env, caplog):
 def _load_real_callback(monkeypatch):
     """callback.py uses numpy only for embeddings, so an empty module is enough if numpy is not
     installed."""
-    monkeypatch.setitem(sys.modules, "rkllama.api.variables", types.ModuleType("rkllama.api.variables"))
     if importlib.util.find_spec("numpy") is None:
         monkeypatch.setitem(sys.modules, "numpy", types.ModuleType("numpy"))
     spec = importlib.util.spec_from_file_location("rkllama.api.callback", str(SRC / "rkllama" / "api" / "callback.py"))

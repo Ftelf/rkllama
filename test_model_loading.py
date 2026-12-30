@@ -45,8 +45,9 @@ def _use_fake_workers(env, monkeypatch, created, load_seconds=0.0, outcomes=None
             self.worker_model_info = types.SimpleNamespace(
                 model=model_name, size=size, base_domain_id=[base_domain_id], last_call=datetime.now())
 
-        def create_worker_process(self, *args, **kwargs):
+        def create_worker_process(self, base_domain_ids, model_path, model_dir, options=None):
             created.append(self)
+            self.load_arguments = (model_path, model_dir, options)
             time.sleep(load_seconds)
             outcome = outcomes.pop(0) if outcomes else True
             if isinstance(outcome, BaseException):
@@ -481,6 +482,7 @@ def test_acquire_loads_a_model_that_is_not_loaded_and_marks_it_busy(env, monkeyp
 
     assert env.manager.load_and_begin_request("m", {"num_ctx": "4096"}) is None
     assert calls == [("m", {"num_ctx": "4096"})], "the request options did not reach the loader"
+    assert created[0].load_arguments == ("m.rkllm", "dir", {"num_ctx": "4096"})
     assert "m" in env.manager.workers and env.manager.is_busy("m")
 
 
@@ -508,30 +510,19 @@ def test_acquired_model_cannot_be_unloaded_before_its_request_starts(env, monkey
     """The busy mark comes before the load. So a load of another model, which needs the same single
     domain, cannot unload the new model before its request uses it."""
     _limit_models(env, monkeypatch, 1)
-    created = []
-    _use_fake_workers(env, monkeypatch, created)
-    monkeypatch.setattr(env.manager, "_domain_wait_timeout", lambda: 0.5)
-    loaded = threading.Event()
+    _use_fake_workers(env, monkeypatch, [])
+    monkeypatch.setattr(env.manager, "_domain_wait_timeout", lambda: 0)
+    monkeypatch.setattr(env.manager, "_stop_worker_locked", lambda *args, **kwargs: None)
 
     def loader(model_name, options):
         env.manager.add_worker(model_name, f"{model_name}.rkllm", "dir")
-        loaded.set()
-        time.sleep(0.2)  # the other load comes in this time
-        return None
+        with pytest.raises(env.worker_mod.ModelSlotsBusy):
+            env.manager.add_worker("b", "b.rkllm", "dir")
 
     env.manager.set_model_loader(loader)
-    outcome = {}
-    acquirer = threading.Thread(target=lambda: outcome.setdefault("a", env.manager.load_and_begin_request("a")), daemon=True)
-    acquirer.start()
-    assert loaded.wait(5)
-    competitor, competitor_outcome = _start_load(env, "b")
-
-    acquirer.join(5)
-    competitor.join(5)
-    assert outcome == {"a": None}, outcome
+    assert env.manager.load_and_begin_request("a") is None
     assert env.manager.is_busy("a"), "the acquired model is not busy"
     assert set(env.manager.workers) == {"a"}, "the fresh model was unloaded before its request started"
-    assert isinstance(competitor_outcome.get("error"), env.worker_mod.ModelSlotsBusy), competitor_outcome
 
 
 def _call_in_thread(call):

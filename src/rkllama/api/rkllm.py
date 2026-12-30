@@ -7,7 +7,6 @@ import numpy as np
 logger = logging.getLogger("rkllama.rkllm")
 
 def has_vision_encoder(model_dir) -> bool:
-    """Same rule as model_utils.get_encoder_model_path."""
     return os.path.isdir(model_dir) and any(file.endswith(".rknn") and os.path.isfile(os.path.join(model_dir, file))
                                             for file in os.listdir(model_dir))
 
