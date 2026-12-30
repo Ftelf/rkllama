@@ -89,8 +89,11 @@ class WhisperSTTModelRKNN:
 
         self.n_mel = encoder_runtime.get_tensor_attr(0, is_output=False).dims[1]
 
-        # Input 1 is a past in the NHWC order of the runtime: batch, past length, size of a head, heads
-        self.max_past = decoder_with_past_runtime.get_tensor_attr(1, is_output=False).dims[1]
+        # Read before the first run of the loaded model, because after a run the runtime may report the length
+        # of the last past. Input 1 is a past in its NHWC order: batch, past length, size of a head, heads
+        if not hasattr(self.decoder_with_past_rknn, "max_past"):
+            self.decoder_with_past_rknn.max_past = decoder_with_past_runtime.get_tensor_attr(1, is_output=False).dims[1]
+        self.max_past = self.decoder_with_past_rknn.max_past
 
 
 

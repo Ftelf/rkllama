@@ -35,12 +35,13 @@ class FakeModel:
 
     def __init__(self, past):
         self.past, self.pieces = past, []
+        self.past_dims = [1, past, 64, 8]
         self.encoder = self._runtime(self.encode, [(b"mel", [1, 80, 3000])], [b"hidden"])
         self.decoder = self._runtime(self.decode, [(b"input_ids", [1, 5]), (b"encoder_hidden_states", [1, 1500, 8])],
                                      [b"logits", b"present.0.decoder.key", b"present.0.encoder.key"])
         self.decoder_with_past = self._runtime(
             self.decode_with_past,
-            [(b"input_ids", [1, 1]), (b"past_key_values.0.decoder.key", [1, past, 64, 8]),
+            [(b"input_ids", [1, 1]), (b"past_key_values.0.decoder.key", self.past_dims),
              (b"past_key_values.0.encoder.key", [1, 1500, 64, 8])],
             [b"logits", b"present.0.decoder.key"])
 
@@ -73,6 +74,8 @@ class FakeModel:
 
     def decode_with_past(self, inputs, data_format):
         length = inputs[1].shape[1]
+        # The worst case: the runtime reports the last past and not the longest one
+        self.past_dims[1] = length
         # The runtime refuses a longer past and returns None
         return [self._logits(1), np.zeros((1, 8, length + 1, 64))] if length <= self.past else None
 
@@ -97,8 +100,8 @@ def transcribe(monkeypatch, tmp_path):
     spec.loader.exec_module(module)
     (tmp_path / "whisper.ini").write_text(f"[DEFAULT]\nSAMPLE_RATE = {RATE}\nEOS_TOKEN_ID = {END}\n")
 
-    def run(samples, past=64, instructions=INSTRUCTIONS):
-        fake.model = FakeModel(past)
+    def run(samples, past=64, instructions=INSTRUCTIONS, model=None):
+        fake.model = model or FakeModel(past)
         tokens = module.WhisperSTTModelRKNN({}, str(tmp_path)).transcribe(instructions, samples)
         return tokens, fake.model.pieces
 
@@ -170,6 +173,14 @@ def test_the_token_limit_is_the_past_length_and_not_the_size_of_a_head(transcrib
     tokens, pieces = transcribe(audio_of(30, even_words(30, 100)), past=128)
     assert tokens == list(range(1, 101))
     assert len(pieces) == 1
+
+
+def test_a_request_after_a_short_one_has_the_full_token_limit(transcribe):
+    model = FakeModel(past=64)
+    assert transcribe(audio_of(3, [(1, 7)]), model=model)[0] == [7]
+    tokens, pieces = transcribe(audio_of(30, even_words(30, 62)), model=model)
+    assert tokens == list(range(1, 63))
+    assert len(pieces) == 2
 
 
 @pytest.mark.parametrize("seconds, words, longest, count", [
