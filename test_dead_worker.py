@@ -50,7 +50,7 @@ def _real_worker(name, process):
     return types.SimpleNamespace(
         process=process, task_queue=SPAWN.Queue(),
         pipe_closed_without_result=False,
-        worker_model_info=types.SimpleNamespace(model=name, last_call=None, expires_at=None))
+        worker_model_info=types.SimpleNamespace(model=name, base_domain_id=[1], last_call=None, expires_at=None))
 
 
 class _FakeProcess:

@@ -19,10 +19,10 @@ class _FakeRKNNLite:
         pass
 
     def load_rknn(self, path):
-        pass
+        return 0
 
     def init_runtime(self):
-        pass
+        return 0
 
     def release(self):
         pass

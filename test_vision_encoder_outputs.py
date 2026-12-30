@@ -8,46 +8,46 @@ import pytest
 
 from test_model_loading import env, _loaded  # noqa: F401
 from test_prefill_drop_kill import MODEL, call
+from test_rknn_import_order import _FakeRKNNLite
 from test_stream_timeout import ROUTES, sm  # noqa: F401
+from test_worker_pipe_guard import _install_fakes
 
 SIZE = 3
 
 
 @pytest.fixture
-def encode(monkeypatch):
-    """Calls the real run_vision_encoder with one image for each item of ``results``. The fake encoder
-    finds the item by the pixels of the image."""
+def vision(monkeypatch):
+    """The real rknnlite.py with fake packages. The value of each pixel is the number in the image source."""
     np = pytest.importorskip("numpy")
+    _install_fakes()
 
-    def run(results):
-        class FakeRKNNLite:
-            def __init__(self, verbose=False):
-                pass
-
-            def load_rknn(self, path):
-                return 0
-
-            def init_runtime(self):
-                return 0
-
-            def inference(self, inputs, data_type, data_format):
-                return results[int(inputs[0].flat[0])]
-
-            def release(self):
-                pass
-
+    def load(runtime_class):
         for name, attrs in {"cv2": {}, "rknnlite": {}, "rknnlite.api": {},
-                            "rknnlite.api.rknn_lite": {"RKNNLite": FakeRKNNLite}}.items():
+                            "rknnlite.api.rknn_lite": {"RKNNLite": runtime_class}}.items():
             module = types.ModuleType(name)
             module.__dict__.update(attrs)
             monkeypatch.setitem(sys.modules, name, module)
         path = Path(__file__).parent / "src" / "rkllama" / "api" / "rknnlite.py"
-        spec = importlib.util.spec_from_file_location("rknnlite_under_test", path)
+        spec = importlib.util.spec_from_file_location("rkllama.api.rknnlite_under_test", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         monkeypatch.setattr(module, "prepare_image", lambda source, width, height: (
             np.full((1, height, width, 3), int(source), np.float32)))
-        return module.run_vision_encoder("encoder.rknn", [str(i) for i in range(len(results))], 8, 8)
+        return module
+
+    return load
+
+
+@pytest.fixture
+def encode(vision):
+    """Calls the real run_vision_encoder with one image for each item of ``results``. The fake encoder
+    finds the item by the pixels of the image."""
+    def run(results):
+        class Encoder(_FakeRKNNLite):
+            def inference(self, inputs, data_type, data_format):
+                return results[int(inputs[0].flat[0])]
+
+        return vision(Encoder).run_vision_encoder("encoder.rknn", [str(i) for i in range(len(results))], 8, 8)
 
     return run
 

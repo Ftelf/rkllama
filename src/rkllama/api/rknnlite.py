@@ -6,6 +6,8 @@ import requests
 from rknnlite.api.rknn_lite import RKNNLite    
 import os
 
+from .rknn_load import load_rknn_file
+
 logger = logging.getLogger("rkllama.rknnlite")
 
 
@@ -20,17 +22,21 @@ def run_vision_encoder(model_encoder_path, images_source, image_width, image_hei
     prepared_images = [prepare_image(image_source, image_width, image_height) for image_source in images_source]
 
     vision_encoder = RKNNLite(verbose=False)
-    vision_encoder.load_rknn(model_encoder_path)
-    vision_encoder.init_runtime()
-
-    image_embeddings = [np.concatenate(vision_encoder.inference(inputs=[img.astype(np.float32)], data_type="float32", data_format="nhwc"), axis=-1) for img in prepared_images]
+    try:
+        load_rknn_file(vision_encoder, model_encoder_path)
+        image_embeddings = []
+        for img in prepared_images:
+            outputs = vision_encoder.inference(inputs=[img.astype(np.float32)], data_type="float32", data_format="nhwc")
+            if outputs is None:
+                raise RuntimeError(f"The vision encoder {model_encoder_path} gave no output")
+            image_embeddings.append(np.concatenate(outputs, axis=-1))
+    finally:
+        vision_encoder.release()
     logger.debug(f"Image embeddings shapes: {[emb.shape for emb in image_embeddings]}")
 
     np_float32_image_embeddings = [emb.astype(np.float32) for emb in image_embeddings]
     concatenated_image_embeddings = np.concatenate(np_float32_image_embeddings, axis=0)
     logger.debug(f"Concatenated image embeddings shape: {concatenated_image_embeddings.shape}")
-
-    vision_encoder.release()
 
     return concatenated_image_embeddings
 
