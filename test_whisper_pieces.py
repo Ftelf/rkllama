@@ -2,6 +2,8 @@
 are stubs, because they are missing off-device. In the fake audio, a sample above zero is a word. The fake
 encoder passes the audio on, and the fake decoders write the words that are in it."""
 import importlib.util
+import itertools
+import logging
 import types
 
 import pytest
@@ -13,6 +15,8 @@ np = pytest.importorskip("numpy")
 
 RATE = 16000
 END = 1000
+# The model writes this word again and again
+LOOP = 999
 INSTRUCTIONS = [900, 901, 902]
 # A model that never ends must fail the test and not hang it
 MOST_PIECES = 30
@@ -63,7 +67,8 @@ class FakeModel:
 
     def decode(self, inputs, data_format):
         heard = inputs[1][0]
-        self.words = iter([int(sample * 1024) for sample in heard[heard > 0]])
+        words = [int(sample * 1024) for sample in heard[heard > 0]]
+        self.words = itertools.repeat(LOOP) if LOOP in words else iter(words)
         return [self._logits(5), np.zeros((1, 8, 5, 64)), np.zeros((1, 8, 1500, 64))]
 
     def decode_with_past(self, inputs, data_format):
@@ -147,3 +152,50 @@ def test_a_silent_piece_goes_to_the_model_and_adds_no_text(transcribe):
 def test_a_nan_sample_is_0_and_a_loud_sample_keeps_its_sign(transcribe):
     samples = np.array([np.nan, 1.0, -1.0, 1.5, np.inf, -np.inf, -0.25], dtype=np.float32)
     assert transcribe(samples)[1][0].tolist() == [0, 1, -1, 1, 1, -1, -0.25]
+
+
+def even_words(seconds, count):
+    return [((number + 0.5) * seconds / count, number + 1) for number in range(count)]
+
+
+@pytest.mark.parametrize("instructions, most", [([900, 901, 902], 62), ([900, 901], 63)])
+def test_the_past_of_the_decoder_holds_the_instructions_too(transcribe, instructions, most):
+    for count, runs in ((most, 1), (most + 1, 3)):
+        tokens, pieces = transcribe(audio_of(30, even_words(30, count)), past=64, instructions=instructions)
+        assert tokens == list(range(1, count + 1))
+        assert len(pieces) == runs
+
+
+def test_the_token_limit_is_the_past_length_and_not_the_size_of_a_head(transcribe):
+    tokens, pieces = transcribe(audio_of(30, even_words(30, 100)), past=128)
+    assert tokens == list(range(1, 101))
+    assert len(pieces) == 1
+
+
+@pytest.mark.parametrize("seconds, words, longest, count", [
+    pytest.param(30, even_words(30, 100), 15, 2, id="one-piece"),
+    pytest.param(70, even_words(20, 80), 15, 5, id="the-rest-keeps-the-shorter-length"),
+    pytest.param(12, even_words(12, 80), 7.5, 2, id="a-short-file-is-not-decoded-twice"),
+])
+def test_audio_with_too_many_tokens_is_cut_again(transcribe, caplog, seconds, words, longest, count):
+    samples = audio_of(seconds, words)
+    tokens, (failed, *pieces) = transcribe(samples)
+    assert tokens == [token for _, token in words]
+    assert len(failed) > longest * RATE
+    assert len(pieces) == count and max(lengths(pieces)) <= longest * RATE
+    assert np.array_equal(np.concatenate(pieces), samples)
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize("seconds, words, expected, end", [
+    pytest.param(40, [(1, LOOP), (35, 5)], [351200, 239200, 119200, 59200, 321600, 259200], "3.70", id="long-file"),
+    pytest.param(4, [(0.5, LOOP), (3.5, 5)], [64000, 46200, 17800], "2.89", id="search-range-of-a-short-piece"),
+    pytest.param(3, [(0.5, LOOP)], [48000], "3.00", id="short-file"),
+])
+def test_a_model_that_never_ends_keeps_the_text_of_the_shortest_piece(transcribe, caplog, seconds, words, expected, end):
+    caplog.set_level(logging.WARNING)
+    tokens, pieces = transcribe(audio_of(seconds, words))
+    assert tokens == [LOOP] * 63 + [token for _, token in words[1:]]
+    assert lengths(pieces) == expected
+    assert [record.getMessage() for record in caplog.records] == [
+        f"The audio from 0.00s to {end}s reached the token limit of the model, so its text can be incomplete"]

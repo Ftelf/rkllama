@@ -1,4 +1,5 @@
 import numpy as np
+import itertools
 import logging
 import os
 import whisper
@@ -13,20 +14,21 @@ from .model_files import loaded_model
 
 logger = logging.getLogger("rkllama.audio.whisper")
 
-# The window of Whisper
-PIECE_SECONDS = 30
+# The first length is the window of Whisper. The others are for audio with too many tokens for the decoder
+PIECE_SECONDS = (30, 15, 7.5, 3.75)
 
 
 def piece_length(samples, sample_rate, max_seconds):
     """The length of the first piece of samples, by the rule of Ollama (mlxrunner/model/audio/audio.go,
-    Split): the fewest pieces of at most max_seconds, each cut at the quietest point near an even share."""
+    Split): the fewest pieces of at most max_seconds, each cut at the quietest point near an even share.
+    Ollama always looks 2 seconds to each side, here it is less for a max_seconds under 8."""
     longest = int(max_seconds * sample_rate)
     pieces = -(-len(samples) // longest)
     if pieces <= 1:
         return len(samples)
 
     share = len(samples) // pieces
-    span = 2 * sample_rate
+    span = min(2 * sample_rate, longest // 4)
     # The rest must fit into the other pieces
     low = max(share - span, len(samples) - (pieces - 1) * longest)
     high = min(share + span, longest)
@@ -68,7 +70,7 @@ class WhisperSTTModelRKNN:
 
     def load_inputs_outputs_from_rknn_models(self):
         """Set the tensor names of both decoders, n_mel (the mel bins that the encoder takes) and
-        max_tokens, the limit of the token loop in transcribe."""
+        max_past, the longest past that the decoder with past accepts."""
 
         encoder_runtime = self.encoder_rknn.rknn_runtime
         n_input_encoder, n_output_encoder = encoder_runtime.get_in_out_num()
@@ -87,7 +89,8 @@ class WhisperSTTModelRKNN:
 
         self.n_mel = encoder_runtime.get_tensor_attr(0, is_output=False).dims[1]
 
-        self.max_tokens = decoder_with_past_runtime.get_tensor_attr(1, is_output=False).dims[2]
+        # Input 1 is a past in the NHWC order of the runtime: batch, past length, size of a head, heads
+        self.max_past = decoder_with_past_runtime.get_tensor_attr(1, is_output=False).dims[1]
 
 
 
@@ -153,9 +156,10 @@ class WhisperSTTModelRKNN:
         
 
     def transcribe(self, instructions, wav_file):
-        """Returns the text of wav_file, the content of an audio file. The loop ends after max_tokens
-        tokens without a message, but the past holds the instructions too, so it can get longer than the
-        decoder with past accepts before that."""
+        """Returns the text of wav_file, the content of an audio file. If a piece reaches max_past before
+        the end token, the audio from the start of that piece is cut into shorter pieces. If the piece is
+        already too short for that, its text stays, with a warning, and the next piece can be long again,
+        because such a piece is usually a model that repeats itself, and not fast speech."""
 
         sample_rate = int(self.configuration["DEFAULT"]["SAMPLE_RATE"])
         # One NaN sample makes the complete mel spectrogram of its piece NaN
@@ -163,8 +167,9 @@ class WhisperSTTModelRKNN:
 
         all_tokens = []
         start = 0
+        max_seconds = PIECE_SECONDS[0]
         while start < len(samples):
-            end = start + piece_length(samples[start:], sample_rate, PIECE_SECONDS)
+            end = start + piece_length(samples[start:], sample_rate, max_seconds)
             logger.debug(f"Piece from {start / sample_rate:.2f}s to {end / sample_rate:.2f}s")
 
             audio = whisper.pad_or_trim(samples[start:end])
@@ -178,7 +183,8 @@ class WhisperSTTModelRKNN:
             logits, past = self.init_past(instructions, self.decoder_rknn, hidden_states)
 
             tokens = []
-            for step in range(self.max_tokens):
+            at_limit = False
+            for step in itertools.count():
                 logger.debug(f"Current loop by decoder with past ={step}")
                 
                 next_token = int(np.argmax(logits[0, -1]))
@@ -189,6 +195,11 @@ class WhisperSTTModelRKNN:
                     break
 
                 tokens.append(next_token)
+
+                # The next run would get a past of the instructions and of all tokens before next_token
+                at_limit = len(instructions) + step > self.max_past
+                if at_limit:
+                    break
 
                 input_ids = np.array([[next_token]], dtype=np.int64)
                 inputs = {"input_ids": input_ids}
@@ -221,6 +232,14 @@ class WhisperSTTModelRKNN:
                 
 
                 past = ordered_past_rknn
+
+            if at_limit:
+                shorter = [seconds for seconds in PIECE_SECONDS if seconds * sample_rate < end - start]
+                if shorter:
+                    max_seconds = shorter[0]
+                    continue
+                logger.warning(f"The audio from {start / sample_rate:.2f}s to {end / sample_rate:.2f}s reached the token limit of the model, so its text can be incomplete")
+                max_seconds = PIECE_SECONDS[0]
 
             all_tokens.extend(tokens)
             start = end
