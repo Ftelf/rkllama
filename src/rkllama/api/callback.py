@@ -14,10 +14,13 @@ global_text = []
 utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 last_embeddings = []
 global_metrics = []
+# Set by a token that gives only a part of a character. The next whole text clears it, and so does the
+# worker after its one extra run
+character_open = False
 
 
 def callback_impl(result, userdata, status):
-    global run_error, global_text, last_embeddings, global_metrics
+    global run_error, global_text, last_embeddings, global_metrics, character_open
 
     try:
         if status == LLMCallState.RKLLM_RUN_FINISH:
@@ -35,8 +38,11 @@ def callback_impl(result, userdata, status):
         elif status == LLMCallState.RKLLM_RUN_ERROR:
             run_error = "The RKLLM runtime reported an error for this run (RKLLM_RUN_ERROR)."
             logger.error("The RKLLM runtime reported an error for the current run (RKLLM_RUN_ERROR)")
+        elif status == LLMCallState.RKLLM_RUN_WAITING:
+            character_open = True
         elif status == LLMCallState.RKLLM_RUN_NORMAL:
             if result:
+                character_open = False
                 text = utf8_decoder.decode(result.contents.text or b"")
                 if text:
                     global_text.append(text)
