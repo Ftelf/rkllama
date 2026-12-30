@@ -105,6 +105,17 @@ def test_valid_images_reach_the_encoder_without_line_breaks(ask):  # noqa: F811
     assert ask.prompt(COMPLETIONS, {"prompt": "a", "images": parts})[2] == sent
 
 
+def test_the_last_user_message_gets_one_mark_for_each_image(ask):  # noqa: F811
+    for images in (1, 2):
+        chat = [{"role": "user", "content": "A"}, {"role": "assistant", "content": "B"}]
+        data, parts = ["QUJD"] * images, [_image(PNG)] * images
+        prompt = "<user>A<assistant>B<user>" + "<image>" * images + "a"
+        for path, message in ((CHAT, {"content": "a", "images": data}), (V1, {"content": [TEXT, *parts]})):
+            assert ask.prompt(path, {"messages": [*chat, {"role": "user", **message}]})[0] == prompt, (path, images)
+        for path, sent in ((GENERATE, data), (COMPLETIONS, parts)):
+            assert ask.prompt(path, {"prompt": "a", "images": sent})[0] == "<user>" + "<image>" * images + "a", (path, images)
+
+
 def test_other_parts_of_an_rkllm_chat_never_reach_the_encoder(ask):  # noqa: F811
     others = [{"type": kind, kind: {"url": URL, "data": URL}} for kind in ("input_audio", "input_video", "video_url", "x")]
     assert ask.prompt(V1, _message([TEXT, *others, _image(PNG)]))[2] == [PNG]

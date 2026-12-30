@@ -122,8 +122,8 @@ def vision_model(env, monkeypatch, tmp_path):  # noqa: F811
 def test_a_matching_token_count_runs_the_model(vision_model, shape, images):
     embedding = vision_model.embed(*shape)
     conn = vision_model.manager.multimodal(MODEL, "q", ["QUJD"] * images, None, {})
-    model_input = next(task[4] for task in vision_model.queue.items if task[1] == "INFERENCE")
-    assert model_input[1] is embedding
+    assert [task[1] for task in vision_model.queue.items] == ["INFERENCE", "CLEAR_CACHE"]
+    assert vision_model.queue.items[0][4][1] is embedding
     conn.close()
 
 

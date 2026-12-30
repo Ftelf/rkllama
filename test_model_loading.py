@@ -389,7 +389,7 @@ def test_inference_pipe_keeps_model_busy_until_closed(env, monkeypatch):
 
     conn = env.manager.inference("m", [1, 2, 3], None, {})
     assert env.manager.is_busy("m"), "a running inference does not mark the model busy"
-    assert env.manager.workers["m"].task_queue.items, "the task never reached the worker queue"
+    assert [task[1] for task in env.manager.workers["m"].task_queue.items] == ["INFERENCE", "CLEAR_CACHE"]
 
     conn.close()
     assert not env.manager.is_busy("m")
