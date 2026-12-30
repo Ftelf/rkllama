@@ -8,7 +8,6 @@ import numpy as np
 import onnxruntime
 import io
 from pydub import AudioSegment
-import uuid
 from piper.tashkeel import TashkeelDiacritizer
 from piper.phonemize_espeak import ESPEAK_DATA_DIR
 from piper import PiperVoice, SynthesisConfig, PiperConfig
@@ -29,14 +28,12 @@ class PhonemeAlignment:
 
 class PiperVoiceRKNN(PiperVoice):
     """PiperVoice of piper-tts with the encoder in ONNX on the CPU (session) and the decoder on the
-    NPU (session_rknn). model_path is the model folder."""
+    NPU (session_rknn)."""
 
     session: onnxruntime.InferenceSession
 
     session_rknn = RKNNLite
 
-    model_path = str
-    
     config: PiperConfig
 
     espeak_data_dir: Path = ESPEAK_DATA_DIR
@@ -46,10 +43,9 @@ class PiperVoiceRKNN(PiperVoice):
     tashkeel_diacritizier: Optional[TashkeelDiacritizer] = None
     taskeen_threshold: Optional[float] = 0.8
 
-    def __init__(self, *args, session_rknn, model_path, **kwargs):
+    def __init__(self, *args, session_rknn, **kwargs):
         super().__init__(*args, **kwargs)
         self.session_rknn = session_rknn
-        self.model_path = model_path
 
     @staticmethod
     def load(
@@ -76,7 +72,6 @@ class PiperVoiceRKNN(PiperVoice):
             config=PiperConfig.from_dict(config_dict),
             session=model_runtime[encoder],
             session_rknn=model_runtime[decoder],
-            model_path = model_path, 
             espeak_data_dir=Path(espeak_data_dir),
         )
 
@@ -273,37 +268,35 @@ class PiperVoiceRKNN(PiperVoice):
 
     def generate_speech(self, input,voice = None,response_format= None,stream_format= None,speed = None) -> tuple[bytes, str]:
         """Returns the audio bytes and their media type. response_format is required, although its
-        default is None. speed replaces the length_scale of the voice with 1 / speed. An unknown voice
-        gives the default speaker without a message. stream_format is not used."""
+        default is None. speed divides the length_scale of the voice. An unknown voice gives the default
+        speaker without a message. stream_format is not used."""
 
-        temp_output_path = f"{self.model_path}/{uuid.uuid4()}.wav"
+        wav_data = io.BytesIO()
 
-        with wave.open(temp_output_path, "wb") as wav_file:
+        with wave.open(wav_data, "wb") as wav_file:
 
             syn_config = SynthesisConfig()
 
             if speed:
-                syn_config.length_scale = 1 / speed
+                syn_config.length_scale = self.config.length_scale / speed
             if voice and voice in self.config.speaker_id_map:
                 syn_config.speaker_id = self.config.speaker_id_map.get(voice)  
 
             self.synthesize_wav(input, wav_file, syn_config=syn_config)
 
-            return convert_wav_to_bytes(temp_output_path, response_format) 
-            
+        return convert_wav_to_bytes(wav_data, response_format)
 
-def convert_wav_to_bytes(wav_path: str, output_format: str) -> tuple[bytes, str]:
-    """Returns the audio bytes and their media type, and deletes wav_path. Raises ValueError for an
-    unknown format, and then wav_path stays. pydub runs ffmpeg for each format except wav and pcm."""
+
+def convert_wav_to_bytes(wav_data: io.BytesIO, output_format: str) -> tuple[bytes, str]:
+    """Returns the audio bytes and their media type. Raises ValueError for an unknown format. pydub
+    runs ffmpeg for each format except wav and pcm."""
 
     output_format = output_format.lower()
     supported = {"mp3", "opus", "aac", "flac", "pcm", "wav"}
     if output_format not in supported:
         raise ValueError(f"Unsupported format: {output_format}")
 
-    audio = AudioSegment.from_wav(wav_path)
-    
-    os.remove(wav_path)
+    audio = AudioSegment.from_wav(wav_data)
 
     out_buffer = io.BytesIO()
 
