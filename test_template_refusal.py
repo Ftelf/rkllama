@@ -92,8 +92,10 @@ def test_a_refused_system_prompt_goes_in_front_of_the_next_message(ask, tmp_path
 def test_chats_with_different_system_prompts_have_different_cache_names(ask):  # noqa: F811
     use_template(ask, refuses_system("System role not supported"))
     for rest in ([USER], [ANSWER, USER]):
-        names = {ask.prompt(CHAT, {"messages": [{**SYSTEM, "content": text}] + rest})[1] for text in ("S", "T")}
-        assert len(names) == 2, rest
+        for stream in (False, True):
+            names = {ask.prompt(CHAT, {"messages": [{**SYSTEM, "content": text}] + rest, "stream": stream})[1]
+                     for text in ("S", "T")}
+            assert len(names) == 2, (rest, stream)
 
 
 @pytest.mark.parametrize("error_of, text, messages", [

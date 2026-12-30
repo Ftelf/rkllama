@@ -148,10 +148,10 @@ def test_the_vision_encoder_wait_ends_at_once_when_its_worker_is_dead(dead_tts, 
     monkeypatch.setattr(dead_tts.manager, "is_memory_available_for_model", lambda size: True)
 
     started = time.monotonic()
-    result = dead_tts.manager.get_images_embed("tts", str(encoder), ["image"], 448, 448)
+    with pytest.raises(RuntimeError, match="failed the vision encoder task"):
+        dead_tts.manager.get_images_embed("tts", str(encoder), ["image"], 448, 448)
     waited = time.monotonic() - started
 
-    assert result is None
     # A wait that only times out does not set this flag, so this check does not depend on the time
     assert dead_tts.manager.workers["tts"].pipe_closed_without_result is True
     assert waited < 1, f"the vision encoder waited {waited:.1f}s for a worker that is already dead"
