@@ -2,11 +2,22 @@ import numpy as np
 import logging
 import cv2
 import base64
+import io
+from PIL import Image, ImageFile
 from rknnlite.api.rknn_lite import RKNNLite    
+
+import rkllama.config
 
 from .rknn_load import load_rknn_file
 
 logger = logging.getLogger("rkllama.rknnlite")
+
+# max_image_pixels replaces the pixel limit of Pillow, so a higher value of the key counts
+Image.MAX_IMAGE_PIXELS = None
+# Pillow reads only the size. With this, it also opens PNG files with damaged metadata, which OpenCV decodes
+ImageFile.LOAD_TRUNCATED_IMAGES = True
+# Pillow reads the size and OpenCV decodes. A TIFF, JPEG 2000 or PPM file can show each of them another size
+_FORMATS = ("JPEG", "PNG", "WEBP", "BMP")
 
 
 def run_vision_encoder(model_encoder_path, images_source, image_width, image_height):
@@ -39,24 +50,33 @@ def run_vision_encoder(model_encoder_path, images_source, image_width, image_hei
     return concatenated_image_embeddings
 
 
+class BadImage(ValueError):
+    """An image of a request that cannot be used. The text goes to the client, so it has no image data."""
+
+
 def load_image(source: str):
-    """Returns the image as an RGB array, or None if it cannot be decoded. source is base64 with or
-    without a "data:...;base64," prefix."""
-    img = None
-    
+    """Returns the image as an RGB array. source is base64 with or without a "data:...;base64," prefix.
+    Raises BadImage if it cannot be decoded, or if it has more pixels than max_image_pixels."""
+    data = base64.b64decode(source.split(",")[-1])
     try:
-        if "," in source:
-            source = source.split(",")[1]
-        img_data = base64.b64decode(source)
-        img_array = np.frombuffer(img_data, np.uint8)
-        img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+        with Image.open(io.BytesIO(data), formats=_FORMATS) as header:
+            width, height = header.size
+    # Pillow has no common class for a damaged header: a PNG chunk name that is not ASCII raises UnicodeDecodeError
     except Exception as e:
-        logger.error(f"Error loading from Base64: {e}")
-    
-    if img is not None:
-        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-        
-    return img
+        raise BadImage("Failed to load image") from e
+
+    limit = rkllama.config.get("model", "max_image_pixels")
+    if 0 < limit < width * height:
+        raise BadImage(f"The image has {width}x{height} pixels, more than the limit of {limit} "
+                       "(max_image_pixels in the section [model])")
+
+    try:
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    except cv2.error as e:
+        raise BadImage("Failed to load image") from e
+    if img is None:
+        raise BadImage("Failed to load image")
+    return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
 import cv2
 import numpy as np
@@ -64,17 +84,14 @@ import numpy as np
 
 def prepare_image(image_source, image_width, image_height) -> np.ndarray:
     """Returns a float32 array of shape (1, image_height, image_width, 3) in RGB, with values from 0 to
-    255. The image keeps its aspect ratio and is centered on black. Raises FileNotFoundError for each
-    source that load_image cannot decode."""
+    255. The image keeps its aspect ratio and is centered on black. Raises like load_image."""
     img = load_image(image_source)
-    if img is None:
-        raise FileNotFoundError(image_source)
 
     h, w = img.shape[:2]
 
     scale = min(image_width / w, image_height / h)
-    new_w = int(w * scale)
-    new_h = int(h * scale)
+    new_w = max(1, int(w * scale))
+    new_h = max(1, int(h * scale))
 
     if scale > 1:
         interp = cv2.INTER_CUBIC

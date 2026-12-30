@@ -17,7 +17,8 @@ from rkllama.config.config_schema import RKLLAMA_SCHEMA
 SYSTEM, USER, PROJECT = "app/system/rkllama.ini", "home/.config/rkllama/rkllama.ini", "app/rkllama.ini"
 WHOLE_NUMBERS = {"default_num_ctx", "default_max_new_tokens", "default_top_k", "default_mirostat",
                  "max_minutes_loaded_in_memory", "max_number_models_loaded_in_memory",
-                 "max_seconds_waiting_worker_response", "max_days_prompt_cache", "prefill_drop_kill_min_tokens"}
+                 "max_seconds_waiting_worker_response", "max_days_prompt_cache", "max_image_pixels",
+                 "prefill_drop_kill_min_tokens"}
 
 
 @pytest.fixture

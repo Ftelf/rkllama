@@ -46,6 +46,7 @@ def _exec_rknn_lite(module, imported):
 def _exec_vision_encoder(module, imported):
     importlib.import_module("rknnlite.api.rknn_lite")
     module.run_vision_encoder = lambda *args: "embeddings"
+    module.BadImage = type("BadImage", (ValueError,), {})
 
 
 def _exec_image_generator(module, imported):

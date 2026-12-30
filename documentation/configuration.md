@@ -65,6 +65,21 @@ If rkllama cannot convert a value to the type of its key, it keeps the value of 
 
 This rule also covers the numbers in the `[model]` section. The keys that start with `max_`, and `prefill_drop_kill_min_tokens`, `default_num_ctx`, `default_max_new_tokens`, `default_top_k` and `default_mirostat` are whole numbers. For these keys, `0.5`, `7.0` and `5m` are invalid.
 
+## Size of an Image in a Request
+
+The key `max_image_pixels` limits the pixels (width x height) of each image in a chat or generate request to an `.rkllm` vision model. The default is 89478485, the default of Pillow. A small file can contain a very large image, and the decoded image can fill the memory of the board.
+
+rkllama reads the size from the header of the image. An image above the limit gets **HTTP 400** and is not decoded. The message names the size, the limit and the key. An image with exactly the limit works.
+
+```ini
+[model]
+max_image_pixels = 25000000
+```
+
+As an environment variable, this is `RKLLAMA_MODEL_MAX_IMAGE_PIXELS=25000000`. Start the server again after a change. `0` turns the limit of rkllama off. The limits of OpenCV, which decodes the image, still count.
+
+The key has no effect on `.gguf` models.
+
 ## Web Pages that Use the API
 
 A browser sends the header `Origin` with a request that a web page makes to another host or port. rkllama checks this header before each route, with the rules of Ollama:
