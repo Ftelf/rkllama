@@ -1094,21 +1094,15 @@ def _quote(value):
 
 
 def _request_think(data):
-    """The `think` value of a request in Ollama's format: True, False, or None for the default of the
-    model (_thinking_setting). `enable_thinking` is a key of rkllama. If the request has it, also as
-    null, `think` is not read.
-
-    A level only turns thinking on. It becomes True, because the template of Qwen3.5-2B tests
-    `enable_thinking is true`, which is false for a string. Ollama also gives a template a boolean,
-    and the level in a second value (server/prompt.go, renderPrompt).
+    """The `think` value of a request in Ollama's format: True, False, a level, or None for the default
+    of the model (_thinking_setting). `enable_thinking` is a key of rkllama. If the request has it, also
+    as null, `think` is not read.
 
     Raises ApiError 400 for any other value, with the text that Ollama has for a string (api/types.go,
     ValidateLegacyThinking)."""
     value = data.get('enable_thinking', data.get('think'))
-    if value is None or isinstance(value, bool):
+    if value is None or isinstance(value, bool) or value in THINK_LEVELS:
         return value
-    if isinstance(value, str) and value in THINK_LEVELS:
-        return True
     raise ApiError(400, f'invalid think value: {_quote(value)} (must be "high", "medium", "low", "max", true, or false)',
                    type="invalid_request_error")
 
@@ -1201,8 +1195,8 @@ def _default_chat_template(model_name):
 
 
 def _thinking_capability(model_name):
-    """Whether the local chat template of a model contains `enable_thinking`, the only thinking switch
-    that rkllama passes to a template (EndpointHandler.prepare_prompt). None if there is no template to
+    """Whether the local chat template of a model contains `enable_thinking`, the variable that turns
+    thinking on or off in a template (EndpointHandler.prepare_prompt). None if there is no template to
     check (_default_chat_template)."""
     template = _default_chat_template(model_name)
     return None if template is None else THINKING_TEMPLATE_MARKER in template

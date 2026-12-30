@@ -159,14 +159,14 @@ def test_the_modelfile_sets_the_default_for_a_model_that_cannot_think_or_is_unkn
 
 @pytest.mark.parametrize("route, handler_name, path, body, extra, modelfile, expected", [
     (*ROUTES[0], {"think": False}, "True", False), (*ROUTES[0], {"think": True}, "False", True),
-    (*ROUTES[1], {"think": False}, "True", False), (*ROUTES[1], {"think": "high"}, "False", True),
-    (*ROUTES[2], {"reasoning_effort": "none"}, "True", False), (*ROUTES[2], {"reasoning_effort": "low"}, "False", True)],
+    (*ROUTES[1], {"think": False}, "True", False), (*ROUTES[1], {"think": "high"}, "False", "high"),
+    (*ROUTES[2], {"reasoning_effort": "none"}, "True", False), (*ROUTES[2], {"reasoning_effort": "low"}, "False", "low")],
     ids=["api-chat-false", "api-chat-true", "api-generate-false", "api-generate-level", "v1-none", "v1-effort"])
 def test_a_request_value_beats_the_modelfile(server, monkeypatch, tmp_path, route, handler_name, path, body, extra,
                                              modelfile, expected):
     _tokenizer(tmp_path, jinja=THINKING_TEMPLATE)
     assert _run(server, monkeypatch, tmp_path, route, handler_name, path, {**body, **extra},
-                modelfile=modelfile) is expected
+                modelfile=modelfile) == expected
 
 
 @pytest.mark.parametrize("route, handler_name, path, body", API_ROUTES, ids=API_IDS)

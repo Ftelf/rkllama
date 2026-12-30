@@ -1,4 +1,4 @@
-"""The thinking switch of a request, from its value to the `enable_thinking` of the handler.
+"""The thinking value of a request, on its way to the handler and to the chat template.
 
 As in Ollama for a model without thinking metadata, because rkllama has no such metadata: on /api,
 api/types.go, ValidateLegacyThinking; on /v1/chat/completions, openai/openai.go, FromChatRequest and
@@ -7,6 +7,8 @@ ThinkingFromReasoningEffort. If the value is not a string, the error text is tha
 import pytest
 
 from test_api_errors import _model_route_spied, assert_api_error, manager, server  # noqa: F401
+from test_chat_message_content import ask  # noqa: F401
+from test_template_refusal import use_template
 
 THINK_ERROR = 'invalid think value: {} (must be "high", "medium", "low", "max", true, or false)'
 REASONING_ERROR = ('invalid reasoning value: {} (must be "minimal", "low", "medium", "high", "xhigh", '
@@ -32,15 +34,36 @@ def _rejected(server, monkeypatch, route, handler_name, path, body):
     return info.value
 
 
+def _template_values(ask, path, body):  # noqa: F811
+    """The thinking variables of each render."""
+    renders = use_template(ask, lambda messages: None)
+    ask.prompt(path, body)
+    return [{name: kwargs[name] for name in ("enable_thinking", "reasoning_effort") if name in kwargs}
+            for _, kwargs in renders]
+
+
 @pytest.mark.parametrize("route, handler_name, path, body", ROUTES, ids=ROUTE_IDS)
-@pytest.mark.parametrize("think, expected", [(True, True), (False, False), ("low", True), ("medium", True),
-                                             ("high", True), ("max", True)],
+@pytest.mark.parametrize("think, expected", [
+    (True, {"enable_thinking": True}), (False, {"enable_thinking": False}),
+    *[(level, {"enable_thinking": True, "reasoning_effort": level}) for level in ("low", "medium", "high", "max")]],
                          ids=["true", "false", "low", "medium", "high", "max"])
-def test_a_valid_think_reaches_the_template_as_a_boolean(server, monkeypatch, route, handler_name, path, body,
-                                                         think, expected):
-    """The template of Qwen3.5-2B tests `enable_thinking is true`, which is false for a string."""
-    value = _run(server, monkeypatch, route, handler_name, path, {**body, "think": think})
-    assert value is expected
+def test_a_valid_think_reaches_the_template_as_a_boolean(ask, route, handler_name, path, body, think, expected):  # noqa: F811
+    """A level goes in a second variable (Ollama llm/llama_server.go, llamaServerChatTemplateKwargs). The
+    template of Qwen3.5-2B tests `enable_thinking is true`, which is false for a string."""
+    assert _template_values(ask, path, {**body, "think": think}) == [expected]
+    # With a system prompt, the first render only asks whether the template accepts the system role
+    assert _template_values(ask, path, {**body, "think": think, "system": "S"}) == [expected] * 2
+
+
+def test_the_template_gets_the_level_of_a_v1_effort_and_no_level_without_one(ask):  # noqa: F811
+    messages = {"messages": [{"role": "user", "content": "q"}]}
+    for extra, level in (({"reasoning_effort": "low"}, "low"), ({"reasoning_effort": "minimal"}, "low"),
+                         ({"reasoning_effort": "xhigh"}, "max"), ({"reasoning": {"effort": "high"}}, "high")):
+        assert _template_values(ask, V1[2], {**messages, **extra}) == \
+            [{"enable_thinking": True, "reasoning_effort": level}], extra
+    for path, body in ((V1[2], messages), (V1[2], {**messages, "reasoning_effort": "none"}),
+                       ("/api/chat", {**messages, "think": None}), ("/api/generate", {"prompt": "q"})):
+        assert _template_values(ask, path, body) == [{"enable_thinking": False}], (path, body)
 
 
 @pytest.mark.parametrize("route, handler_name, path, body", ROUTES, ids=ROUTE_IDS)
@@ -52,13 +75,13 @@ def test_no_think_keeps_the_modelfile_default(server, monkeypatch, route, handle
 
 @pytest.mark.parametrize("route, handler_name, path, body", ROUTES, ids=ROUTE_IDS)
 def test_rkllamas_enable_thinking_key_is_normalised_too(server, monkeypatch, route, handler_name, path, body):
-    assert _run(server, monkeypatch, route, handler_name, path, {**body, "enable_thinking": "high"}) is True
+    assert _run(server, monkeypatch, route, handler_name, path, {**body, "enable_thinking": "high"}) == "high"
     err = _rejected(server, monkeypatch, route, handler_name, path, {**body, "enable_thinking": "on"})
     assert err.message == THINK_ERROR.format('"on"')
 
 
 @pytest.mark.parametrize("route, handler_name, path, body", ROUTES, ids=ROUTE_IDS)
-@pytest.mark.parametrize("enable_thinking, think, expected", [(False, "high", False), ("high", False, True),
+@pytest.mark.parametrize("enable_thinking, think, expected", [(False, "high", False), ("high", False, "high"),
                                                              (True, "bogus", True)],
                          ids=["enable-false-wins", "enable-level-wins", "think-not-checked"])
 def test_enable_thinking_wins_over_think_when_both_are_sent(server, monkeypatch, route, handler_name, path, body,
@@ -66,7 +89,7 @@ def test_enable_thinking_wins_over_think_when_both_are_sent(server, monkeypatch,
     """`enable_thinking` is a key of rkllama, not of Ollama. Only the value that wins is checked."""
     value = _run(server, monkeypatch, route, handler_name, path,
                  {**body, "enable_thinking": enable_thinking, "think": think})
-    assert value is expected
+    assert value == expected
 
 
 @pytest.mark.parametrize("route, handler_name, path, body", ROUTES, ids=ROUTE_IDS)
@@ -102,19 +125,19 @@ V1 = ("chat_ollama", "ChatEndpointHandler", "/v1/chat/completions", {"messages":
 
 @pytest.mark.parametrize("extra, expected", [
     ({"reasoning_effort": "none"}, False),
-    ({"reasoning_effort": "minimal"}, True),
-    ({"reasoning_effort": "low"}, True),
-    ({"reasoning_effort": "medium"}, True),
-    ({"reasoning_effort": "high"}, True),
-    ({"reasoning_effort": "max"}, True),
-    ({"reasoning_effort": "xhigh"}, True),
-    ({"reasoning_effort": "ultra"}, True),
+    ({"reasoning_effort": "minimal"}, "low"),
+    ({"reasoning_effort": "low"}, "low"),
+    ({"reasoning_effort": "medium"}, "medium"),
+    ({"reasoning_effort": "high"}, "high"),
+    ({"reasoning_effort": "max"}, "max"),
+    ({"reasoning_effort": "xhigh"}, "max"),
+    ({"reasoning_effort": "ultra"}, "max"),
     ({"reasoning": {"effort": "none"}}, False),
-    ({"reasoning": {"effort": "high"}}, True),
+    ({"reasoning": {"effort": "high"}}, "high"),
     ({"reasoning": {"effort": "none"}, "reasoning_effort": "high"}, False),
     ({"reasoning": {}, "reasoning_effort": "high"}, False),
     ({"reasoning_effort": ""}, False),
-    ({"reasoning": None, "reasoning_effort": "high"}, True),
+    ({"reasoning": None, "reasoning_effort": "high"}, "high"),
     ({"reasoning": None}, False),
     ({"reasoning": {"effort": None}}, False),
     ({}, False),
@@ -128,7 +151,7 @@ def test_v1_reasoning_effort_maps_to_think_as_ollama_does(server, monkeypatch, e
     check that. The other False rows mean the default, because no effort of the request counts
     (server.py, _think_from_reasoning)."""
     route, handler_name, path, body = V1
-    assert _run(server, monkeypatch, route, handler_name, path, {**body, **extra}) is expected
+    assert _run(server, monkeypatch, route, handler_name, path, {**body, **extra}) == expected
 
 
 @pytest.mark.parametrize("extra, shown", [({"reasoning_effort": "turbo"}, '"turbo"'),

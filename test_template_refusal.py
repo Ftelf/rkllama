@@ -116,6 +116,19 @@ def test_any_other_refusal_is_a_500_with_the_text_of_the_template(ask, monkeypat
             assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [message]
 
 
+def test_a_refused_thinking_level_is_a_500_with_the_text_of_the_template(ask):  # noqa: F811
+    def refuses_medium(messages):
+        if renders[-1][1].get("reasoning_effort") == "medium":
+            return TemplateError("Unknown effort")
+
+    renders = use_template(ask, refuses_medium)
+    message = f"The chat template of model '{MODEL}' refused the request: Unknown effort"
+    for messages in ([USER], [SYSTEM, USER]):
+        status, answer = ask(CHAT, {"messages": messages, "stream": False, "think": "medium"})
+        assert (status, json.loads(answer)) == (500, {"error": message}), messages
+        ask.prompt(CHAT, {"messages": messages, "think": "low"})
+
+
 def test_any_other_exception_of_the_template_is_the_fixed_500(ask):  # noqa: F811
     for error in (UndefinedError("'x' is undefined"), TypeError("a text of Python")):
         use_template(ask, lambda messages: error)
