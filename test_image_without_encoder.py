@@ -38,7 +38,7 @@ def test_an_encoder_without_a_result_names_an_unloaded_model(env, monkeypatch, t
         task[0].close()
 
     monkeypatch.setattr(env.manager.workers[MODEL].task_queue, "put", worker_ends)
-    error, text = (env.worker_mod.ApiError, "is not loaded") if unloaded else (RuntimeError, "error encoding image")
+    error, text = (env.worker_mod.ApiError, "is not loaded") if unloaded else (RuntimeError, "failed the vision encoder task")
     with pytest.raises(error, match=text):
         env.manager.multimodal(MODEL, "q", ["QUJD"], None, {})
     assert not env.manager.is_busy(MODEL)

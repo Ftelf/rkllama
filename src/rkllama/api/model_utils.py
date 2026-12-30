@@ -240,6 +240,24 @@ def check_options(options: dict, status: int) -> dict:
     return checked
 
 
+def vision_encoder_settings(model_name):
+    """(path of the vision encoder, IMAGE_WIDTH, IMAGE_HEIGHT, N_IMAGE_TOKENS) of a model. Raises ApiError
+    400 if the model has no encoder, and ApiError 500 if one of the three lines of the Modelfile is
+    missing or not a whole number."""
+    encoder = get_encoder_model_path(model_name)
+    if encoder is None:
+        raise ApiError(400, f"{model_name} does not support images: it has no vision encoder (.rknn file)",
+                       type="invalid_request_error", param="model")
+    numbers = []
+    for key in ("IMAGE_WIDTH", "IMAGE_HEIGHT", "N_IMAGE_TOKENS"):
+        value = get_property_modelfile(model_name, key, rkllama.config.get_path("models"))
+        try:
+            numbers.append(int(value))
+        except (TypeError, ValueError) as e:
+            raise modelfile_value_error(model_name, key, value, "a whole number") from e
+    return encoder, *numbers
+
+
 def modelfile_value_error(model_name, key, value, expected):
     """Logs the error and returns it, and the caller raises it."""
     message = f"Modelfile of model '{model_name}': {key} must be {expected}, not {json.dumps(value, ensure_ascii=False)}"

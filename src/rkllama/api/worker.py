@@ -144,10 +144,10 @@ def _kill_child_processes():
     return alive
 
 from datetime import datetime, timedelta
-from.model_utils import context_length_from_options, get_model_size, get_encoder_model_path, get_property_modelfile, is_rkllm_model, is_gguf_model, get_rknn_onnx_files_from_model, GGUF_FILE_ARGS
+from.model_utils import context_length_from_options, get_model_size, vision_encoder_settings, is_rkllm_model, is_gguf_model, get_rknn_onnx_files_from_model, GGUF_FILE_ARGS
 from .classes import *
 from .callback import *
-from .errors import ApiError
+from .errors import ApiError, WorkerDeadError
 from .request_log import clean
     
 from operator import attrgetter
@@ -1988,29 +1988,21 @@ class WorkerManager:
 
     def multimodal(self, model_name, prompt_input, images, prompt_cache_file, options, video = None, request_id=None):
         """inference() for a text prompt with images. Runs the vision encoder first and waits for it.
-        Raises ApiError 400 if the model has no vision encoder, ApiError 500 if the model is not loaded
-        or N_IMAGE_TOKENS does not match the encoder, and RuntimeError if the encoder fails."""
+        Raises like vision_encoder_settings, like _run_rknn_task if the encoder fails, and ApiError 500
+        if the model is not loaded or N_IMAGE_TOKENS does not match the encoder."""
 
         if model_name in self.workers.keys():
 
-            model_encoder_path = get_encoder_model_path(model_name)
-
-            if model_encoder_path is None:
-                raise ApiError(400, f"{model_name} does not support images: it has no vision encoder (.rknn file)",
-                               type="invalid_request_error", param="model")
-
-            image_width = int(get_property_modelfile(model_name, 'IMAGE_WIDTH', rkllama.config.get_path("models"))) 
-            image_height = int(get_property_modelfile(model_name, 'IMAGE_HEIGHT', rkllama.config.get_path("models"))) 
-            n_image_tokens = int(get_property_modelfile(model_name, 'N_IMAGE_TOKENS', rkllama.config.get_path("models"))) 
+            model_encoder_path, image_width, image_height, n_image_tokens = vision_encoder_settings(model_name)
             num_images = len(images)
 
             def encode_images():
-                image_embed  =  self.get_images_embed(model_name, model_encoder_path, images, image_width, image_height)
-
-                if image_embed is None:
+                try:
+                    image_embed = self.get_images_embed(model_name, model_encoder_path, images, image_width, image_height)
+                except RuntimeError as e:
                     if model_name not in self.workers:
-                        raise _not_loaded_error(model_name)
-                    raise RuntimeError(f"Unexpected error encoding image for model : {model_name}")
+                        raise _not_loaded_error(model_name) from e
+                    raise
 
                 # The runtime gets the counts but no buffer size, so it cannot detect missing tokens
                 tokens = image_embed.size // image_embed.shape[-1]
@@ -2038,45 +2030,19 @@ class WorkerManager:
         raise _not_loaded_error(model_name)
 
 
-    def get_images_embed(self, model_name, model_encoder_path, images, image_width, image_height) -> None:
-        """Run the vision encoder in the worker of the model and return the image embedding. Returns
-        None if the encoder fails or gives no answer in time, or if the model is not loaded. The
-        caller must hold the busy mark of the model, because the unload for memory in this method
-        skips only busy models."""
-        if model_name in self.workers.keys():
-            
-            model_encoder_size = os.path.getsize(model_encoder_path)
-            if not self.is_memory_available_for_model(model_encoder_size):
-                self.unload_oldest_models_from_memory(model_encoder_size)
-            # The encoder runs in NPU domain 0, as the RKNN models do
-            if not self.is_memory_available_for_rknn_model(model_encoder_size):
-                self.unload_oldest_rknn_models_from_memory(model_encoder_size)
+    def get_images_embed(self, model_name, model_encoder_path, images, image_width, image_height):
+        """Run the vision encoder in the worker of the model and return the image embedding. Raises like
+        _run_rknn_task. The caller must hold the busy mark of the model, because the unload for memory in
+        this method skips only busy models."""
+        model_encoder_size = os.path.getsize(model_encoder_path)
+        if not self.is_memory_available_for_model(model_encoder_size):
+            self.unload_oldest_models_from_memory(model_encoder_size)
+        # The encoder runs in NPU domain 0, as the RKNN models do
+        if not self.is_memory_available_for_rknn_model(model_encoder_size):
+            self.unload_oldest_rknn_models_from_memory(model_encoder_size)
 
-            model_input = (model_encoder_path, images, image_width, image_height)
-
-            # No release function: the busy mark belongs to the request of the caller
-            worker = self.workers[model_name]
-            parent_pipe = TrackedConnection(
-                self._send_task_to(worker, model_name, (WORKER_TASK_VISION_ENCODER,None, None, model_input, None)),
-                None, worker)
-
-            try:
-                if parent_pipe.poll(int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))):
-                    image_embed = parent_pipe.recv()
-                else:
-                    logger.error(f"No response received by the Worker of the model {model_name} in {int(rkllama.config.get('model', 'max_seconds_waiting_worker_response'))} seconds.")
-                    return None
-            except (EOFError, OSError) as e:
-                logger.error(f"The vision encoder task of model {model_name} failed: {e}")
-                return None
-            finally:
-                parent_pipe.close()
-            
-            if isinstance(image_embed, str) and image_embed ==  WORKER_TASK_ERROR:
-                return None
-      
-            return image_embed;
-
+        model_input = (model_encoder_path, images, image_width, image_height)
+        return self._run_rknn_task(model_name, (WORKER_TASK_VISION_ENCODER, None, None, model_input, None), "vision encoder")
 
 
     def generate_image(self, model_name,model_dir, prompt, size, num_images, seed, num_inference_steps, guidance_scale):
@@ -2119,7 +2085,7 @@ class WorkerManager:
                 answer = parent_pipe.recv()
             except (EOFError, OSError) as e:
                 logger.error(f"The {what} task of model {model_name} failed: {e}")
-                raise RuntimeError(f"The worker of model '{model_name}' failed the {what} task. Check the rkllama server log.") from e
+                raise WorkerDeadError(f"The worker of model '{model_name}' failed the {what} task. Check the rkllama server log.") from e
         finally:
             parent_pipe.close()
 

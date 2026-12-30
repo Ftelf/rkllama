@@ -19,7 +19,7 @@ from .format_utils import create_format_instruction, validate_format_response, g
 from .model_utils import get_property_modelfile, context_length_from_options, prompt_too_long_message
 from .worker import ModelSlotsBusy
 from .parsers import GenericParser, new_answer_parser, log_parser_selection, ParserError
-from .errors import ApiError, OLLAMA, INTERNAL_ERROR_MESSAGE
+from .errors import ApiError, WorkerDeadError, OLLAMA, INTERNAL_ERROR_MESSAGE
 from .request_log import (RequestTrace, NULL_TRACE, traced_stream, outcome_of_final_stats, done_reason_of, hit_token_limit,
                           TIMED_OUT, WORKER_DEAD, ERROR, FINISHED, CLIENT_GONE)
 import rkllama.config
@@ -56,14 +56,18 @@ def worker_timeout_error(model_name, timeout, message=None):
                     code="timeout", headers={"x-should-retry": "false"})
 
 
-def rknn_task_result(model_name, run):
+def rknn_task_result(model_name, run, trace=NULL_TRACE):
     """Call ``run``, which raises like WorkerManager._run_rknn_task or run_rknn_process, and raise its
     failures as ApiError: a timeout as worker_timeout_error, the others as a 500."""
     try:
         return run()
     except TimeoutError as e:
+        trace.set_outcome(TIMED_OUT)
+        trace.tokens = 0
         raise worker_timeout_error(model_name, int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))) from e
     except RuntimeError as e:
+        if isinstance(e, WorkerDeadError):
+            trace.set_outcome(WORKER_DEAD)
         raise ApiError(500, str(e)) from e
 
 
@@ -264,6 +268,18 @@ def with_stop_texts(parent_pipe, options, request_id):
     """``parent_pipe``, in a StopTextPipe if the ``stop`` option has a text that is not empty."""
     stops = [stop for stop in (options or {}).get("stop", []) if stop]
     return StopTextPipe(parent_pipe, stops, options, request_id) if stops else parent_pipe
+
+
+def start_run(model_name, final_prompt, images, prompt_cache_file, options, trace):
+    """Send a chat or generate prompt to the worker and return the pipe of the run. With images, this
+    waits for the vision encoder, and its failure raises like rknn_task_result."""
+    manager = variables.worker_manager_rkllm
+    if images:
+        parent_pipe = rknn_task_result(model_name, lambda: manager.multimodal(
+            model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id), trace)
+    else:
+        parent_pipe = manager.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
+    return with_stop_texts(parent_pipe, options, trace.id)
 
 
 def prompt_tokens_of(final_prompt, images):
@@ -1007,11 +1023,7 @@ class ChatEndpointHandler(EndpointHandler):
         trace = _trace if _trace is not None else NULL_TRACE
         answer_parser = cls.answer_parser(model_name, tools, enable_thinking, prompt_text)
 
-        if not images:
-            parent_pipe = variables.worker_manager_rkllm.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
-        else:
-            parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
-        parent_pipe = with_stop_texts(parent_pipe, options, trace.id)
+        parent_pipe = start_run(model_name, final_prompt, images, prompt_cache_file, options, trace)
         
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
@@ -1128,11 +1140,7 @@ class ChatEndpointHandler(EndpointHandler):
         answer_parser = cls.answer_parser(model_name, tools, enable_thinking, prompt_text)
         parsed_calls = []
     
-        if not images:
-            parent_pipe = variables.worker_manager_rkllm.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
-        else:
-            parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
-        parent_pipe = with_stop_texts(parent_pipe, options, trace.id)
+        parent_pipe = start_run(model_name, final_prompt, images, prompt_cache_file, options, trace)
 
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
@@ -1329,11 +1337,7 @@ class GenerateEndpointHandler(EndpointHandler):
         trace = _trace if _trace is not None else NULL_TRACE
         answer_parser = None if raw else new_answer_parser(model_name, None, enable_thinking)
 
-        if not images:
-            parent_pipe = variables.worker_manager_rkllm.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
-        else:
-            parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
-        parent_pipe = with_stop_texts(parent_pipe, options, trace.id)
+        parent_pipe = start_run(model_name, final_prompt, images, prompt_cache_file, options, trace)
         
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
@@ -1461,11 +1465,7 @@ class GenerateEndpointHandler(EndpointHandler):
         think_parser = new_thinking_parser(enable_thinking, prompt_text)
         answer_parser = None if raw else new_answer_parser(model_name, None, enable_thinking)
         
-        if not images:
-            parent_pipe = variables.worker_manager_rkllm.inference(model_name, final_prompt, prompt_cache_file, options, request_id=trace.id)
-        else:
-            parent_pipe = variables.worker_manager_rkllm.multimodal(model_name, final_prompt, images, prompt_cache_file, options, request_id=trace.id)
-        parent_pipe = with_stop_texts(parent_pipe, options, trace.id)
+        parent_pipe = start_run(model_name, final_prompt, images, prompt_cache_file, options, trace)
         
         timeout = int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 

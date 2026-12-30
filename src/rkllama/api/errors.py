@@ -20,6 +20,10 @@ OPENAI = "openai"
 INTERNAL_ERROR_MESSAGE = "Internal server error; details are in the rkllama server log"
 
 
+class WorkerDeadError(RuntimeError):
+    """The worker process exited or closed the pipe of a task without a result."""
+
+
 class ApiError(Exception):
     """``type``, ``code`` and ``param`` are fields of the OpenAI error, so only a /v1 answer shows
     them. ``headers`` go out on both protocols."""
