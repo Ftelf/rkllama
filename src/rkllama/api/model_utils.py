@@ -6,6 +6,7 @@ import re
 import logging
 import requests
 from pathlib import Path
+from typing import Union
 import rkllama.config
 from rkllama.api.errors import ApiError
 import time
@@ -76,10 +77,7 @@ def extract_model_details(model_name):
     param_size_match = re.search(r'(\d+(?:\.\d+)?)[bB](?![A-Za-z0-9])', basename)
     if param_size_match:
         size = param_size_match.group(1)
-        if '.' in size:
-            details["parameter_size"] = f"{size}B"
-        else:
-            details["parameter_size"] = f"{size}B"
+        details["parameter_size"] = f"{size}B"
     
     quant_patterns = [
         ('w4a16', r'w4a16(?!_g)'),
@@ -109,25 +107,6 @@ def extract_model_details(model_name):
             break
             
     return details
-
-
-import os
-import re
-from typing import Union
-
-MODEL_SPECS = {
-    "qwen2":    (4096, [r'(?i)qwen']),
-    "mistral":  (4096,  [r'(?i)mistral']),
-    "llama3":   (4096,  [r'(?i)llama[-_]?3']),
-    "llama2":   (4096,  [r'(?i)llama[-_]?2']),
-    "gemma":    (4096,  [r'(?i)gemma']),
-    "phi":      (2048,  [r'(?i)phi']),
-    "llama":    (4096,  [])
-}
-
-def detect_family(text: str) -> str:
-    return next((name for name, (_, patterns) in MODEL_SPECS.items()
-                 for p in patterns if re.search(p, text)), "llama")
 
 
 # The value is quoted or plain. In a quoted value, the first alternative ends on the same line and can
@@ -394,7 +373,7 @@ def file_sha256(path) -> str:
     return digest.hexdigest()
 
 
-def get_rknn_onnx_files_from_model(model_dir) -> int:
+def get_rknn_onnx_files_from_model(model_dir) -> list:
     """The list of the paths of all .rknn and .onnx files in the folder and its subfolders."""
     models_path = []
     if os.path.isdir(model_dir):
@@ -431,7 +410,7 @@ def image_model_size(model_dir):
         return None
 
 
-def is_rkllm_model(model_name) -> int:
+def is_rkllm_model(model_name) -> bool:
     """True if the model folder or a subfolder has an .rkllm file. False does not mean an RKNN model,
     because a .gguf model and a missing folder also give False."""
     models_dir = rkllama.config.get_path("models")
@@ -446,7 +425,7 @@ def is_rkllm_model(model_name) -> int:
 
     return False
 
-def is_gguf_model(model_name) -> int:
+def is_gguf_model(model_name) -> bool:
     """True if the model folder or a subfolder has a .gguf file and none of them has an .rkllm file. False
     also for a missing folder."""
     models_dir = rkllama.config.get_path("models")
