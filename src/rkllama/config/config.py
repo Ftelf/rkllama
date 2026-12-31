@@ -183,8 +183,6 @@ class RKLLAMAConfig:
             logger.debug(f"Loaded config from environment: {env_var}={typed_value}")
     
     def load_args(self, args: argparse.Namespace):
-        self._clear_command_line_args()
-        
         if args:
             if hasattr(args, "port") and args.port is not None:
                 self.set("server", "port", args.port)
@@ -209,11 +207,6 @@ class RKLLAMAConfig:
             path = os.path.expanduser(os.path.expandvars(path))
         return str(Path(path).absolute())
 
-    def _clear_command_line_args(self):
-        """Does nothing: no code stores which values came from the command line. The values of an
-        earlier load_args stay."""
-        pass
-    
     def resolve_path(self, path: str) -> str:
         """Make a path absolute. Returns None for an empty path. A relative path starts at app_root and
         not at the working directory. app_root is the folder of this module, or of the executable in a
@@ -349,8 +342,8 @@ class RKLLAMAConfig:
                 
     def validate(self):
         """Check the values against the schema, convert them to its types, and create the folders for
-        models, logs, data and temp. Logs the first invalid value of each section and each folder that
-        it cannot create, and then returns False.
+        models and logs. Logs the first invalid value of each section and each folder that it cannot
+        create, and then returns False.
 
         If one value of a section is invalid, the whole section stays as it is, also the invalid value."""
         errors = []
@@ -363,7 +356,7 @@ class RKLLAMAConfig:
                 except ValueError as e:
                     errors.append(f"Validation error in section '{section_name}': {str(e)}")
             
-        for key in ["models", "logs", "data", "temp"]:
+        for key in ["models", "logs"]:
             path = self.get_path(key)
             if path:
                 if not os.path.exists(path):
@@ -399,34 +392,6 @@ class RKLLAMAConfig:
     
     def is_debug_mode(self) -> bool:
         return self.get("server", "debug", False, as_type=bool)
-            
-    def reload_config(self):
-        """Load all sources again, then restore every value from before the reload. Only a key that did
-        not exist before gets a value from the sources."""
-        cmd_args = {}
-        for section, values in self.config.items():
-            if section not in cmd_args:
-                cmd_args[section] = {}
-            for key, value in values.items():
-                cmd_args[section][key] = value
-        
-        self.config = {}
-        self._clear_path_cache()
-        self._type_cache = {}
-        
-        self._load_defaults()
-        self._load_system_ini()
-        self._load_user_ini()
-        self._load_project_ini()
-        self._load_env_vars()
-        
-        for section, values in cmd_args.items():
-            if section not in self.config:
-                self.config[section] = {}
-            for key, value in values.items():
-                self.config[section][key] = value
-        
-        logger.debug("Configuration reloaded")
 
 config = RKLLAMAConfig()
 
@@ -453,6 +418,3 @@ def save_to_project_ini():
 
 def is_debug_mode() -> bool:
     return config.get("server", "debug", False, as_type=bool)
-
-def reload_config():
-    config.reload_config()

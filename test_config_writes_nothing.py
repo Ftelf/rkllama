@@ -25,7 +25,6 @@ import argparse
 import rkllama.config
 rkllama.config.set("server", "port", 9191)
 rkllama.config.load_args(argparse.Namespace(port=9292, debug=True, models="other", processor="rk3576", llamacpp="bin"))
-rkllama.config.reload_config()
 print(rkllama.config.config.app_root)
 print(rkllama.config.get("server", "port"))
 """
