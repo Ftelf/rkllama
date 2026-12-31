@@ -66,12 +66,20 @@ def test_each_source_wins_over_all_sources_before_it(load, monkeypatch):
 
 
 def test_a_percent_sign_is_read_and_saved_as_written(load):
-    config = load({USER: "[paths]\nmodels=/m/100%x\nlogs=/l/%%\ndata=/d/%(models)s\n"})
+    config = load({USER: "[paths]\nmodels=/m/100%x\nlogs=/l/%%\nllamacpp=/d/%(models)s\n"})
     expected = ["/m/100%x", "/l/%%", "/d/%(models)s"]
-    assert [config.get_path(key) for key in ("models", "logs", "data")] == expected
+    assert [config.get_path(key) for key in ("models", "logs", "llamacpp")] == expected
     config.save_to_project_ini()
     config = load({USER: ""})
-    assert [config.get_path(key) for key in ("models", "logs", "data")] == expected
+    assert [config.get_path(key) for key in ("models", "logs", "llamacpp")] == expected
+
+
+def test_a_file_with_removed_keys_loads_and_makes_no_folder_for_them(load, tmp_path):
+    folders = {key: tmp_path / "made" / key for key in ("models", "logs", "data", "src", "lib", "temp")}
+    paths = "".join(f"{key}={folder}\n" for key, folder in folders.items())
+    config = load({USER: f"[paths]\n{paths}[model]\ndefault=qwen\n"})
+    assert config.validate()
+    assert {key for key, folder in folders.items() if folder.exists()} == {"models", "logs"}
 
 
 def test_an_invalid_value_keeps_the_value_of_the_source_before_it(load, monkeypatch, caplog):
@@ -114,7 +122,7 @@ def test_a_boolean_accepts_only_the_known_words(load, monkeypatch, caplog):
 
 
 def test_each_number_and_boolean_of_the_model_section_rejects_a_wrong_text(load, monkeypatch, caplog):
-    fields = {key: field.default for key, field in RKLLAMA_SCHEMA.get_section("model").fields.items() if key != "default"}
+    fields = {key: field.default for key, field in RKLLAMA_SCHEMA.get_section("model").fields.items()}
     assert WHOLE_NUMBERS < set(fields)
     for text, keys in (("5m", set(fields)), ("0.5", WHOLE_NUMBERS), ("7.0", WHOLE_NUMBERS)):
         for key in keys:
@@ -130,7 +138,7 @@ def test_each_number_and_boolean_of_the_model_section_rejects_a_wrong_text(load,
 
 
 def test_each_decimal_key_of_the_model_section_takes_a_decimal_number(load, monkeypatch, caplog):
-    keys = set(RKLLAMA_SCHEMA.get_section("model").fields) - WHOLE_NUMBERS - {"default", "default_enable_thinking"}
+    keys = set(RKLLAMA_SCHEMA.get_section("model").fields) - WHOLE_NUMBERS - {"default_enable_thinking"}
     for key in keys:
         monkeypatch.setenv(f"RKLLAMA_MODEL_{key.upper()}", "0.25")
     config = load()

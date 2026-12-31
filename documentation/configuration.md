@@ -53,7 +53,6 @@ debug = false
 
 [paths]
 models = models
-data = data
 logs = logs/rkllama
 ```
 
@@ -179,13 +178,6 @@ if not config.validate():
 
 # Save to project configuration file
 config.save_to_project_ini()
-```
-
-### Reloading Configuration
-
-```python
-# Reload configuration from all sources
-config.reload_config()
 ```
 
 ## Type Conversion
