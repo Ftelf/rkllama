@@ -34,7 +34,7 @@ def _load_model(monkeypatch, tmp_path, options, base_domain_id=0):
     monkeypatch.setattr(rkllm_mod, "rkllm_lib", types.SimpleNamespace(
         rkllm_init=fake_rkllm_init,
         **{name: (lambda *args: 0) for name in (
-            "rkllm_run", "rkllm_set_chat_template", "rkllm_set_function_tools", "rkllm_destroy",
+            "rkllm_run", "rkllm_set_chat_template", "rkllm_destroy",
             "rkllm_clear_kv_cache", "rkllm_abort", "rkllm_load_prompt_cache")},
     ))
     rkllm_mod.RKLLM(classes.LLMResultCallback_type(lambda *args: 0), "m.rkllm", str(tmp_path), options,

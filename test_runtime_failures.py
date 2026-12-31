@@ -45,7 +45,7 @@ class _Env:
         self.worker_thread = None
         self._report = None
         self._abort = threading.Event()
-        names = ("rkllm_init", "rkllm_run", "rkllm_set_chat_template", "rkllm_set_function_tools", "rkllm_destroy",
+        names = ("rkllm_init", "rkllm_run", "rkllm_set_chat_template", "rkllm_destroy",
                  "rkllm_clear_kv_cache", "rkllm_abort", "rkllm_load_prompt_cache")
         monkeypatch.setattr(rkllm_mod, "rkllm_lib", types.SimpleNamespace(**{n: self._function(n) for n in names}))
 
@@ -100,7 +100,7 @@ class _Env:
         image = types.SimpleNamespace(flatten=lambda: types.SimpleNamespace(astype=lambda dtype: array))
         return self._request(self.worker_mod.WORKER_TASK_INFERENCE, self.classes.RKLLMInferMode.RKLLM_INFER_GENERATE,
                              self.classes.RKLLMInputType.RKLLM_INPUT_MULTIMODAL,
-                             ("<image>describe", image, 196, 448, 448, 1, None, 0, 0, 0, 0, None))
+                             ("<image>describe", image, 196, 448, 448, 1, None))
 
     def embed(self):
         return self._request(self.worker_mod.WORKER_TASK_EMBEDDING,
