@@ -453,16 +453,16 @@ Example directory structure for multimodal:
 
 **For Piper**:
 
-1. Download a voice from https://huggingface.co/danielferr85/piper-checkpoints-rknn from Hugging Face. (You can convert new ones, see below)
-2. Create a folder inside the models directory in RKLLAMA for the piper Audio model, For example: **es_AR-daniela-high** 
-3. Copy the encoder (.onnx), decoder (.rknn) and config (piper.json) file from the choosed voice to the new directory model created in RKLLMA.
+1. Choose a voice from https://huggingface.co/danielferr85/piper-voices-rknn, for example the folder `es/es_MX/ald/medium`. (You can convert new ones, see below)
+2. Create a folder inside the models directory in RKLLAMA for the piper Audio model, For example: **es_MX-ald-medium** 
+3. Download three files of the voice into the new folder: `encoder.onnx`, the decoder for your platform (`decoder_rk3588.rknn` or `decoder_rk3576.rknn`) and `config.json`. Rename `config.json` to `piper.json`. The voice `en/en_GB/cori/medium` has no `config.json` there, so these steps do not work for it. Do not copy `decoder.onnx` or the decoder for the other platform, because RKLLAMA loads each `.onnx` and `.rknn` file in the folder.
 4. The structure of the model **MUST** be like this:
 
    ```
    ~/RKLLAMA/models/
-       └── es_AR-daniela-high
+       └── es_MX-ald-medium
            |── encoder.onnx
-           └── decoder.rknn
+           └── decoder_rk3588.rknn
            └── piper.json
           
    ```
@@ -505,8 +505,8 @@ Example directory structure for multimodal:
 - You can convert any Piper TTS model (or create one, or finetuning one) creating first the encoder and decoder in ONNX format and then converting the decoder in RKNN:
    1. Clone this repo and branch **streaming**: https://github.com/mush42/piper/tree/streaming
    2. Create a virtual environemnt and install that repo
-   3. Clone the repository https://huggingface.co/danielferr85/piper-checkpoints-rknn from Hugging Face
-   4. Download the entire folder of the voice to convert from dataset: https://huggingface.co/datasets/rhasspy/piper-checkpoints and put it inside the repo **piper-checkpoints-rknn** (the structure must be for example: es/es_MX/ald/medium/). You can also use the script  **download_models.py** from download automatically the model you want.
+   3. Create an empty folder and download only `export_encoder_decoder.py` and `export_rknn.py` from https://huggingface.co/danielferr85/piper-voices-rknn into it. Do not clone this repository: it has about 34 GB, and the scripts convert each voice that they find in the current folder.
+   4. Download the entire folder of the voice to convert from dataset: https://huggingface.co/datasets/rhasspy/piper-checkpoints and put it inside the new folder with its full path (for example es/es_MX/ald/medium/). Run the next two steps in the new folder.
    5. Execute the script export_encoder_decoder.py to export the encoder and decoder IN ONNX format.
    6. Execute the script export_rknn.py to export the decoder in RKNN format (you must uhave installed the rknn-toolkit version 2.3.2/2.5.0).
 
@@ -518,7 +518,7 @@ Example directory structure for multimodal:
 - You must use rknn-toolkit 2.3.2/2.5.0 for RKNN conversion because is the one used by RKLLAMA
 - Always **CHECK THE LICENSE** of the voice that you are going to use.
 - In OpenAI request, the argument **model** is the name of the model folder that you create and the argument **voice** is the speaker of the voice if the voice is multispeaker but in MMS-TTS always is monospeaker, then voice is skipped.
-- You can convert more mms_tts models. Check:  https://github.com/airockchip/rknn_model_zoo/tree/main/examples/mms_tts
+- You can convert more mms_tts models. Check:  https://github.com/airockchip/rknn_model_zoo/tree/v2.3.2/examples/mms_tts. Use this version, because the example of version 2.5.0 builds a decoder with one more input, which RKLLAMA does not send.
 
 
 
@@ -547,9 +547,9 @@ Example directory structure for multimodal:
 
 - **For Whisper models**:
 
-1. Download a model from https://huggingface.co/danielferr85/whisper-with_past-models-rknn from Hugging Face.
+1. Download a model from https://huggingface.co/danielferr85/whisper-with-past-models-rknn from Hugging Face.
 2. Create a folder inside the models directory in RKLLAMA for the model, For example: **whisper-large-v3-turbo** 
-3. Copy the encoder model (.rknn), decoder model (.rknn), decoder with past model (.rknn), whisper.ini and tokenizer folder from the choosed model to the new directory model created in RKLLMA.
+3. From the folder of the model, copy the `tokenizer` folder and the `.rknn` file for your platform from each of the folders `encoder`, `decoder` and `decoder_with_past`. Do not copy the `.onnx` files or the files for the other platform, because RKLLAMA loads each `.onnx` and `.rknn` file in the folder. Then copy `whisper.ini`, which is in the main folder of the repository. It contains `LANGUAGE=es` (Spanish): set your language, or leave the value empty.
 4. The structure of the model **MUST** be like this:
 
    ```
