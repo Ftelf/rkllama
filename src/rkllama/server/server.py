@@ -3,6 +3,7 @@ import contextvars
 import errno
 import sys, os, subprocess, resource, argparse, shutil, time, requests, json, datetime, logging
 import functools
+import math
 import re
 import socket
 import threading
@@ -1509,24 +1510,46 @@ def _unsupported_task(requested_name, task):
 # One number and unit of a duration string of Go's time.ParseDuration, and the units in nanoseconds
 _DURATION_PART = r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h)"
 _DURATION_UNITS = {"ns": 1, "us": 1e3, "\u00b5s": 1e3, "\u03bcs": 1e3, "ms": 1e6, "s": 1e9, "m": 60e9, "h": 3600e9}
+# The longest duration of Go, about 292 years
+_MAX_NANOSECONDS = 2 ** 63 - 1
+
+
+def _keep_alive_nanoseconds(value):
+    """None for a value that Ollama refuses."""
+    try:
+        if type(value) in (int, float) and math.isfinite(value):
+            # Ollama on arm64 also takes the limit for a larger number
+            return _MAX_NANOSECONDS if value < 0 else int(min(value * 1e9, _MAX_NANOSECONDS))
+        if isinstance(value, str) and re.fullmatch(rf"[+-]?(?:0|(?:{_DURATION_PART})+)", value):
+            # int() for each part, because a float cannot hold the sum for the longest duration, which Go
+            # writes as "2562047h47m16.854775807s"
+            nanoseconds = sum(int(float(number) * _DURATION_UNITS[unit])
+                              for number, unit in re.findall(_DURATION_PART, value))
+            negative = value[0] == "-"
+            if nanoseconds <= _MAX_NANOSECONDS + negative:
+                return _MAX_NANOSECONDS if negative and nanoseconds else nanoseconds
+    except ArithmeticError:
+        # The number does not fit a float
+        pass
+    return None
+
+
+def _keep_alive(data):
+    """The `keep_alive` of a request in seconds, None if it is missing or null: a number of seconds or a
+    duration string of Go, in whole nanoseconds. A negative value gives the longest duration (Ollama
+    api/types.go, Duration.UnmarshalJSON). Raises ApiError 400 for any other value."""
+    value = data.get('keep_alive')
+    if value is None:
+        return None
+    nanoseconds = _keep_alive_nanoseconds(value)
+    if nanoseconds is None:
+        raise ApiError(400, f'invalid keep_alive value: {_quote(value)} (must be a number of seconds, or a duration '
+                            'such as "5m", "1h30m" or "0")', type="invalid_request_error", param="keep_alive")
+    return nanoseconds / 1e9
 
 
 def _keep_alive_is_zero(data):
-    """Whether the `keep_alive` of an /api/generate or /api/chat request is zero in whole nanoseconds:
-    a number of seconds or a duration string of Go (Ollama api/types.go, Duration.UnmarshalJSON). In
-    Ollama a negative value keeps the model loaded, so it is not zero. Missing and null are not zero.
-    Raises ApiError 400 for any other value."""
-    value = data.get('keep_alive')
-    if value is None:
-        return False
-    if type(value) in (int, float):
-        return 0 <= value < 1e-9
-    if isinstance(value, str) and re.fullmatch(rf"[+-]?(?:0|(?:{_DURATION_PART})+)", value):
-        parts = [float(number) * _DURATION_UNITS[unit] for number, unit in re.findall(_DURATION_PART, value)]
-        if sum(parts) < 2 ** 63:        # Go rejects a longer duration
-            return all(part < 1 for part in parts)
-    raise ApiError(400, f'invalid keep_alive value: {_quote(value)} (must be a number of seconds, or a duration '
-                        'such as "5m", "1h30m" or "0")', type="invalid_request_error", param="keep_alive")
+    return _keep_alive(data) == 0
 
 
 def _include_usage(data):
@@ -1638,7 +1661,9 @@ def generate_ollama():
     if is_gguf_model(model_name):
         return forward_request_to_llama_cpp_worker(request)
 
-    exchange = ROUTES[request.path].rkllm(data, model_name)
+    route = ROUTES[request.path]
+    keep_alive = _keep_alive(data) if route.has_keep_alive else None
+    exchange = route.rkllm(data, model_name)
     data = exchange.body
 
     raw = _is_raw(data)
@@ -1685,6 +1710,7 @@ def generate_ollama():
         enable_thinking=enable_thinking,
         images=images,
         raw=raw,
+        keep_alive=keep_alive,
         num_ctx=_request_num_ctx(data),
         api=protocol_of(request.path),
         convert=exchange.answer
@@ -1701,7 +1727,9 @@ def chat_ollama():
     if is_gguf_model(model_name):
         return forward_request_to_llama_cpp_worker(request)
 
-    exchange = ROUTES[request.path].rkllm(data, model_name)
+    route = ROUTES[request.path]
+    keep_alive = _keep_alive(data) if route.has_keep_alive else None
+    exchange = route.rkllm(data, model_name)
     data = exchange.body
 
     messages = data.get('messages', [])
@@ -1727,6 +1755,7 @@ def chat_ollama():
     # Only a load (Ollama server/routes.go, ChatHandler)
     if _has_no_messages(data):
         return ChatEndpointHandler.handle_request(model_name=model_name, messages=None, options=options,
+                                                  keep_alive=keep_alive,
                                                   num_ctx=_request_num_ctx(data),
                                                   api=protocol_of(request.path), convert=exchange.answer)
     format_spec = _request_format(data)
@@ -1772,6 +1801,7 @@ def chat_ollama():
           tools=tools,
           enable_thinking=enable_thinking,
           images=images,
+          keep_alive=keep_alive,
           num_ctx=_request_num_ctx(data),
           api=protocol_of(request.path),
           convert=exchange.answer)
@@ -1791,7 +1821,9 @@ def embeddings_ollama():
     if DEBUG_MODE:
         logger.debug(f"API embedding request data: {data}")
 
-    exchange = ROUTES[request.path].rkllm(data, model_name)
+    route = ROUTES[request.path]
+    keep_alive = _keep_alive(data) if route.has_keep_alive else None
+    exchange = route.rkllm(data, model_name)
     data = exchange.body
 
     _refuse_rknn_model(data.get("model"), model_name, "embeddings")
@@ -1804,7 +1836,7 @@ def embeddings_ollama():
         truncate=data['truncate'],
         dimensions=data['dimensions'],
         normalize=data['normalize'],
-        keep_alive=data.get('keep_alive', False),
+        keep_alive=keep_alive,
         options=options,
         num_ctx=_request_num_ctx(data),
         api=protocol_of(request.path),
@@ -2443,8 +2475,6 @@ def _parse_tool_call_arguments(messages):
 
 
 def _chat_completions_to_rkllm(data, model_name):
-    """Ignores `keep_alive`. Ollama uses it (openai/openai.go, ChatCompletionRequest and
-    FromChatRequest)."""
     if DEBUG_MODE:
         logger.debug(f"API OpenAI chat request data: {data}")
     # An error, not a load as on /api/chat (Ollama middleware/openai.go, ChatMiddleware)
@@ -2617,6 +2647,8 @@ class RouteTranslators:
     upstream_path: str
     # Label of the request log, the same as that of the endpoint handler for an .rkllm model
     endpoint: str
+    # Whether the request has the field in Ollama (api/types.go, and openai/openai.go for /v1)
+    has_keep_alive: bool = True
 
 
 ROUTES = {
@@ -2625,8 +2657,10 @@ ROUTES = {
     "/api/embed": RouteTranslators(_embed_to_rkllm, _embed_to_llama_server, "/v1/embeddings", "embed"),
     "/api/embeddings": RouteTranslators(_legacy_embed_to_rkllm, _legacy_embed_to_llama_server, "/v1/embeddings", "embed"),
     "/v1/chat/completions": RouteTranslators(_chat_completions_to_rkllm, _chat_completions_to_llama_server, "/v1/chat/completions", "chat"),
-    "/v1/completions": RouteTranslators(_completions_to_rkllm, _completions_to_llama_server, "/v1/completions", "generate"),
-    "/v1/embeddings": RouteTranslators(_embeddings_to_rkllm, _embeddings_to_llama_server, "/v1/embeddings", "embed"),
+    "/v1/completions": RouteTranslators(_completions_to_rkllm, _completions_to_llama_server, "/v1/completions", "generate",
+                                        has_keep_alive=False),
+    "/v1/embeddings": RouteTranslators(_embeddings_to_rkllm, _embeddings_to_llama_server, "/v1/embeddings", "embed",
+                                       has_keep_alive=False),
 }
 
 
@@ -2722,6 +2756,7 @@ def forward_request_to_llama_cpp_worker(request):
         logger.debug(f"API {request.path} received with request data: {data}")
 
     route = ROUTES[request.path]
+    keep_alive = _keep_alive(data) if route.has_keep_alive else None
     exchange = route.llama_server(data, model_name)
 
     if not rkllama.config.get_path("llamacpp"):
@@ -2736,10 +2771,10 @@ def forward_request_to_llama_cpp_worker(request):
     data = dict(exchange.body, model=model_name)
 
     with _traced_request(route.endpoint, model_name, request.path) as trace:
-        return _ask_llama_server(route, exchange, data, model_name, trace)
+        return _ask_llama_server(route, exchange, data, model_name, keep_alive, trace)
 
 
-def _ask_llama_server(route, exchange, data, model_name, trace):
+def _ask_llama_server(route, exchange, data, model_name, keep_alive, trace):
     """Load the model if needed, send ``data`` to its llama-server and return the answer of the route."""
     from rkllama.api.server_utils import load_and_begin_request_or_error
     from rkllama.api.format_utils import ollama_stream_error_to_openai, OPENAI_STREAM_DONE
@@ -2754,6 +2789,9 @@ def _ask_llama_server(route, exchange, data, model_name, trace):
         worker = variables.worker_manager_rkllm.workers.get(model_name)
         if worker is None:
             raise ApiError(500, f"Model '{model_name}' is not loaded (it may have been unloaded meanwhile). Try again.")
+
+        if keep_alive is not None:
+            variables.worker_manager_rkllm.set_keep_alive(model_name, keep_alive)
 
         if exchange.empty_answer:
             trace.tokens = 0

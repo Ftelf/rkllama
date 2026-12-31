@@ -107,7 +107,7 @@ def _fake_load(env, monkeypatch, size):
         def __init__(self, model_name, base_domain_id, loaded_by=None):
             self.worker_model_info = types.SimpleNamespace(
                 model=model_name, size=size, num_ctx=None, base_domain_id=[base_domain_id],
-                last_call=datetime.now())
+                last_call=datetime.now(), keep_alive=None)
 
         def create_worker_process(self, *args, **kwargs):
             created.append(self)

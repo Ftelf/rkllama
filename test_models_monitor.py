@@ -22,31 +22,34 @@ class _SecondRound(BaseException):
     """Not an Exception, because the monitor catches each Exception."""
 
 
-def _run_one_round(env, monkeypatch):
-    """The monitor loop runs in this thread. It ends at its second wait, or at the end of a second round
-    if it does not wait."""
-    waits, rounds = [], []
-    clear_old_cache_prompts = env.manager.clear_old_cache_prompts
+def _run_one_round(env, monkeypatch, after_early_wake=lambda: None):
+    """The monitor loop runs in this thread, with a clock that moves only in its waits. The first wait ends
+    after 3 s, as if a model changed. The loop ends at its third wait, or at its fourth round."""
+    limits, rounds, clock = [], [], [100.0]
+    unload_expired_models = env.manager.unload_expired_models
 
-    def sleep(seconds):
-        waits.append(seconds)
-        if len(waits) == 2:
+    def wait(limit):
+        limits.append(limit)
+        if len(limits) == 2:
+            after_early_wake()
+        if len(limits) == 3:
             raise _SecondRound
+        clock[0] += 3 if len(limits) == 1 else limit
 
-    def clear():
+    def unload():
         rounds.append(None)
-        if len(rounds) == 2:
+        if len(rounds) == 4:
             raise _SecondRound
-        clear_old_cache_prompts()
+        unload_expired_models()
 
-    monkeypatch.setattr(env.manager, "clear_old_cache_prompts", clear)
-    monkeypatch.setattr(env.worker_mod, "time", types.SimpleNamespace(
-        sleep=sleep, time=time.time, monotonic=time.monotonic))
+    monkeypatch.setattr(env.manager, "_wait_for_expired_model", wait)
+    monkeypatch.setattr(env.manager, "unload_expired_models", unload)
+    monkeypatch.setattr(env.worker_mod, "time", types.SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
     monkeypatch.setattr(env.worker_mod, "threading", types.SimpleNamespace(
         Thread=lambda target, daemon: types.SimpleNamespace(start=target)))
     with pytest.raises(_SecondRound):
         env.start_models_monitor(env.manager, interval=7)
-    assert waits == [7, 7]
+    assert limits == [7, 4, 7]
 
 
 def test_a_new_manager_starts_one_monitor(env):
@@ -68,11 +71,22 @@ def test_a_round_of_the_monitor_removes_dead_and_idle_models_and_old_cache_files
         path.touch()
         os.utime(path, (time.time() - age,) * 2)
 
-    _run_one_round(env, monkeypatch)
+    def after_early_wake():
+        assert set(env.manager.workers) == {"dead", "used"} and old.exists()
+
+    _run_one_round(env, monkeypatch, after_early_wake)
 
     assert set(env.manager.workers) == {"used"}
     assert stops == [("idle", "idle")]
     assert [path.name for path in (old, new, model) if path.exists()] == ["new", "m.rkllm"]
+
+
+def test_a_failed_cleanup_waits_for_the_next_round(env, monkeypatch):
+    def cleanup():
+        raise OSError("no models folder")
+
+    monkeypatch.setattr(env.manager, "clear_old_cache_prompts", cleanup)
+    _run_one_round(env, monkeypatch)
 
 
 def test_the_size_of_a_model_counts_only_its_model_files(env, models):

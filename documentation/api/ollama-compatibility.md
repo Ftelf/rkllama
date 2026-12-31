@@ -66,13 +66,23 @@ The answer is one JSON object, also with `"stream": true`. `done_reason` is `loa
 
 `/api/chat` answers `"message": {"role": "assistant", "content": ""}` in place of `response`.
 
-- `keep_alive` unloads the model only if it is zero (`0`, `"0"`, `"0s"`) and the request has no `prompt` or `messages`. The unload waits for the running requests of the model, for at most `max_seconds_waiting_worker_response` seconds. If the model still loads, the unload also waits for the end of the load.
-- Unlike Ollama, rkllama does not use any other `keep_alive` value, and it does not use the field in a request with a `prompt` or `messages`. `max_minutes_loaded_in_memory` sets how long an idle model stays loaded.
-- `keep_alive` is a number of seconds or a duration string of Go, such as `"5m"` or `"1h30m"`. `null` is the same as no field. Any other value, also `true` and `false`, answers **HTTP 400** `invalid keep_alive value: <v> (...)` on both routes, before the model loads or unloads.
+- With `keep_alive` zero (`0`, `"0"`, `"0s"`), such a request unloads the model. The unload waits for the running requests of the model, for at most `max_seconds_waiting_worker_response` seconds. If the model still loads, the unload also waits for the end of the load. For all other values, see "How long a model stays loaded (`keep_alive`)".
 - A `prompt` on `/api/generate` that is not a text or `null` answers **HTTP 400** `prompt must be a string`, before the model loads or unloads.
 - An RKNN model answers **HTTP 400** `"<model>" does not support generate` (or `chat`), with or without text, and is not loaded. With `keep_alive` `0` and no text, the request still unloads it. `/load_model` still loads it.
 - `/v1/completions` without `prompt` loads the model too. The answer has an empty `text` and the `finish_reason` `load`. With `"stream": true` it is one chunk and then `[DONE]`, with a usage chunk between them only on request. This route has no `keep_alive` field, so it never unloads a model. OpenAI generates a text for `""` and `null`, but rkllama follows Ollama.
-- `/v1/chat/completions` without `messages` answers **HTTP 400** for an `.rkllm` model, as in Ollama. For a `.gguf` model, llama-server decides. See "Errors on /v1". Unlike Ollama, this route ignores `keep_alive`, also an invalid value.
+- `/v1/chat/completions` without `messages` answers **HTTP 400** for an `.rkllm` model, as in Ollama. For a `.gguf` model, llama-server decides. See "Errors on /v1".
+
+### How long a model stays loaded (`keep_alive`)
+
+`/api/generate`, `/api/chat`, `/api/embed`, `/api/embeddings` and `/v1/chat/completions` read `keep_alive`, for `.rkllm` and `.gguf` models, as in Ollama (`api/types.go`, `Duration`, and `server/sched.go`). `/v1/completions` and `/v1/embeddings` do not have this field, as in Ollama, and ignore it.
+
+- The value is a number of seconds or a duration string of Go, such as `"5m"` or `"1h30m"`. Any other value, also `true`, `false` and `"300"`, answers **HTTP 400** `invalid keep_alive value: <v> (...)` before the model loads or unloads.
+- The time starts when the last running request of the model ends. The model unloads at the end of the time.
+- `0` unloads the model directly after the answer, or after the last answer if other requests of the model run.
+- A negative value, for example `-1`, has no end, and neither has a number of seconds above about 292 years. `expires_at` in `/api/ps` then shows a date about 292 years ahead, as in Ollama.
+- The value stays until the model is unloaded. A later request without `keep_alive`, or with `null`, keeps it, and a later request with `keep_alive` replaces it.
+- If a new model needs the NPU domain or the memory, rkllama unloads the idle model with the shortest `keep_alive` first, as in Ollama, also one without an end. If the times are equal, it unloads the least recently used model first.
+- Unlike in Ollama, the default is not 5 minutes. It is `max_minutes_loaded_in_memory` in the section `[model]` (30 minutes by default).
 
 ### Ask for JSON (`format` and `response_format`)
 
@@ -472,7 +482,7 @@ rkllama reads the answer from the model folder. It sends no request to Hugging F
 
 ## Other fields of /api/ps
 
-- `expires_at`, `loaded_at` and `last_call` are RFC 3339 times with the UTC offset of the server. `loaded_at`, `last_call`, `base_domain_id` and `loaded_by` are rkllama fields.
+- `expires_at`, `loaded_at` and `last_call` are RFC 3339 times with the UTC offset of the server. For `expires_at`, see "How long a model stays loaded (`keep_alive`)". `loaded_at`, `last_call`, `base_domain_id` and `loaded_by` are rkllama fields.
 - `size_vram` always equals `size`. The NPU uses the system memory, so there is no separate value to report. For a `.gguf` model, rkllama does not know which part of the model runs on the NPU.
 - `digest` is an identifier of the model and no checksum, also in `/api/tags`. It has 64 hexadecimal characters, and both routes give the same value for a model.
   - It is the SHA-256 of a text with the path, the size and the modification time of each `.rkllm`, `.rknn`, `.onnx` and `.gguf` file in the model folder and its subfolders, and with the text of the Modelfile. rkllama does not read the contents of the model files, and it does not enter a subfolder that is a symbolic link.
@@ -552,12 +562,12 @@ rkllama sends these requests to the llama-server of the model and returns the an
 - `/api/chat` with `tools`: llama-server finds the calls. Each call has the `id` of llama-server. In the next request, rkllama sends the `id` of a call, the `tool_call_id` of a tool result and its `tool_name` (as `name`) to llama-server without a change, as in Ollama. It adds no missing id and does not look for the call of a result. So send the calls back with their `id`, and send the `tool_call_id` with each result. Without them, the chat template decides: some templates do not use the ids, some show the result without its function or with the wrong one, and some, for example those of Mistral and Cohere, fail the request. An id that matches no call can have the same effects.
 - `/api/chat` and `/api/generate`: `system` and the `content` of a message are texts, else the answer is **HTTP 400** `system must be a string` or `content must be a string` before the model loads. llama-server would read a list as parts, and it opens the URL in a part.
 - `/api/chat`: the `images` of a message go to llama-server for each role, also for a tool result and for a message with `tool_calls`. llama-server answers with an error if the chat template of the model leaves out the content of such a message (`Failed to tokenize prompt`), or if the model has no vision projector.
-- An `/api/generate` request without `prompt` and an `/api/chat` request without `messages` load or unload the model, as for an `.rkllm` model. A `prompt` that is not a text and an invalid `keep_alive` answer **HTTP 400** too. See "Load or unload a model".
+- An `/api/generate` request without `prompt` and an `/api/chat` request without `messages` load or unload the model, as for an `.rkllm` model. A `prompt` that is not a text and an invalid `keep_alive` answer **HTTP 400** too. See "Load or unload a model" and "How long a model stays loaded (`keep_alive`)".
 - `/api/embed` reads only `input`, a text or a list of texts. `/api/embeddings` reads only `prompt`, one text. Any other type answers **HTTP 400** before the model loads. Ollama also accepts objects with `text`, `image` or `audio` in `input`. rkllama does not.
 - As in Ollama, an embed request without its text (missing, `null` or empty) loads the model and answers **HTTP 200** with an empty `embeddings` or `embedding` list.
 - `/api/embed` and `/api/embeddings`: the model must run with embeddings on. See "Embeddings with a .gguf model" in the README. Without it, the answer is **HTTP 501**, and `error` is the message of llama-server (`This server does not support embeddings. ...`).
 - An error of llama-server has the shape of the API that the client used. See "Errors of llama-server (.gguf models)".
-- `truncate`, `dimensions`, `encoding_format`, `options` and `keep_alive` have no effect on a `/api/embed` or `/api/embeddings` request for a `.gguf` model. On `/v1/embeddings`, rkllama removes `library/` from the start of `model` and sends all other fields to llama-server unchanged, except for images and audio in `input` or `content` (see "Images, audio and video in a request"). The section "Embedding input longer than the context" applies to `.rkllm` models only.
+- `truncate`, `dimensions`, `encoding_format` and `options` have no effect on a `/api/embed` or `/api/embeddings` request for a `.gguf` model. On `/v1/embeddings`, rkllama removes `library/` from the start of `model` and sends all other fields to llama-server unchanged, except for images and audio in `input` or `content` (see "Images, audio and video in a request"). The section "Embedding input longer than the context" applies to `.rkllm` models only.
 
 ## System prompt
 
@@ -783,6 +793,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | The model directory exists, but the model failed to load (also `.gguf` and the RKNN audio routes `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`) | 500 | `api_error` | `null` | `null` |
 | The tokenizer needs its own Python code and has no `tokenizer.json` (`/v1/chat/completions`, `/v1/completions`, rkllm models; message `The tokenizer of model '<name>' needs its own Python code, ...`; see "Tokenizers with their own code") | 500 | `api_error` | `null` | `null` |
 | The tokenizer could not be downloaded or loaded (`/v1/chat/completions`, `/v1/completions`, rkllm models; message `Failed to load the tokenizer of model '<name>'. Check its tokenizer/ folder and HUGGINGFACE_PATH in its Modelfile; details are in the rkllama server log`) | 500 | `api_error` | `null` | `null` |
+| A `keep_alive` that is not a number of seconds, a duration string or `null` (`/v1/chat/completions`, also `.gguf` models; message `invalid keep_alive value: <v> (...)`; the model is not loaded; see "How long a model stays loaded (`keep_alive`)") | 400 | `invalid_request_error` | `"keep_alive"` | `null` |
 | Prompt longer than the context, also with images (`/v1/chat/completions`) | 400 | `invalid_request_error` | `"messages"` | `null` |
 | Prompt longer than the context, also with images (`/v1/completions`) | 400 | `invalid_request_error` | `"prompt"` | `null` |
 | The worker reported an error, or exited without a result (non-stream answer, or a stream before its first token, or before its first chunk on `/v1/chat/completions` and for a model with an answer parser; also the RKNN audio routes. After a worker exited, the next request loads the model again) | 500 | `api_error` | `null` | `null` |

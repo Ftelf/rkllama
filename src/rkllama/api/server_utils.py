@@ -559,7 +559,8 @@ def _with_loaded_model(endpoint):
     line when the load raises or when the handler returns or raises. For a streamed answer,
     traced_stream logs the end line.
 
-    The wrapper takes three more keyword arguments from the route. The handler does not get them:
+    The wrapper takes four more keyword arguments from the route. The handler does not get them:
+    - keep_alive: seconds for WorkerManager.set_keep_alive, or None
     - num_ctx: the num_ctx of the request itself, or None. The num_ctx of ``options`` can also come from
       the Modelfile or the configuration
     - api: errors.OLLAMA (default) or errors.OPENAI, for the start line
@@ -577,6 +578,7 @@ def _with_loaded_model(endpoint):
             trace = RequestTrace(endpoint, model_name, kwargs.pop("api", OLLAMA))
             convert = kwargs.pop("convert", None)
             num_ctx = kwargs.pop("num_ctx", None)
+            keep_alive = kwargs.pop("keep_alive", None)
             trace.start()
             try:
                 load_and_begin_request_or_error(model_name, kwargs.get("options"), request_id=trace.id)
@@ -588,6 +590,8 @@ def _with_loaded_model(endpoint):
             context = _prefill_drop.set(prefill_drop)
             try:
                 try:
+                    if keep_alive is not None:
+                        manager.set_keep_alive(model_name, keep_alive)
                     if num_ctx is not None:
                         _warn_other_num_ctx(num_ctx, manager.loaded_context_length(model_name))
                     result = handle_request(cls, model_name, *args, _trace=trace, **kwargs)
@@ -1558,7 +1562,7 @@ class EmbedEndpointHandler(EndpointHandler):
     
     @classmethod
     @_with_loaded_model("embed")
-    def handle_request(cls, model_name, input_text, truncate=True, keep_alive=None, options=None, dimensions=0, normalize=False, _trace=None):
+    def handle_request(cls, model_name, input_text, truncate=True, options=None, dimensions=0, normalize=False, _trace=None):
         trace = _trace if _trace is not None else NULL_TRACE
 
         if DEBUG_MODE:
