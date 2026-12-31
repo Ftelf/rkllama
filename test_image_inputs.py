@@ -59,9 +59,12 @@ def _refused_for_rkllm():
         yield CHAT, {**_message("a"), "images": [text]}, {"error": "illegal base64 data"}
         yield V1, _message("a", images=[text]), _error("illegal base64 data", "messages")
     for url, message in BAD_IMAGE_URLS:
-        yield V1, _message(_image(url)), _error(message, "messages")
+        yield V1, _message([{"type": "image_url", "image_url": url}]), _error(message, "messages")
         for images in ([_image(PNG), _image(url)], _image(url)):
             yield COMPLETIONS, {"prompt": "a", "images": images}, _error(message, "images")
+    for part in ({"type": "image_url"}, {"type": "image_url", "image_url": None}, {"type": "image_url", "image_url": {}}):
+        for images in ([part], part):
+            yield COMPLETIONS, {"prompt": "a", "images": images}, _error("invalid message format", "images")
 
 
 def _refused_for_gguf():
@@ -118,10 +121,9 @@ def test_the_last_user_message_gets_one_mark_for_each_image(ask):  # noqa: F811
 
 def test_other_parts_of_an_rkllm_chat_never_reach_the_encoder(ask):  # noqa: F811
     others = [{"type": kind, kind: {"url": URL, "data": URL}} for kind in ("input_audio", "input_video", "video_url", "x")]
-    assert ask.prompt(V1, _message([TEXT, *others, _image(PNG)]))[2] == [PNG]
-    ask.manager.events.clear()
-    status, _ = ask(V1, _message([{"type": "image_url", "image_url": URL}]))
-    assert status >= 400 and ask.manager.events == []
+    for part in (*others, {"type": "image_url", "image_url": URL}):
+        assert ask(V1, _message([TEXT, part, _image(PNG)]))[0] == 400, part
+    assert ask.manager.events == []
 
 
 def test_valid_media_reach_llama_server_without_line_breaks(proxy):  # noqa: F811

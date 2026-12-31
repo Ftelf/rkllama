@@ -156,8 +156,43 @@ def _stop_texts(openai_payload):
     return [text for text in stop if isinstance(text, str)] if isinstance(stop, list) else []
 
 
+def _read_content_parts(message):
+    """Change the list of parts in the ``content`` of a /v1 message in place. Returns the number of images
+    that get lost, because chat_ollama reads images only from user messages.
+
+    Two or more texts stay a list of texts, and EndpointHandler.prepare_prompt gives the chat template one
+    message for each of them (Ollama openai/openai.go, FromChatRequest). Unlike there, a message with an
+    image stays one message."""
+    texts = [part["text"] for part in message["content"] if part["type"] == "text"]
+    images = [part["image_url"]["url"] for part in message["content"] if part["type"] == "image_url"]
+    role = message["role"]
+    if images:
+        message["images"] = images
+
+    if role == "system":
+        message["content"] = "\n\n".join(text for text in texts if text)
+    elif len(texts) < 2 or message.get("images") or role.lower() == "tool":
+        message["content"] = "".join(texts)
+    else:
+        message["content"] = texts
+
+    # As FromChatRequest, which sets the thinking of a list of parts only together with tool calls
+    if not message.get("tool_calls"):
+        message.pop("thinking", None)
+    return 0 if role == "user" else len(images)
+
+
+def _is_no_message(message):
+    """Whether Ollama makes no message of a /v1 message, because its content is an empty list
+    (openai/openai.go, FromChatRequest)."""
+    if message.get("content") != [] or message.get("tool_calls"):
+        return False
+    return message["role"].lower() != "tool" or not (message.get("name") or message.get("tool_call_id"))
+
+
 def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
-    """Changes the messages of `openai_payload` in place and returns a payload that shares them."""
+    """Changes the messages of `openai_payload` in place and returns a payload that shares them.
+    _chat_completions_to_rkllm already checked their content."""
     messages = openai_payload.get("messages", [])
     model = openai_payload.get("model")
 
@@ -208,26 +243,12 @@ def openai_to_ollama_chat_request(openai_payload: dict) -> dict:
         if reasoning:
             message["thinking"] = reasoning
 
-    for message in ollama_payload["messages"]:
-        if message.get("role") in ["user"]:
-            content = message.get("content", "")
-            if isinstance(content, list):
-                images = []
-                content_tmp = []
-                for item in content:
-                    if isinstance(item, dict) and item.get("type") == "image_url" and "image_url" in item:
-                        image_url = item["image_url"]["url"]
-                        images.append(image_url)
-                    elif isinstance(item, dict) and item.get("type") == "text" and "text" in item:
-                        content_tmp.append(item["text"])
-                if images:
-                    message["images"] = images
-                    message["content"] = ". ".join(content_tmp) if content_tmp else ""
-            elif isinstance(content, dict) and content.get("type") == "image_url" and "image_url" in content:
-                image_url = content["image_url"]["url"]
-                message["images"] = [image_url]
-                message["content"] = ""
-    
+    ollama_payload["messages"] = [message for message in messages if not _is_no_message(message)]
+    dropped = sum(_read_content_parts(message) for message in ollama_payload["messages"]
+                  if isinstance(message.get("content"), list))
+    if dropped:
+        logger.warning(f"Dropped {dropped} image parts of a chat: only the images of user messages are read")
+
     return ollama_payload
 
 

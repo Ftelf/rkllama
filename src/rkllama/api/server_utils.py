@@ -503,18 +503,51 @@ def system_in_next_message(system, messages):
     """``messages`` with the system prompt in front of the text of the first one, as llama.cpp b12973,
     common/chat.cpp, system_message_not_supported. Without a message, the system prompt becomes a user
     message, but llama.cpp drops it."""
-    if isinstance(system, list):
-        system = "\n\n".join(str(part["text"]) for part in system if isinstance(part, dict) and part.get("text"))
     if not messages:
         return [{"role": "user", "content": system or ""}]
     if not system:
         return messages
-    content = messages[0].get("content") or ""
-    if isinstance(content, list):
-        content = [{"type": "text", "text": f"{system}\n"}] + content
-    else:
-        content = f"{system}\n{content}"
-    return [{**messages[0], "content": content}] + messages[1:]
+    return [{**messages[0], "content": f"{system}\n{messages[0].get('content') or ''}"}] + messages[1:]
+
+
+def split_texts(messages):
+    """``messages`` with one message for each text of a ``content`` that is a list of texts. The other
+    fields, for example the tool calls, are only in the last one (Ollama openai/openai.go,
+    FromChatRequest)."""
+    split = []
+    for message in messages:
+        if isinstance(message.get("content"), list):
+            *texts, last = message["content"]
+            split += [{"role": message["role"], "content": text} for text in texts]
+            message = {**message, "content": last}
+        split.append(message)
+    return split
+
+
+def join_neighbours(messages):
+    """``messages`` with the neighbours of one role as one message, except tool messages. No tool call gets
+    lost: a message with tool calls takes no later message, and the fields of a later message stay. In
+    Ollama, only the text of a later message stays (template/template.go, collate)."""
+    joined = []
+    for message in messages:
+        if joined and message["role"] == joined[-1]["role"] != "tool" and not joined[-1].get("tool_calls"):
+            before = joined.pop()
+            message = {**before, **message, "content": f"{before['content']}\n\n{message['content']}"}
+        joined.append(message)
+    return joined
+
+
+def render_chat(render, messages):
+    """The prompt of the chat template. If the template refuses ``messages``, for example because the one of
+    Gemma 3 wants user and assistant in turn, it gets them with join_neighbours."""
+    try:
+        return render(messages)
+    except Exception as e:
+        joined = join_neighbours(messages)
+        if not is_template_refusal(e) or len(joined) == len(messages):
+            raise
+        logger.debug(f"The chat template refused the messages ({e}). Neighbour messages of one role are joined")
+    return render(joined)
 
 
 def json_or_unchanged(model_name, text, format_spec):
@@ -680,15 +713,19 @@ class EndpointHandler:
         if images:
             messages = EndpointHandler.add_image_tag_to_last_user_message(messages, len(images))
 
-        chat = prompt_messages = messages
+        chat = messages
+        prompt_messages = split_texts(messages)
         # The route takes the system messages out of the list. If `system` is empty too, the chat has only
         # an empty system message
         if system or not messages:
-            chat = prompt_messages = [{"role": "system", "content": system or ""}] + messages
+            system_message = {"role": "system", "content": system or ""}
+            chat = [system_message] + messages
             if refuses_system_role(render):
                 logger.debug(f"The chat template of model {model_name} refuses a chat with a system message. The system "
                              f"prompt goes in front of the next message")
-                prompt_messages = system_in_next_message(system, messages)
+                prompt_messages = system_in_next_message(system, prompt_messages)
+            else:
+                prompt_messages = [system_message] + prompt_messages
 
         # A client sends the reasoning of an earlier answer back as thinking (Ollama api/types.go,
         # Message). The chat template of Qwen3.5 reads it as reasoning_content (chat_template.jinja)
@@ -698,7 +735,7 @@ class EndpointHandler:
                            for message in prompt_messages]
 
         try:
-            final_prompt = render(prompt_messages)
+            final_prompt = render_chat(render, prompt_messages)
         except Exception as e:
             if not is_template_refusal(e):
                 raise
@@ -712,8 +749,8 @@ class EndpointHandler:
             add_special_tokens=False,
         )["input_ids"]
 
-        # Not from prompt_messages: the name does not cover the text of an assistant message, and the system
-        # prompt can be in one
+        # Not from prompt_messages: the split changes their number, and the system prompt can be in an assistant
+        # message, whose text the name does not cover
         prompt_cache_file = EndpointHandler.build_prompt_chat_session_file_id(chat)
         logger.debug(f"Prompt Cache File expected for the model {model_name} in this session:\n{prompt_cache_file}")
 
@@ -752,9 +789,13 @@ class EndpointHandler:
 
     @staticmethod
     def add_image_tag_to_last_user_message(messages, num_images = 1):
+        tags = "<image>" * num_images
         for msg in reversed(messages):
             if msg.get("role") == "user":
-                msg["content"] = f"{'<image>'*num_images}{msg['content']}"
+                if isinstance(msg["content"], list):
+                    msg["content"][0] = tags + msg["content"][0]
+                else:
+                    msg["content"] = tags + msg["content"]
                 return messages
         return messages
 
@@ -986,7 +1027,7 @@ class ChatEndpointHandler(EndpointHandler):
                 for i in range(len(messages) - 1, -1, -1):
                     if messages[i]["role"] == "user":
                         if isinstance(messages[i]["content"], list):
-                            messages[i]["content"].append({"type": "text", "text": format_instruction})
+                            messages[i]["content"][-1] += format_instruction
                         else:
                             messages[i]["content"] += format_instruction
                         break
