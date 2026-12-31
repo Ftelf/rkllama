@@ -638,8 +638,9 @@ def handle_ollama_response(response, stream=False, is_chat=True, include_usage=F
                         source.throw(e)
                         raise
             finally:
-                # If the client left, this close aborts a run that is not over
-                # (server_utils.abort_on_close), without a wait for the garbage collection
+                # After a complete answer, this close has no effect on the run. If the client left, it
+                # aborts a run that is not over (server_utils.abort_on_close), without a wait for the
+                # garbage collection
                 source.close()
 
         return stream_chunks()
