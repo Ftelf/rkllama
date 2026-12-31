@@ -471,16 +471,16 @@ Example directory structure for multimodal:
 
 1. Download a voice from https://huggingface.co/danielferr85/mms-tts-rknn from Hugging Face. (You can convert new ones, see below)
 2. Create a folder inside the models directory in RKLLAMA for the piper Audio model, For example: **mms_tts_spa** 
-3. Copy the encoder (.rknn), decoder (.rknn) and vocab (mms_tts.json) file from the choosed voice to the new directory model created in RKLLMA.
+3. From the folder of the voice, copy the encoder and the decoder for your platform (`.rknn`) into the folders `encoder` and `decoder` of the new folder. Copy `mms_tts.json` into the new folder itself. Do not copy the `.onnx` files or the files for the other platform, because RKLLAMA loads each `.onnx` and `.rknn` file in the folder.
 4. The structure of the model **MUST** be like this:
 
    ```
    ~/RKLLAMA/models/
        └── mms_tts_spa
            |── encoder/
-               |── encoder.rknn
+               |── mms_tts_spa_encoder_700_rk3588.rknn
            └── decoder/
-               └── decoder.rknn
+               └── mms_tts_spa_decoder_700_rk3588.rknn
            └── mms_tts.json   
           
    ```
@@ -556,11 +556,11 @@ Example directory structure for multimodal:
    ~/RKLLAMA/models/
        └── whisper-large-v3-turbo
            └── encoder
-               └── model_encoder.rknn
+               └── encoder_model_fp16_rk3588.rknn
            └── decoder
-               └── model_decoder.rknn 
+               └── decoder_model_fp16_rk3588.rknn
            └── decoder_with_past
-               └── model_decoder_with_past.rknn
+               └── decoder_with_past_model_fp16_rk3588.rknn
            └── tokenizer
               └── tokenizer_config.json
               └── tokenizer.json
