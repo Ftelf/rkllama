@@ -85,7 +85,7 @@ def drop(env, sm, monkeypatch, caplog):  # noqa: F811
     monkeypatch.setattr(env.manager, "_shut_down_worker", shut_down_worker)
     # The real method first runs the vision encoder on the images
     monkeypatch.setattr(env.manager, "multimodal",
-                        lambda model_name, prompt, images, cache, options, video=None, request_id=None:
+                        lambda model_name, prompt, images, cache, options, request_id=None:
                         env.manager._send_tracked_task(model_name, ("multimodal", prompt), request_id=request_id))
     monkeypatch.setattr(sm.EndpointHandler, "prepare_prompt",
                         staticmethod(lambda *args, **kwargs: (list(range(state["tokens"])), "prompt-cache-file", PROMPT_TEXT)))

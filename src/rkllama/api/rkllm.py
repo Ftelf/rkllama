@@ -90,10 +90,6 @@ class RKLLM(object):
         self.set_chat_template.argtypes = [RKLLM_Handle_t, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
         self.set_chat_template.restype = ctypes.c_int
         
-        self.set_function_tools_ = rkllm_lib.rkllm_set_function_tools
-        self.set_function_tools_.argtypes = [RKLLM_Handle_t, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
-        self.set_function_tools_.restype = ctypes.c_int
-
         self.rkllm_destroy = rkllm_lib.rkllm_destroy
         self.rkllm_destroy.argtypes = [RKLLM_Handle_t]
         self.rkllm_destroy.restype = ctypes.c_int
@@ -122,8 +118,6 @@ class RKLLM(object):
         self.rkllm_load_prompt_cache = rkllm_lib.rkllm_load_prompt_cache
         self.rkllm_load_prompt_cache.argtypes = [RKLLM_Handle_t, ctypes.c_char_p]
         self.rkllm_load_prompt_cache.restype = ctypes.c_int
-        
-        self.tools = None
 
     def get_sampling_parameters(self, options):
         
@@ -155,20 +149,12 @@ class RKLLM(object):
 
         return rkllm_sampling_param, max_new_tokens
 
-    def tokens_to_ctypes_array(self, tokens, ctype):
-        return (ctype * len(tokens))(*tokens)
-    
     def increase_prompt_cache_num_messages(self, file_id: str, delta: int = 1) -> str:
         base = file_id[:-4]
         count = int(file_id[-3:])
         new_count = count + delta
 
         return f"{base}_{new_count:03d}"
-
-    def set_function_tools(self, system_prompt, tools, tool_response_str):
-        if self.tools is None or not self.tools == tools:
-            self.tools = tools
-            self.set_function_tools_(self.handle, ctypes.c_char_p(system_prompt.encode('utf-8')), ctypes.c_char_p(tools.encode('utf-8')),  ctypes.c_char_p(tool_response_str.encode('utf-8')))
 
     def run(self, *param):
         
@@ -223,46 +209,21 @@ class RKLLM(object):
                 if not self._empty_chat_template():
                     return
         
-        elif model_input_type == RKLLMInputType.RKLLM_INPUT_EMBED:
-            embed_input, prompt_cache_file = input
-            num_tokens, embd_size = embed_input.shape
-
-            flat = embed_input.ravel().astype(np.float32)
-            embed_array = (ctypes.c_float * flat.size)(*flat)
- 
-            rkllm_input.input_data.embed_input.embed = ctypes.cast(embed_array, ctypes.POINTER(ctypes.c_float))
-            rkllm_input.input_data.embed_input.n_tokens = ctypes.c_size_t(num_tokens)
-        
         elif model_input_type == RKLLMInputType.RKLLM_INPUT_MULTIMODAL:
-            prompt_input, image_embed, n_image_tokens, image_width, image_height, num_images, video_embed, n_frame_per_video, frame_width, frame_height, n_video, prompt_cache_file = input
+            prompt_input, image_embed, n_image_tokens, image_width, image_height, num_images, prompt_cache_file = input
 
             rkllm_input.input_data.multimodal_input.prompt = prompt_input.encode("utf-8")
             
-            if num_images > 0:
-                logger.debug(f"Running multimodal inference with {num_images} images, each of size {image_width}x{image_height}, and {n_image_tokens} image tokens.")
-                arr = image_embed.flatten().astype(np.float32)
-                rkllm_input.input_data.multimodal_input.image.image_embed = arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-                rkllm_input.input_data.multimodal_input.image.n_image_tokens = ctypes.c_size_t(n_image_tokens)
-                rkllm_input.input_data.multimodal_input.image.n_image = ctypes.c_size_t(num_images)
-                rkllm_input.input_data.multimodal_input.image.image_start = options.get("img_start", "").encode("utf-8")
-                rkllm_input.input_data.multimodal_input.image.image_end = options.get("img_end", "").encode("utf-8")
-                rkllm_input.input_data.multimodal_input.image.image_content = options.get("img_content", "").encode("utf-8")
-                rkllm_input.input_data.multimodal_input.image.image_width = ctypes.c_size_t(image_width)
-                rkllm_input.input_data.multimodal_input.image.image_height = ctypes.c_size_t(image_height)
-                
-
-            else:   
-                logger.debug(f"Running multimodal inference with {n_video} videos, each of size {frame_width}x{frame_height}, and {n_frame_per_video} frames per video.")
-                arr = video_embed.flatten().astype(np.float32)
-                rkllm_input.input_data.multimodal_input.video.video_embed = arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
-                rkllm_input.input_data.multimodal_input.video.n_frame_per_video = ctypes.c_size_t(n_frame_per_video)
-                rkllm_input.input_data.multimodal_input.video.n_video = ctypes.c_size_t(n_video)
-                rkllm_input.input_data.multimodal_input.video.video_start = options.get("video_start", "").encode("utf-8")
-                rkllm_input.input_data.multimodal_input.video.video_end = options.get("video_end", "").encode("utf-8")
-                rkllm_input.input_data.multimodal_input.video.video_content = options.get("video_content", "").encode("utf-8")
-                rkllm_input.input_data.multimodal_input.video.frame_width = ctypes.c_size_t(frame_width)
-                rkllm_input.input_data.multimodal_input.video.frame_height = ctypes.c_size_t(frame_height)
-                
+            logger.debug(f"Running multimodal inference with {num_images} images, each of size {image_width}x{image_height}, and {n_image_tokens} image tokens.")
+            arr = image_embed.flatten().astype(np.float32)
+            rkllm_input.input_data.multimodal_input.image.image_embed = arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+            rkllm_input.input_data.multimodal_input.image.n_image_tokens = ctypes.c_size_t(n_image_tokens)
+            rkllm_input.input_data.multimodal_input.image.n_image = ctypes.c_size_t(num_images)
+            rkllm_input.input_data.multimodal_input.image.image_start = options.get("img_start", "").encode("utf-8")
+            rkllm_input.input_data.multimodal_input.image.image_end = options.get("img_end", "").encode("utf-8")
+            rkllm_input.input_data.multimodal_input.image.image_content = options.get("img_content", "").encode("utf-8")
+            rkllm_input.input_data.multimodal_input.image.image_width = ctypes.c_size_t(image_width)
+            rkllm_input.input_data.multimodal_input.image.image_height = ctypes.c_size_t(image_height)
 
             # The prompt already contains the chat template, and the runtime applies its own template to
             # text by default (Rockchip SDK guide 1.3.1, Chat Template Settings)

@@ -2029,7 +2029,7 @@ class WorkerManager:
 
         raise _not_loaded_error(model_name)
 
-    def multimodal(self, model_name, prompt_input, images, prompt_cache_file, options, video = None, request_id=None):
+    def multimodal(self, model_name, prompt_input, images, prompt_cache_file, options, request_id=None):
         """inference() for a text prompt with images. Runs the vision encoder first and waits for it.
         Raises like vision_encoder_settings, like get_images_embed if the encoder fails, and ApiError 500
         if the model is not loaded or N_IMAGE_TOKENS does not match the encoder."""
@@ -2056,7 +2056,7 @@ class WorkerManager:
                     logger.error(message)
                     raise ApiError(500, message)
 
-                return (prompt_input, image_embed, n_image_tokens, image_width, image_height, num_images, None, None, None, None, None, prompt_cache_file)
+                return (prompt_input, image_embed, n_image_tokens, image_width, image_height, num_images, prompt_cache_file)
 
             parent_conn = self._send_tracked_task(
                 model_name,

@@ -47,7 +47,7 @@ def runtime(monkeypatch, tmp_path):
 
     def image_chat():
         model.run(classes.RKLLMInferMode.RKLLM_INFER_GENERATE, classes.RKLLMInputType.RKLLM_INPUT_MULTIMODAL,
-                  ("<image>describe", fake_image, 196, 448, 448, 1, None, 0, 0, 0, 0, None), {})
+                  ("<image>describe", fake_image, 196, 448, 448, 1, None), {})
 
     def token_chat():
         model.run(classes.RKLLMInferMode.RKLLM_INFER_GENERATE, classes.RKLLMInputType.RKLLM_INPUT_TOKEN,
