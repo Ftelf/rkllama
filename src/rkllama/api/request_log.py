@@ -151,7 +151,9 @@ NULL_TRACE = NullTrace()
 
 
 def traced_stream(trace, stream):
-    """The server closes the generator when the client leaves, which raises GeneratorExit here."""
+    """A close of the generator raises GeneratorExit here. The server closes it when the client leaves, and
+    format_utils.handle_ollama_response after the last line of a /v1 stream. That stream already has its
+    outcome, and set_outcome keeps the first one."""
     try:
         yield from stream
     except GeneratorExit:
