@@ -80,6 +80,22 @@ If a process is still alive after 5 s, a WARNING line with its process id replac
 
 Reasons: `idle` (not used for `max_minutes_loaded_in_memory`, counted from the end of its last request; a model with a running request is never unloaded for being idle), `slot` (all NPU domains taken, least recently used idle model evicted), `memory` (not enough RAM or RKNN memory; a model with a running request is not evicted), `dead worker` (the worker process had died), `file type` (the type of the model folder changed after the load, for example after an `.rkllm` file was added to the folder of a `.gguf` model; the next request waits for the running requests, then unloads the model and loads the new file. If it must wait, one INFO line says so: `The file type of model <model> changed: a request waits for the running requests before the reload`), `shutdown` (server stopping), `api` (unload, delete, or a `generate` or `chat` request without text and with `keep_alive` 0; it waits for the model's running loads and requests, up to `max_seconds_waiting_worker_response`, then stops the model anyway and logs a warning. If the model still loads at this limit, the warning says so, and an `Unloading model` line follows only if the model is stopped), `prefill drop` (the client of a chat or completion request left before the first token, and its prompt has at least `prefill_drop_kill_min_tokens` tokens; the worker is killed without waiting: the kill logs `Killing worker <model> without waiting (reason: prefill drop).` at INFO, and after the lines of the unload one line names the request id, the prompt's token count and the key: `request <id>: the client of model <model> left before the first token of a prompt of <n> tokens (prefill_drop_kill_min_tokens=<key>): killed its worker (unload reason: prefill drop)`. If another request runs or waits on the model, or the model was unloaded or loaded again meanwhile, the worker is not killed, and that line ends instead with `: its worker was not killed, because another request runs or waits on the model, or the model was unloaded or loaded again meanwhile`). A load is logged by the existing `Worker for model <model> created and running...` line.
 
+The next line of the same load has the facts of the model. A failed load has neither of these two lines. It writes one ERROR line with the same facts and with the other loaded models, after the ERROR lines with the reason:
+
+```
+Loaded model qwen2.5:3b: format=rkllm file=Qwen2.5-3B.rkllm size=3530000000 num_ctx=4096 domains=9 duration_ms=5210
+Could not load model qwen3.5:4b: format=rkllm file=Qwen3.5-4B.rkllm size=4640000000 num_ctx=4096 domains=8 duration_ms=2100. Other loaded models: qwen2.5:3b (size=3530000000 num_ctx=4096 domains=9)
+```
+
+- `format`: `rkllm`, `gguf` or `rknn`.
+- `file`: the path in the model folder. For an RKNN model, all `.rknn` and `.onnx` files, separated by commas. It is left out if a `.gguf` folder has no file to load, for example only an `mmproj` file.
+- `size`: the bytes of all `.rkllm`, `.gguf` and `.rknn` files in the model folder, as in `/api/ps`, and not only of the loaded file. An `.onnx` file does not count.
+- `num_ctx`: the context length, only for `.rkllm`. For `.gguf`, llama-server decides it.
+- `domains`: the NPU domains that rkllama gave to the model.
+- `duration_ms`: the time from the start of the process to the result of the load. For a failed load, it includes the stop of the process. For `.gguf`, it includes each new start with one more domain. It does not include the time to unload other models before the load.
+
+Some loads end earlier and have none of these lines, for example if no NPU domain is free, if the Modelfile is missing or not usable, if the `config.ini` of a `.gguf` model cannot be parsed, or if the system cannot start the process of an `.rkllm` or RKNN model. A `.gguf` load writes the ERROR line also if llama-server cannot start. Image generation starts one process for each image and also has none of them.
+
 ## Not covered
 
 A `generate` or `chat` request that unloads the model has no request lines, only the unload line, and no line at all if the model is neither loaded nor loading. Requests that go to `.gguf` models (proxied to `llama-server`) and to the RKNN endpoints (image, speech, transcription, translation) have no request lines.

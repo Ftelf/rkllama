@@ -1647,16 +1647,37 @@ class WorkerManager:
         if not is_rkllm_model(model_name) and not is_gguf_model(model_name) and not self.is_memory_available_for_rknn_model(worker_model.worker_model_info.size):
             self.unload_oldest_rknn_models_from_memory(worker_model.worker_model_info.size)
 
+        # Read before the start, so an error here leaves no process behind
+        file_format = "rkllm" if is_rkllm_model(model_name) else "gguf" if is_gguf_model(model_name) else "rknn"
+        files = sorted(get_rknn_onnx_files_from_model(model_dir)) if file_format == "rknn" else [model_path]
+        file_names = ",".join(os.path.relpath(file, model_dir) for file in files if file)
+        file_fact = f" file={clean(file_names)}" if file_names else ""
+
+        started = time.monotonic()
         model_loaded = worker_model.create_worker_process(base_domain_ids, model_path, model_dir, options)
+        duration_ms = round((time.monotonic() - started) * 1000)
+        facts = (f"{clean(model_name)}: format={file_format}{file_fact} "
+                 f"{self._memory_facts(worker_model.worker_model_info)} duration_ms={duration_ms}")
 
         if not model_loaded:
+            with self._workers_cond:
+                others = [f"{clean(name)} ({self._memory_facts(worker.worker_model_info)})"
+                          for name, worker in self.workers.items()]
+            # The runtime returns only -1, also if the other models leave too little NPU address space
+            logger.error(f"Could not load model {facts}. Other loaded models: {', '.join(others) or 'none'}")
             return False
         else:    
             with self._workers_cond:
                 self.workers[model_name] = worker_model
                 self._state_changed_locked()
             logger.info(f"Worker for model {model_name} created and running...")
+            logger.info(f"Loaded model {facts}")
             return True
+
+    @staticmethod
+    def _memory_facts(info) -> str:
+        num_ctx = "" if info.num_ctx is None else f" num_ctx={info.num_ctx}"
+        return f"size={info.size}{num_ctx} domains={','.join(map(str, info.base_domain_id))}"
 
     def unload_oldest_rknn_models_from_memory(self, memory_required):
         """Unload idle RKNN models, least recently used first, until memory_required bytes fit into

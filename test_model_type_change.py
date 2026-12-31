@@ -28,7 +28,7 @@ def model(env, monkeypatch, tmp_path):
         return True
 
     def loader(model_name, options):
-        return None if env.manager.add_worker(model_name, None, None) else "load failed"
+        return None if env.manager.add_worker(model_name, None, str(tmp_path / model_name)) else "load failed"
 
     monkeypatch.setattr(env.worker_mod.rkllama.config, "get_path", lambda key, *args: str(tmp_path))
     monkeypatch.setattr(env.worker_mod.Worker, "create_worker_process", create_worker_process)

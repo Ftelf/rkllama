@@ -43,7 +43,8 @@ def _use_fake_workers(env, monkeypatch, created, load_seconds=0.0, outcomes=None
     class FakeWorker:
         def __init__(self, model_name, base_domain_id, loaded_by=None):
             self.worker_model_info = types.SimpleNamespace(
-                model=model_name, size=size, base_domain_id=[base_domain_id], last_call=datetime.now())
+                model=model_name, size=size, num_ctx=None, base_domain_id=[base_domain_id],
+                last_call=datetime.now())
 
         def create_worker_process(self, base_domain_ids, model_path, model_dir, options=None):
             created.append(self)
