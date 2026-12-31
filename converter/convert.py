@@ -13,7 +13,9 @@ import re
 import shutil
 import signal
 import struct
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 STEPS = ("download", "calibrate", "convert", "setup")
@@ -31,6 +33,12 @@ IGNORED_FILES = ["*/*", "consolidated*"]
 # because transformers 4.57.6 adds no BOS token to a raw prompt of some models if the class is another one
 LLAMA_TOKENIZERS = ["LlamaTokenizer", "LlamaTokenizerFast"]
 BOARD_CLASS = "board_tokenizer_class"
+ARCHITECTURE_CHECK = """
+import sys
+from rkllm.api import RKLLM
+RKLLM().load_huggingface(model=sys.argv[1], device="cpu", dtype="float32", load_weight=False)
+"""
+ARCHITECTURE_CHECK_SECONDS = 120
 TOKENIZER_TEST = "Explain in two sentences: why is the sky blue?\n  x = 12.5 # 你好, žluťoučký"
 
 
@@ -156,6 +164,38 @@ def check_support(job):
                      f"can be incomplete or damaged. The error was: {type(e).__name__}: {e}")
 
 
+def check_architecture(job):
+    """Stop if the output of rkllm-toolkit refuses the architecture, also before a crash or the time limit. Without a
+    refusal, the converter continues."""
+    names = read_json(job.source / "config.json").get("architectures")
+    if not names:
+        return
+    print("Asking rkllm-toolkit if it supports the architecture. This can take a minute.", flush=True)
+    env = {name: value for name, value in os.environ.items() if name != "HF_TOKEN"}
+    # A file, because a process that the toolkit left behind can hold a pipe open until the time limit
+    with tempfile.TemporaryFile() as output:
+        try:
+            # -P keeps the Python files of the work folder out of the imports of the toolkit
+            code = subprocess.run([sys.executable, "-P", "-c", ARCHITECTURE_CHECK, str(job.source)], env=env,
+                                  stdout=output, stderr=subprocess.STDOUT, timeout=ARCHITECTURE_CHECK_SECONDS).returncode
+            problem = f"exit code {code}" if code else None
+        except subprocess.TimeoutExpired:
+            problem = f"no end after {ARCHITECTURE_CHECK_SECONDS} seconds"
+        output.seek(0)
+        text = output.read().decode(errors="replace")
+    # rkllm-toolkit 1.3.1 returns -1 for a supported architecture too, because the folder has no weights
+    for name in names:
+        if f"Not support {name}!" in text:
+            sys.exit(f"rkllm-toolkit {job.settings['toolkit']} does not support the architecture {name} of {job.repo}.")
+    # rkllm-toolkit 1.3.1 catches an error in the loading of a model, prints it and ends with exit code 0
+    if not problem and "Catch exception" in text:
+        problem = "an error in the toolkit"
+    if problem:
+        last = "\n".join(text.strip().splitlines()[-5:])[-1000:] or "none"
+        print(f"The check of the architecture did not work ({problem}), so the converter continues without it. "
+              f"The last output was:\n{last}", flush=True)
+
+
 def tokenizer_is_correct(source):
     """transformers can split a text in another way than tokenizer.json, without an error."""
     from tokenizers import Tokenizer
@@ -197,6 +237,7 @@ def download(job):
     if not tokenizer_is_correct(job.source):
         sys.exit(f"The tokenizer of {job.repo} does not work correctly in this container. The calibration would use "
                  "wrong text, so the conversion stops.")
+    check_architecture(job)
     fetch(["*.safetensors"])
     if not has_weights(job.source):
         sys.exit(f"{job.repo} has no complete set of .safetensors files.")
