@@ -1,11 +1,23 @@
 # Reading the server log: the life of one request
 
-Every request to an RKLLM model (`/api/chat`, `/api/generate`, `/api/embed`, `/api/embeddings` and the `/v1` forms) writes one **start** line and one **end** line at INFO level, with the same short random id (8 hex characters):
+Every request to one of these routes writes one **start** line and one **end** line at INFO level, with the same short random id (8 hex characters):
 
 ```
 rkllama.request - INFO - request 3fa9c21e start endpoint=chat api=ollama model=qwen2.5:3b
 rkllama.request - INFO - request 3fa9c21e end outcome=finished duration_ms=1840 tokens=57 prompt_tokens=214 prompt_ms=310 answer_ms=1420 tokens_per_second=40.14
 ```
+
+| routes | `endpoint` | model |
+|---|---|---|
+| `/api/chat`, `/v1/chat/completions` | `chat` | `.rkllm` or `.gguf` |
+| `/api/generate`, `/v1/completions` | `generate` | `.rkllm` or `.gguf` |
+| `/api/embed`, `/api/embeddings`, `/v1/embeddings` | `embed` | `.rkllm` or `.gguf` |
+| `/v1/images/generations` | `image` | RKNN |
+| `/v1/audio/speech` | `speech` | RKNN |
+| `/v1/audio/transcriptions` | `transcription` | RKNN |
+| `/v1/audio/translations` | `translation` | RKNN |
+
+The start line comes before the load of the model. A request that rkllama refuses before the load writes no line, for example a request with a wrong field.
 
 Only categories, numbers and the model name are logged. Prompt text, answer text, options and error texts never are.
 
@@ -16,7 +28,7 @@ Only categories, numbers and the model name are logged. Prompt text, answer text
 | `finished` | the worker finished the answer. A request without text (an embed request on `/api`, `/api/generate` and `/v1/completions` without `prompt`, `/api/chat` without `messages`) only loads the model and ends with `tokens=0` |
 | `token limit` | the answer was cut by `max_new_tokens` (the limit of the request or the Modelfile, or the free context if that is smaller or if there is no limit), and its `done_reason` or `finish_reason` is `length`. The worker reports no finish reason, and on RK3588 (rkllm 1.3.x) the runtime counts one token less than the limit at a cut (limits 6, 8, 12, 16 gave 5, 7, 11, 15), so this is `tokens >= max_new_tokens - 1`; a model that ends by itself on exactly that count looks the same |
 | `stop text` | the answer reached a text of `stop` (the request) or `STOP` (the Modelfile), and rkllama aborted the run. Its `done_reason` or `finish_reason` is `stop` |
-| `client gone` | the client closed its connection before the answer was complete. A non-stream chat or completion request and an embed request of an rkllm model show it too: the server checks the client socket while it waits for the worker (it needs the built-in werkzeug server). `.gguf` requests are never checked. `tokens` is what was read so far. For an embed request, it is the input tokens of the texts that were embedded before the server saw the drop |
+| `client gone` | the client closed its connection before the answer was complete. A non-stream chat or completion request and an embed request of an rkllm model show it too: the server checks the client socket while it waits for the worker (it needs the built-in werkzeug server). A `.gguf` request without a stream is never checked. `tokens` is what was read so far. For an embed request, it is the input tokens of the texts that were embedded before the server saw the drop |
 | `aborted` | the worker reported empty stats although this request did not time out. A request's timeout aborts only its own run (issue #37), so this is not expected; an unverified possible cause is a run that reports all-zero stats by itself (e.g. a prompt-cache hit) |
 | `timed out` | no worker message within `max_seconds_waiting_worker_response`. `tokens` is what was read before the timeout: the answer tokens of a generate or chat, or the input tokens of the entries an embed request had already embedded; `0` when nothing was read. The timeout itself is never counted |
 | `worker dead` | the worker process exited or closed the pipe without a result |
@@ -33,9 +45,21 @@ The fields are absent if the worker sent no stats (an error, a timeout, a client
 
 `tokens=-` means that the count is not known, for example if the model could not be loaded or the worker of a chat request died before the first token. An embed request that fails in or after a run shows the input tokens of the texts that were embedded, `0` if none.
 
+## `.gguf`, image and audio requests
+
+These requests have the same two lines, with these differences:
+
+- The outcomes are only `finished`, `client gone`, `timed out`, `worker dead` and `error`. A `.gguf` request never says `token limit` or `stop text`. An answer that the limit cut is `finished`.
+- `client gone`: rkllama sees only a client that leaves a `.gguf` stream before the last line, or an image request before its first image starts. It does not see a client that leaves a `.gguf` request without a stream, or an audio request. Such a request ends as `finished`.
+- `worker dead`: rkllama could not connect to llama-server, or the connection broke. For an image request, the image process ended without an image. That is also the outcome if the generation failed with an exception.
+- `error`: also an HTTP error of llama-server or an error event in its stream. An image request with `stream` turned on has both lines and this outcome.
+- `tokens`: for `.gguf`, the count comes from the usage data of llama-server: `completion_tokens`, or `prompt_tokens` for an embed request. It is `0` if the request only loaded the model, and `-` if the answer has no usage data. A stream of `/api/chat` or `/api/generate` always has `-`. A stream of `/v1/chat/completions` has a count only if the request sets `include_usage` in `stream_options`. For an image or audio request it is always `-`.
+- The four fields after `tokens` are always absent.
+- For an image request, `duration_ms` includes the wait for another image request.
+
 ## Following one id
 
-The id is also sent to the worker (as the last element of the task) and used by the worker manager. Grep for it:
+The id is also sent to the worker (as the last element of the task) and used by the worker manager. For a `.gguf` or audio request, only the lines `model reused` and `loading` have it. For an image request, no other line has it. Grep for it:
 
 ```
 request 3fa9c21e start endpoint=chat api=ollama model=qwen2.5:3b
@@ -98,4 +122,4 @@ Some loads end earlier and have none of these lines, for example if no NPU domai
 
 ## Not covered
 
-A `generate` or `chat` request that unloads the model has no request lines, only the unload line, and no line at all if the model is neither loaded nor loading. Requests that go to `.gguf` models (proxied to `llama-server`) and to the RKNN endpoints (image, speech, transcription, translation) have no request lines.
+A `generate` or `chat` request that unloads the model has no request lines, only the unload line, and no line at all if the model is neither loaded nor loading.

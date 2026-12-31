@@ -987,7 +987,7 @@ def run_rknn_worker(name, task_queue, result_queue, model_dir, options=None):
 
 def run_rknn_process(name, task, model_input):
     """Run the task in a new process and return its result. Raises TimeoutError if no result comes
-    within max_seconds_waiting_worker_response, and RuntimeError if the process exits without a
+    within max_seconds_waiting_worker_response, and WorkerDeadError if the process exits without a
     result."""
     if task != WORKER_TASK_GENERATE_IMAGE:
         raise RuntimeError(f"Unknown task: {task}")
@@ -1014,7 +1014,7 @@ def run_rknn_process(name, task, model_input):
             _wait_for_exit(rknn_process.is_alive, DEAD_WORKER_EXIT_WAIT_SECONDS)
             logger.error(f"The image generation of model {name} failed: its process exited "
                          f"(exitcode={rknn_process.exitcode}) without an image.")
-            raise RuntimeError(f"The image generation of model '{name}' failed. Check the rkllama server log.") from e
+            raise WorkerDeadError(f"The image generation of model '{name}' failed. Check the rkllama server log.") from e
     finally:
         parent_pipe.close()
         rknn_process.terminate()

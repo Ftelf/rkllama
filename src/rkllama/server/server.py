@@ -1,3 +1,4 @@
+import contextlib
 import contextvars
 import errno
 import sys, os, subprocess, resource, argparse, shutil, time, requests, json, datetime, logging
@@ -27,7 +28,8 @@ from rkllama.api.model_utils import (
 )
 from rkllama.api.parsers import derived_parser_name
 from rkllama.api.worker import ModelSlotsBusy, WorkerManager
-from rkllama.api.errors import ApiError, protocol_of, error_body, OLLAMA, OPENAI, INTERNAL_ERROR_MESSAGE
+from rkllama.api.errors import ApiError, WorkerDeadError, protocol_of, error_body, OLLAMA, OPENAI, INTERNAL_ERROR_MESSAGE
+from rkllama.api.request_log import RequestTrace, traced_stream, FINISHED, CLIENT_GONE, TIMED_OUT, WORKER_DEAD, ERROR
 
 import rkllama.config
 
@@ -1812,6 +1814,44 @@ def ollama_version():
     }), 200
 
 
+def _failure_outcome(error):
+    """The outcome in the request log for an exception that ends a request."""
+    from rkllama.api.server_utils import CLIENT_GONE_STATUS
+    if isinstance(error, ApiError) and error.code == "timeout":
+        return TIMED_OUT
+    if isinstance(error, ApiError) and error.status == CLIENT_GONE_STATUS:
+        return CLIENT_GONE
+    return WORKER_DEAD if isinstance(error.__cause__, WorkerDeadError) else ERROR
+
+
+@contextlib.contextmanager
+def _traced_request(endpoint, model_name, path):
+    """Log the start and the end line of a request (RequestTrace, with ``endpoint`` as the label) around the
+    block. If the block sets ``owned_by_stream``, traced_stream logs the end line."""
+    trace = RequestTrace(endpoint, model_name, protocol_of(path))
+    trace.start()
+    try:
+        yield trace
+    except BaseException as e:
+        trace.end(_failure_outcome(e))
+        raise
+    if not trace.owned_by_stream:
+        trace.end(FINISHED)
+
+
+@contextlib.contextmanager
+def _loaded_audio_model(endpoint, model_name):
+    """Load the model if needed, and keep it marked busy for the block. Also logs the lines of
+    _traced_request, and the duration contains the load."""
+    from rkllama.api.server_utils import load_and_begin_request_or_error
+    with _traced_request(endpoint, model_name, request.path) as trace:
+        load_and_begin_request_or_error(model_name, request_id=trace.id)
+        try:
+            yield
+        finally:
+            variables.worker_manager_rkllm.end_request(model_name)
+
+
 @app.route('/v1/images/generations', methods=['POST'])
 @_unexpected_error_is_500
 def generate_image_openai():
@@ -1889,18 +1929,19 @@ def generate_image_openai():
     # No load and no busy mark here: WorkerManager.generate_image does not use a worker. It starts
     # a new process for each image
     from rkllama.api.server_utils import GenerateImageEndpointHandler
-    return GenerateImageEndpointHandler.handle_request(
-          model_name=model_name,
-          prompt=prompt,
-          stream=stream,
-          size=size,
-          response_format=response_format,
-          output_format=output_format,
-          num_images=num_images,
-          seed=seed,
-          num_inference_steps=num_inference_steps,
-          guidance_scale=guidance_scale,
-          base_url=request.host_url)
+    with _traced_request("image", model_name, request.path):
+        return GenerateImageEndpointHandler.handle_request(
+              model_name=model_name,
+              prompt=prompt,
+              stream=stream,
+              size=size,
+              response_format=response_format,
+              output_format=output_format,
+              num_images=num_images,
+              seed=seed,
+              num_inference_steps=num_inference_steps,
+              guidance_scale=guidance_scale,
+              base_url=request.host_url)
 
 
 @app.route('/files/<model_name>/images/<file_name>', methods=['GET'])
@@ -1977,15 +2018,11 @@ def generate_speech_openai():
     _refuse_rkllm_and_gguf_model(data.get("model"), model_name, "speech")
     fields = _speech_fields(data, model_name)
 
-    from rkllama.api.server_utils import load_and_begin_request_or_error
-    load_and_begin_request_or_error(model_name)
-    try:
-        from rkllama.api.server_utils import GenerateSpeechEndpointHandler
+    from rkllama.api.server_utils import GenerateSpeechEndpointHandler
+    with _loaded_audio_model("speech", model_name):
         return GenerateSpeechEndpointHandler.handle_request(
               model_name=model_name,
               **fields)
-    finally:
-        variables.worker_manager_rkllm.end_request(model_name)
 
 
 def _audio_text_format(form):
@@ -2068,17 +2105,13 @@ def generate_transcriptions_openai():
                        param="to_language")
     file = _audio_file(file)
 
-    from rkllama.api.server_utils import load_and_begin_request_or_error
-    load_and_begin_request_or_error(model_name)
-    try:
-        from rkllama.api.server_utils import GenerateTranscriptionsEndpointHandler
+    from rkllama.api.server_utils import GenerateTranscriptionsEndpointHandler
+    with _loaded_audio_model("transcription", model_name):
         return GenerateTranscriptionsEndpointHandler.handle_request(
               model_name=model_name,
               file=file,
               language=language,
               response_format=response_format)
-    finally:
-        variables.worker_manager_rkllm.end_request(model_name)
 
 
 @app.route('/v1/audio/translations', methods=['POST'])
@@ -2115,17 +2148,13 @@ def generate_translations_openai():
     if DEBUG_MODE:
         logger.debug(f"API OpenAI Generate Transcription request data: {form}")
 
-    from rkllama.api.server_utils import load_and_begin_request_or_error
-    load_and_begin_request_or_error(model_name)
-    try:
-        from rkllama.api.server_utils import GenerateTranslationsEndpointHandler
+    from rkllama.api.server_utils import GenerateTranslationsEndpointHandler
+    with _loaded_audio_model("translation", model_name):
         return GenerateTranslationsEndpointHandler.handle_request(
               model_name=model_name,
               file=file,
               language=language,
               response_format=response_format)
-    finally:
-        variables.worker_manager_rkllm.end_request(model_name)
 
 
 
@@ -2580,16 +2609,18 @@ class RouteTranslators:
     llama_server: Callable
     # Endpoint of llama-server that gets the body
     upstream_path: str
+    # Label of the request log, the same as that of the endpoint handler for an .rkllm model
+    endpoint: str
 
 
 ROUTES = {
-    "/api/chat": RouteTranslators(_chat_to_rkllm, _chat_to_llama_server, "/v1/chat/completions"),
-    "/api/generate": RouteTranslators(_generate_to_rkllm, _generate_to_llama_server, "/v1/chat/completions"),
-    "/api/embed": RouteTranslators(_embed_to_rkllm, _embed_to_llama_server, "/v1/embeddings"),
-    "/api/embeddings": RouteTranslators(_legacy_embed_to_rkllm, _legacy_embed_to_llama_server, "/v1/embeddings"),
-    "/v1/chat/completions": RouteTranslators(_chat_completions_to_rkllm, _chat_completions_to_llama_server, "/v1/chat/completions"),
-    "/v1/completions": RouteTranslators(_completions_to_rkllm, _completions_to_llama_server, "/v1/completions"),
-    "/v1/embeddings": RouteTranslators(_embeddings_to_rkllm, _embeddings_to_llama_server, "/v1/embeddings"),
+    "/api/chat": RouteTranslators(_chat_to_rkllm, _chat_to_llama_server, "/v1/chat/completions", "chat"),
+    "/api/generate": RouteTranslators(_generate_to_rkllm, _generate_to_llama_server, "/v1/chat/completions", "generate"),
+    "/api/embed": RouteTranslators(_embed_to_rkllm, _embed_to_llama_server, "/v1/embeddings", "embed"),
+    "/api/embeddings": RouteTranslators(_legacy_embed_to_rkllm, _legacy_embed_to_llama_server, "/v1/embeddings", "embed"),
+    "/v1/chat/completions": RouteTranslators(_chat_completions_to_rkllm, _chat_completions_to_llama_server, "/v1/chat/completions", "chat"),
+    "/v1/completions": RouteTranslators(_completions_to_rkllm, _completions_to_llama_server, "/v1/completions", "generate"),
+    "/v1/embeddings": RouteTranslators(_embeddings_to_rkllm, _embeddings_to_llama_server, "/v1/embeddings", "embed"),
 }
 
 
@@ -2634,16 +2665,46 @@ def _is_timeout(error):
         isinstance(cause, ProtocolError) and any(isinstance(arg, socket.timeout) for arg in cause.args))
 
 
-def _llama_server_failure(error, model_name, worker):
+def _llama_server_failure(error, model_name, worker, trace):
     """The ApiError for an exception while rkllama asks llama-server or reads its answer. A refused or
     broken connection also flags ``worker``, the Worker object that this request used, so that the next
-    request waits for the exit of a crashed llama-server and loads the model again."""
+    request waits for the exit of a crashed llama-server and loads the model again.
+
+    Sets the outcome with a plain assignment, because a stream can fail after its last line."""
     if _is_timeout(error):
         from rkllama.api.server_utils import worker_timeout_error
+        trace.outcome = TIMED_OUT
         return worker_timeout_error(model_name, int(rkllama.config.get("model", "max_seconds_waiting_worker_response")))
+    trace.outcome = ERROR
     if isinstance(error, (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)):
+        trace.outcome = WORKER_DEAD
         worker.pipe_closed_without_result = True
     return ApiError(500, INTERNAL_ERROR_MESSAGE)
+
+
+def _usage_tokens(answer, endpoint):
+    """The ``tokens`` of the request log from an answer or a stream chunk of llama-server. None if it has no
+    usable count."""
+    usage = answer.get("usage") if isinstance(answer, dict) else None
+    tokens = usage.get("prompt_tokens" if endpoint == "embed" else "completion_tokens") if isinstance(usage, dict) else None
+    return tokens if type(tokens) is int else None
+
+
+def _stream_line_tokens(line, endpoint):
+    # The text test saves the JSON parsing of a line without usage data
+    if '"usage"' not in line:
+        return None
+    try:
+        return _usage_tokens(json.loads(line.removeprefix("data:")), endpoint)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _completes_answer(line, openai):
+    """True for the line after which a client has the whole answer and can close the stream."""
+    if openai:
+        return line == "data: [DONE]"
+    return '"done": true' in line and json.loads(line)["done"]
 
 
 def forward_request_to_llama_cpp_worker(request):
@@ -2668,11 +2729,17 @@ def forward_request_to_llama_cpp_worker(request):
         raise ApiError(500, f"No model file found in '{model_name}' directory")
     data = dict(exchange.body, model=model_name)
 
+    with _traced_request(route.endpoint, model_name, request.path) as trace:
+        return _ask_llama_server(route, exchange, data, model_name, trace)
+
+
+def _ask_llama_server(route, exchange, data, model_name, trace):
+    """Load the model if needed, send ``data`` to its llama-server and return the answer of the route."""
     from rkllama.api.server_utils import load_and_begin_request_or_error
     from rkllama.api.format_utils import ollama_stream_error_to_openai, OPENAI_STREAM_DONE
     # Outside the try: if this call raises, there is no busy mark for the finally to release. Nothing
     # between this call and the try may raise, because the busy mark would stay
-    load_and_begin_request_or_error(model_name)
+    load_and_begin_request_or_error(model_name, request_id=trace.id)
     released_by_stream = False
 
     try:
@@ -2683,6 +2750,7 @@ def forward_request_to_llama_cpp_worker(request):
             raise ApiError(500, f"Model '{model_name}' is not loaded (it may have been unloaded meanwhile). Try again.")
 
         if exchange.empty_answer:
+            trace.tokens = 0
             return exchange.empty_answer("load"), 200
 
         proxy_route_url = f"http://localhost:{worker.worker_model_info.llama_cpp_port}{route.upstream_path}"
@@ -2715,12 +2783,13 @@ def forward_request_to_llama_cpp_worker(request):
                 content = content.decode("utf-8")
                 content = json.loads(content)
                 logger.debug(f"Llama.cpp original response: {content}")
+                trace.tokens = _usage_tokens(content, trace.endpoint)
                 content = exchange.answer(content)
                 logger.debug("Llama.cpp answer to the client: %s", content)
 
                 return content, response.status_code
 
-        openai = protocol_of(request.path) == OPENAI
+        openai = trace.api == OPENAI
 
         def upstream_lines():
             for line in response.iter_lines():
@@ -2733,6 +2802,9 @@ def forward_request_to_llama_cpp_worker(request):
                     if message is not None:
                         logger.error(f"llama-server ended the stream of model '{model_name}' with an error: {line}")
                         raise LlamaServerStreamError(message)
+                tokens = _stream_line_tokens(line, trace.endpoint)
+                if tokens is not None:
+                    trace.tokens = tokens
                 yield line
 
         def error_frame(message):
@@ -2748,20 +2820,26 @@ def forward_request_to_llama_cpp_worker(request):
                 with response:
                     for line in exchange.answer(upstream_lines()):
                         logger.debug(f"Llama.cpp stream line to the client: {line}")
+                        # Before the yield, because the client can close the stream at this line
+                        if _completes_answer(line, openai):
+                            trace.set_outcome(FINISHED)
                         yield f"{line}\n"
+                trace.set_outcome(FINISHED)
             except LlamaServerStreamError as e:
+                trace.outcome = ERROR
                 yield error_frame(str(e))
             except ToolCallArgumentsError as e:
+                trace.outcome = ERROR
                 logger.error(f"The answer for model '{model_name}' failed: {e}")
                 yield error_frame(str(e))
             except Exception as e:
                 logger.exception(f"The llama-server stream of model '{model_name}' failed")
-                yield error_frame(_llama_server_failure(e, model_name, worker).message)
+                yield error_frame(_llama_server_failure(e, model_name, worker, trace).message)
             finally:
                 variables.worker_manager_rkllm.end_request(model_name)
 
-        released_by_stream = True
-        return Response(stream_with_context(generate_and_release()),
+        released_by_stream = trace.owned_by_stream = True
+        return Response(stream_with_context(traced_stream(trace, generate_and_release())),
                         mimetype="text/event-stream" if openai else "application/x-ndjson")
 
     except ApiError:
@@ -2771,7 +2849,7 @@ def forward_request_to_llama_cpp_worker(request):
         raise ApiError(500, str(e)) from e
     except Exception as e:
         logger.exception(f"Error routing to llama-server for model '{model_name}': {e}")
-        raise _llama_server_failure(e, model_name, worker) from e
+        raise _llama_server_failure(e, model_name, worker, trace) from e
     finally:
         if not released_by_stream:
             variables.worker_manager_rkllm.end_request(model_name)
