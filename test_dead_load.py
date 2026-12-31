@@ -88,6 +88,14 @@ def _abort_in_rknn(env, monkeypatch):
     monkeypatch.setattr(env.worker_mod, "is_rkllm_model", lambda name: False)
 
 
+def _reasons(caplog, loaded=False):
+    """The ERROR lines of a load without the last one, which only a failed load has."""
+    errors = _worker_logs(caplog, logging.ERROR)
+    if not loaded:
+        assert errors.pop().startswith(f"Could not load model {MODEL}: ")
+    return errors
+
+
 @pytest.mark.parametrize("abort", [_abort_in_rkllm, _abort_in_rknn], ids=["rkllm", "rknn"])
 def test_a_worker_that_dies_during_the_load_fails_the_load_at_once(env, load, monkeypatch, caplog, abort):
     abort(env, monkeypatch)
@@ -97,7 +105,7 @@ def test_a_worker_that_dies_during_the_load_fails_the_load_at_once(env, load, mo
 
     assert loaded is False
     assert seconds < 2
-    assert _worker_logs(caplog, logging.ERROR) == [f"The worker process of the model {MODEL} exited (exitcode=134) during the load."]
+    assert _reasons(caplog) == [f"The worker process of the model {MODEL} exited (exitcode=134) during the load."]
     assert env.manager.workers == {}
 
 
@@ -117,7 +125,7 @@ def test_a_dead_worker_whose_sentinel_is_not_ready_fails_the_load_at_once(load, 
 
     assert loaded is False
     assert seconds < 2
-    [error] = _worker_logs(caplog, logging.ERROR)
+    [error] = _reasons(caplog)
     assert "exitcode=134" in error
 
 
@@ -136,7 +144,7 @@ def test_the_log_has_the_exit_code_of_a_worker_that_needs_time_to_exit(load, cap
 
     assert loaded is False
     assert load.processes[0].exitcode == 134
-    [error] = _worker_logs(caplog, logging.ERROR)
+    [error] = _reasons(caplog)
     assert "exitcode=134" in error
 
 
@@ -148,7 +156,7 @@ def test_a_worker_that_closed_its_files_and_runs_on_is_not_logged_as_exited(env,
 
     assert loaded is False
     process = load.processes[0]
-    assert _worker_logs(caplog, logging.ERROR) == [
+    assert _reasons(caplog) == [
         f"The worker process of the model {MODEL} (pid {process.pid}) closed its files during the load but is still running after 0.2 s."]
     assert process.exitcode == -signal.SIGTERM
 
@@ -197,7 +205,7 @@ def test_a_worker_that_sent_its_result_and_ended_is_judged_by_the_result(env, lo
     loaded, _ = load.call()
 
     assert loaded is expected
-    assert _worker_logs(caplog, logging.ERROR) == []
+    assert _reasons(caplog, loaded) == []
 
 
 def test_a_result_that_comes_between_the_read_and_the_exit_counts(env, load, caplog):
@@ -246,7 +254,7 @@ def test_a_load_without_a_result_in_time_logs_the_timeout_and_leaves_no_process(
 
     assert loaded is False
     assert seconds >= 1
-    assert _worker_logs(caplog, logging.ERROR) == [f"No response received creating the Worker of the model {MODEL} in 1 seconds."]
+    assert _reasons(caplog) == [f"No response received creating the Worker of the model {MODEL} in 1 seconds."]
     assert load.processes[0].exitcode == exitcode
 
 
@@ -261,5 +269,5 @@ def test_a_process_that_survives_the_kill_after_a_failed_load_is_reported(env, l
 
     assert loaded is False
     assert load.processes[0].killed
-    [_, error] = _worker_logs(caplog, logging.ERROR)
+    [_, error] = _reasons(caplog)
     assert MODEL in error and "pid 4242" in error and "still alive" in error
