@@ -412,6 +412,11 @@ Example directory structure for multimodal:
            └── text_encoder
               |── config.json
               |── model.rknn
+           └── tokenizer (optional)
+              |── merges.txt
+              |── special_tokens_map.json
+              |── tokenizer_config.json
+              |── vocab.json
            └── unet
               |── config.json
               |── model.rknn
@@ -435,6 +440,16 @@ Example directory structure for multimodal:
            └── text_encoder_2
               |── config.json
               |── model.rknn
+           └── tokenizer (optional)
+              |── merges.txt
+              |── special_tokens_map.json
+              |── tokenizer_config.json
+              |── vocab.json
+           └── tokenizer_2 (optional)
+              |── merges.txt
+              |── special_tokens_map.json
+              |── tokenizer_config.json
+              |── vocab.json
            └── unet
               |── config.json
               |── model.rknn

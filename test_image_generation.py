@@ -222,6 +222,7 @@ def test_the_seed_sets_the_first_latents_and_the_noise_between_the_steps(pipelin
     assert seen["torch_seed"] == 7
 
 
+TOKENIZER_FILES = ("merges.txt", "vocab.json", "tokenizer_config.json")
 XL, DREAMSHAPER = "stabilityai/stable-diffusion-xl-base-1.0", "SimianLuo/LCM_Dreamshaper_v7"
 
 
@@ -235,6 +236,8 @@ XL, DREAMSHAPER = "stabilityai/stable-diffusion-xl-base-1.0", "SimianLuo/LCM_Dre
 def test_the_tokenizer_of_the_model_folder_goes_before_hugging_face(pipeline, image_generator, tmp_path, folders, expected):
     for folder in folders:
         (tmp_path / folder).mkdir()
+        for name in TOKENIZER_FILES:
+            (tmp_path / folder / name).touch()
     loaded, used = [], {}
 
     def from_pretrained(source, subfolder=None):
@@ -247,6 +250,15 @@ def test_the_tokenizer_of_the_model_folder_goes_before_hugging_face(pipeline, im
     pipeline()
     assert loaded == expected
     assert [used["tokenizer"], used["tokenizer_2"]] == (expected + [None])[:2]
+
+
+@pytest.mark.parametrize("name", TOKENIZER_FILES)
+def test_an_incomplete_tokenizer_folder_names_the_missing_file(pipeline, tmp_path, name):
+    (tmp_path / "tokenizer").mkdir()
+    for other in set(TOKENIZER_FILES) - {name}:
+        (tmp_path / "tokenizer" / other).touch()
+    with pytest.raises(FileNotFoundError, match=f"^The folder tokenizer of the image model has no {name}$"):
+        pipeline()
 
 
 def test_the_size_is_width_x_height(pipeline):

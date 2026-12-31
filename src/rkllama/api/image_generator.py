@@ -345,6 +345,10 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
 def _clip_tokenizer(model_dir, folder, repo):
     path = os.path.join(model_dir, folder)
     if os.path.isdir(path):
+        missing = [name for name in ("merges.txt", "vocab.json", "tokenizer_config.json")
+                   if not os.path.isfile(os.path.join(path, name))]
+        if missing:
+            raise FileNotFoundError(f"The folder {folder} of the image model has no {', '.join(missing)}")
         logger.info(f"Loading {folder} from the model folder")
         return CLIPTokenizer.from_pretrained(path)
     logger.info(f"Loading {folder} of {repo} from Hugging Face or its cache")
