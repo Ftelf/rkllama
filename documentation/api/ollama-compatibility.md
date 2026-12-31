@@ -191,21 +191,24 @@ rkllama downloads one model file from Hugging Face. `model` (or the legacy `name
 curl -X POST http://localhost:8080/api/pull -d '{"model": "<owner>/<repo>/<file>.rkllm/<custom name>"}'
 ```
 
-The answer has the shape of Ollama (`docs/api.md`, "Pull a Model"): one JSON object on each line, with a progress line for each whole percent. There is no `digest`. `<file>` is the path in the repository, with the folder.
+The answer has the shape of Ollama (`docs/api.md`, "Pull a Model"): one JSON object on each line, with a progress line for each whole percent. `<file>` is the path in the repository, with the folder. Ollama has the first 12 digits of the digest there.
 
 ```json
 {"status": "pulling manifest"}
-{"status": "pulling <file>", "total": 2142590208, "completed": 21425903}
+{"status": "pulling <file>", "digest": "sha256:<64 hex digits>", "total": 2142590208, "completed": 21425903}
+{"status": "verifying sha256 digest"}
 {"status": "tokenizer repository: <repository>"}
 {"status": "success"}
 ```
+
+`digest` is the SHA-256 that Hugging Face publishes for a file in Git LFS, the usual place of a model file. After the download, rkllama computes the SHA-256 of the complete file, as Ollama does. For a file of several gigabytes, no line comes during this time. If the SHA-256 is different, the pull ends with the error `digest mismatch, file must be downloaded again: ...`, an existing model is unchanged, and rkllama removes the downloaded file. For a file without a published SHA-256, the lines have no `digest`, the line `verifying sha256 digest` is missing, and rkllama compares only the size. `/pull` makes the same check, but has no line about it.
 
 Only a pull of an `.rkllm` file has a line about the tokenizer (see "The tokenizer of a pulled model" below).
 
 - With `"stream": false`, the answer is one object, `{"status": "success"}`, after the download. The lines about the tokenizer are then only in the server log.
 - An error before the download starts answers `{"error": "..."}` with a status. **HTTP 400**: a wrong body, a name of the Ollama registry, an invalid path or an invalid local name. **HTTP 404**: the repository or the file does not exist at Hugging Face, or is not accessible. **HTTP 500**: any other error.
-- An error during the download is a last line `{"error": "..."}`. With `"stream": false` it is an **HTTP 500**.
-- After an error or a disconnect of the client during the download of the model file, an existing model with the same name is unchanged. If the client disconnects after this download, the new model still replaces the old one. The pull can then end without the tokenizer, and the first request downloads it. A new pull starts from the beginning, but Ollama continues a cancelled pull.
+- An error during the download or the check of the SHA-256 is a last line `{"error": "..."}`. With `"stream": false` it is an **HTTP 500**.
+- After an error or a disconnect of the client during the download of the model file, an existing model with the same name is unchanged. If the client disconnects after this download and the SHA-256 is right (or not published), the new model still replaces the old one. The pull can then end without the tokenizer, and the first request downloads it. A new pull starts from the beginning, but Ollama continues a cancelled pull.
 - If the server stops during a pull, the unfinished file stays in the model directory. As in Ollama, the server removes unfinished files at its start, if they did not change for one hour. After a restart within one hour, the file stays until a later start. The log names each removed file.
 - With `"stream": false`, a disconnect also stops the download of the model file (**HTTP 499**).
 - A successful pull replaces a file with the same name. Other files of the model directory stay. The rest depends on the kind of file:

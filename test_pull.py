@@ -1,4 +1,5 @@
 """/api/pull and /pull with a fake Hugging Face: no test uses the network."""
+import hashlib
 import http.server
 import json
 import logging
@@ -7,6 +8,7 @@ import shutil
 import sys
 import threading
 import time
+import tracemalloc
 import types
 
 import pytest
@@ -20,6 +22,7 @@ from test_model_path_containment import (_fill_disk, _snapshot_with_content, man
 
 SIGNED_URL = "https://cdn.example/f.rkllm?X-Amz-Signature=secret"
 CONTENT = b"0123456789" * 100
+SHA256 = hashlib.sha256(CONTENT).hexdigest()
 CHUNKS = [CONTENT[i:i + 5] for i in range(0, len(CONTENT), 5)]  # two chunks for each percent
 OLD_MODELFILE = 'FROM="f.rkllm"\nHUGGINGFACE_PATH="o/old"\nSYSTEM="keep"\n'
 
@@ -28,7 +31,7 @@ class HuggingFace:
     """An exception in ``chunks`` is raised at its place in the body."""
 
     def __init__(self):
-        self.info = {"type": "file", "size": len(CONTENT)}
+        self.info = {"type": "file", "size": len(CONTENT), "lfs": types.SimpleNamespace(sha256=SHA256)}
         self.status = 200
         self.chunks = CHUNKS
         self.asked = []
@@ -63,11 +66,12 @@ class FileSystem:
     def __init__(self, hub, options):
         self.hub, self.options = hub, options
 
-    def info(self, path, refresh=False):
+    def info(self, path, refresh=False, expand_info=False):
         self.hub.asked.append((path, refresh, self.options))
         if isinstance(self.hub.info, Exception):
             raise self.hub.info
-        return self.hub.info
+        # With refresh=True, huggingface_hub leaves the key out if expand_info is not set
+        return {key: value for key, value in self.hub.info.items() if expand_info or key != "lfs"}
 
 
 class Download:
@@ -159,13 +163,45 @@ def test_a_stream_has_one_json_line_for_each_percent(server, monkeypatch, hub, m
     assert all(line.endswith("\n") and line.count("\n") == 1 for line in lines)
     events = [json.loads(line) for line in lines]
     assert events[0] == {"status": "pulling manifest"}
-    assert events[-2:] == [{"status": "tokenizer repository: o/r"}, {"status": "success"}]
+    assert events[-3:] == [{"status": "verifying sha256 digest"}, {"status": "tokenizer repository: o/r"},
+                           {"status": "success"}]
     assert hub.lookup_timeouts == [10]
     # 5 bytes are 0 %, and then each percent has 10 bytes
-    assert events[1:-2] == [{"status": "pulling f.rkllm", "total": 1000, "completed": n}
+    assert events[1:-3] == [{"status": "pulling f.rkllm", "digest": f"sha256:{SHA256}", "total": 1000, "completed": n}
                             for n in [5, *range(10, 1001, 10)]]
     _assert_pulled(models / "m")
     assert hub.closed == 1
+
+
+@pytest.mark.parametrize("pull", [_api_pull, _legacy_pull], ids=["/api/pull", "/pull"])
+def test_a_file_without_a_published_sha256_has_no_digest(server, monkeypatch, hub, models, pull):
+    hub.info["lfs"] = None
+    answer = "".join(pull(server, monkeypatch).response)
+    assert "digest" not in answer and "rror" not in answer
+    _assert_pulled(models / "m")
+
+
+def test_the_hash_reads_the_file_in_parts(server, tmp_path):
+    big = tmp_path / "big"
+    big.write_bytes(bytes(16 * 1024 * 1024))
+    tracemalloc.start()
+    try:
+        sha256 = server.file_sha256(big)
+        assert tracemalloc.get_traced_memory()[1] < 4 * 1024 * 1024
+    finally:
+        tracemalloc.stop()
+    assert sha256 == hashlib.sha256(bytes(16 * 1024 * 1024)).hexdigest()
+
+
+def test_a_client_drop_before_the_check_changes_nothing(server, monkeypatch, hub, old_model, tmp_path):
+    before = _snapshot_with_content(tmp_path)
+    hashed = []
+    monkeypatch.setattr(server, "file_sha256", lambda path: hashed.append(path) or SHA256)
+    stream = _api_pull(server, monkeypatch).response
+    assert next(line for line in stream if line == '{"status": "verifying sha256 digest"}\n')
+    assert hashed == [] and list(tmp_path.rglob("*.part"))
+    stream.close()
+    assert _snapshot_with_content(tmp_path) == before
 
 
 def test_a_pull_asks_for_fresh_metadata_and_bounds_the_wait(server, monkeypatch, hub):
@@ -300,6 +336,10 @@ def _set_long_body(hub, server, monkeypatch):
     hub.chunks = [*CHUNKS, b"x"]
 
 
+def _set_other_bytes(hub, server, monkeypatch):
+    hub.chunks = [*CHUNKS[:-1], b"56780"]
+
+
 def _set_broken_connection(hub, server, monkeypatch):
     hub.chunks = [*CHUNKS[:50], server.requests.ConnectionError(f"reset, {SIGNED_URL}")]
 
@@ -315,6 +355,8 @@ def _set_full_disk_at_the_modelfile(hub, server, monkeypatch):
 FAILS_AFTER = {
     "short": (_set_short_body, "Download of 'f.rkllm' from 'o/r' is incomplete: 995 of 1000 bytes"),
     "long": (_set_long_body, "Download of 'f.rkllm' from 'o/r' is incomplete: 1001 of 1000 bytes"),
+    "other bytes": (_set_other_bytes, f"digest mismatch, file must be downloaded again: want sha256:{SHA256}, "
+                                      f"got sha256:{hashlib.sha256(CONTENT[:-1] + b'0').hexdigest()}"),
     "connection": (_set_broken_connection, "Download of 'f.rkllm' from 'o/r' failed: ConnectionError"),
     "crash": (_set_crash, INTERNAL),
     "full disk": (_set_full_disk_at_the_modelfile, INTERNAL),
@@ -510,7 +552,7 @@ def _pull_into_m(server, monkeypatch, file, pull=_api_pull):
         assert not [line for line in lines if line.startswith("Error")]
         return [line.strip() for line in lines[lines.index("100%\n") + 1:]]
     assert lines.pop() == '{"status": "success"}\n'
-    return [event["status"] for event in map(json.loads, lines[1:]) if "completed" not in event]
+    return [json.loads(line)["status"] for line in lines[lines.index('{"status": "verifying sha256 digest"}\n') + 1:]]
 
 
 BOTH_ROUTES = pytest.mark.parametrize("pull", [_api_pull, _legacy_pull], ids=["/api/pull", "/pull"])

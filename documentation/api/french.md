@@ -329,7 +329,7 @@ Error during download: <message>
 ```
 Si Hugging Face refuse le téléchargement, `<message>` nomme le fichier, le dépôt et le code HTTP. Pour une erreur inattendue, c'est un texte fixe, et la cause est dans le journal du serveur.
 
-Si le téléchargement du fichier modèle échoue ou si le client se déconnecte pendant ce téléchargement, un modèle existant du même nom ne change pas. S'il réussit, il remplace un fichier du même nom et écrit un nouveau Modelfile. Un fichier `.rknn` garde un Modelfile existant. Si un fichier `.rkllm` a un autre nom que le `FROM=` de l'ancien Modelfile, le téléchargement renomme `tokenizer/` en `tokenizer.old-<numéro>`. Les autres fichiers du dossier du modèle restent. Détails dans `ollama-compatibility.md`, section "Pull a model".
+Si le téléchargement du fichier modèle échoue, si son SHA-256 est faux ou si le client se déconnecte pendant ce téléchargement, un modèle existant du même nom ne change pas. Si le pull réussit, il remplace un fichier du même nom et écrit un nouveau Modelfile. Un fichier `.rknn` garde un Modelfile existant. Si un fichier `.rkllm` a un autre nom que le `FROM=` de l'ancien Modelfile, le téléchargement renomme `tokenizer/` en `tokenizer.old-<numéro>`. Les autres fichiers du dossier du modèle restent. Détails dans `ollama-compatibility.md`, section "Pull a model".
 
 #### **Exemple**
 ```bash
