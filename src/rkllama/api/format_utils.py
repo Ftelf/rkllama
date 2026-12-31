@@ -1,7 +1,7 @@
 import json
 import logging
 import math
-from typing import Any, Dict, Optional, Tuple, Union, List
+from typing import Any, Dict, Tuple, Union
 import copy
 import uuid
 import time
@@ -16,69 +16,7 @@ from PIL import Image
 import io
 
 
-try:
-    from pydantic import BaseModel, ValidationError, create_model
-    from pydantic.fields import FieldInfo
-    PYDANTIC_AVAILABLE = True
-except ImportError:
-    PYDANTIC_AVAILABLE = False
-    class BaseModel:
-        pass
-    
-    class ValidationError(Exception):
-        pass
-        
-    def create_model(*args, **kwargs):
-        return None
-
 logger = logging.getLogger("rkllama.format_utils")
-
-def get_pydantic_type(json_type_name: str):
-    if not PYDANTIC_AVAILABLE:
-        return Any
-        
-    if json_type_name == "string":
-        return str
-    elif json_type_name == "integer":
-        return int
-    elif json_type_name == "number":
-        return float
-    elif json_type_name == "boolean":
-        return bool
-    elif json_type_name == "array":
-        return List[Any]
-    elif json_type_name == "object":
-        return Dict[str, Any]
-    return Any
-
-def create_pydantic_model(format_spec: Dict) -> Optional[type]:
-    if not PYDANTIC_AVAILABLE:
-        logger.warning("Pydantic not available, format validation disabled")
-        return None
-        
-    if not format_spec or not isinstance(format_spec, dict):
-        return None
-        
-    try:
-        properties = format_spec.get("properties", {})
-        required = format_spec.get("required", [])
-        
-        fields = {}
-        for prop_name, prop_spec in properties.items():
-            prop_type = prop_spec.get("type", "string")
-            python_type = get_pydantic_type(prop_type)
-            
-            if prop_name not in required:
-                fields[prop_name] = (Optional[python_type], None)
-            else:
-                fields[prop_name] = (python_type, ...)
-        
-        model_name = format_spec.get("title", "DynamicResponseModel")
-        model = create_model(model_name, **fields)
-        return model
-    except Exception as e:
-        logger.error(f"Error creating Pydantic model from schema: {str(e)}")
-        return None
 
 def _object_fields(schema):
     """The `properties` and the names in `required` of an object schema that check_schema accepted. A property
@@ -99,23 +37,6 @@ def create_format_instruction(format_spec):
 
     return ("\n\nRespond only with JSON that fits this JSON schema, without any other text:\n"
             + json.dumps(format_spec, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "backslashreplace").decode())
-
-def get_example_value(type_name: str) -> str:
-    if type_name == "string":
-        return '""'
-    elif type_name == "integer":
-        return "0"
-    elif type_name == "number":
-        return "0.0"
-    elif type_name == "boolean":
-        return "false"
-    elif type_name == "array":
-        return "[]"
-    elif type_name == "object":
-        return "{}"
-    elif type_name == "null":
-        return "null"
-    return '""'
 
 # json.loads: ValueError also for an integer with too many digits, RecursionError for deep nesting
 _JSON_ERRORS = (ValueError, RecursionError)
@@ -925,63 +846,6 @@ def openai_embeddings_to_ollama(answer: dict, model: str, legacy: bool) -> dict:
         "embeddings": vectors,
         "prompt_eval_count": answer.get("usage", {}).get("prompt_tokens", 0),
     }
-
-
-def openai_stream_chunk_to_ollama(chunk: dict) -> dict:
-    created = chunk.get("created", int(time.time()))
-
-    choice = chunk.get("choices", [{}])[0]
-
-    delta = choice.get("delta", {})
-
-    finish_reason = choice.get("finish_reason")
-
-    content = delta.get("content", "")
-
-    role = delta.get("role", "assistant")
-
-    ollama_chunk = {
-        "model": chunk.get("model", ""),
-        "created_at": time.strftime(
-            "%Y-%m-%dT%H:%M:%S.000000Z",
-            time.gmtime(created)
-        ),
-        "message": {
-            "role": role,
-            "content": content
-        },
-        "done": finish_reason is not None
-    }
-
-    if delta.get("tool_calls"):
-
-        tool_calls = []
-
-        for tc in delta["tool_calls"]:
-
-            function_data = tc.get("function", {})
-
-            arguments = function_data.get("arguments", "")
-
-            # partial streamed arguments may not be valid JSON yet
-            try:
-                parsed_arguments = json.loads(arguments)
-            except Exception:
-                parsed_arguments = arguments
-
-            tool_calls.append({
-                "function": {
-                    "name": function_data.get("name"),
-                    "arguments": parsed_arguments
-                }
-            })
-
-        ollama_chunk["message"]["tool_calls"] = tool_calls
-
-    if finish_reason:
-        ollama_chunk["done_reason"] = finish_reason
-
-    return ollama_chunk
 
 
 # Ollama infers the tags from the model template (thinking/template.go, InferTags). ThinkingParser

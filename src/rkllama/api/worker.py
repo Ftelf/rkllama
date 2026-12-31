@@ -1763,15 +1763,6 @@ class WorkerManager:
             return True
 
 
-    def send_task(self, model_name, task):
-        """Send a task to the worker of a model. Returns the pipe for the answer, or None if the model
-        is not loaded."""
-        worker = self.workers.get(model_name)
-        if worker is not None:
-            return self._send_task_to(worker, model_name, task)
-
-        return None
-
     def _send_task_to(self, worker, model_name, task, request_id=None):
         """Send a task to this Worker object and return the pipe for the answer. Pass a request_id only
         for an .rkllm worker: run_rkllm_worker takes it as an optional last element of the task
@@ -2163,9 +2154,6 @@ class WorkerManager:
         """Returns the text. Raises like _run_rknn_task."""
         model_input = (model_dir, file, language)
         return self._run_rknn_task(model_name, (WORKER_TASK_GENERATE_TRANSLATION, model_input), "translation")
-
-    def get_finished_inference_token(self):
-        return WORKER_TASK_FINISHED
                 
 
 

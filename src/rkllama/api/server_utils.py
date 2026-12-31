@@ -614,12 +614,6 @@ def _with_loaded_model(endpoint):
     return decorator
 
 
-class RequestWrapper:
-    def __init__(self, json_data, path="/"):
-        self.json = json_data
-        self.path = path
-
-
 class EndpointHandler:
     @staticmethod
     def prompt_context_error(prompt_tokens, options, loaded_context_length=None):
