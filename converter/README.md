@@ -79,4 +79,4 @@ The tool does not convert:
 - models that need their own Python code from Hugging Face
 - models whose tokenizer does not work correctly in the container
 
-If a model has no chat template, needs its own Python code or has such a tokenizer, the tool stops before it downloads the weights.
+If a model has no chat template, needs its own Python code or has such a tokenizer, the tool stops before it downloads the weights. It also stops there if rkllm-toolkit refuses the architecture of the model.

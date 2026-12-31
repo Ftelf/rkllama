@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import time
+import types
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -142,14 +143,23 @@ class Tokenizer:
             ids=list(text)[:self.length] + self.padding + (["<eos>"] if add_special_tokens else []))
 '''
 RKLLM = '''
-import os, shutil, signal, types
+import glob, os, shutil, signal, sys, time, types
 from fake_log import log
 def disk_usage(path):
     assert os.path.basename(path) == "lib"
     return types.SimpleNamespace(free=int(os.environ.get("FAKE_FREE", 2**30)))
 shutil.disk_usage = disk_usage
 class RKLLM:
-    def load_huggingface(self, **kwargs):
+    def load_huggingface(self, load_weight=True, **kwargs):
+        if not load_weight:
+            log("check", **kwargs)
+            assert not glob.glob(kwargs["model"] + "/*.safetensors"), "the check must come before the weights"
+            time.sleep(float(os.environ.get("FAKE_CHECK_SECONDS", 0)))
+            sys.stdout.buffer.write(os.environ.get("FAKE_CHECK", "No weight file found").encode("latin-1"))
+            sys.stdout.flush()
+            if os.environ.get("FAKE_FAIL") == "check":
+                os.kill(os.getpid(), signal.SIGSEGV)
+            return -1
         log("load", **kwargs)
         return -1 if os.environ.get("FAKE_FAIL") == "load" else 0
     def build(self, **kwargs):
@@ -184,7 +194,8 @@ class Converter:
             (fakes / name).parent.mkdir(parents=True, exist_ok=True)
             (fakes / name).write_text(text)
         self.env = {"PATH": os.environ["PATH"], "PYTHONPATH": str(fakes), "PYTHONDONTWRITEBYTECODE": "1",
-                    "FAKE_LOG": str(self.log), "FAKE_COMMIT": COMMIT, "HF_TOKEN": TOKEN}
+                    "FAKE_LOG": str(self.log), "FAKE_COMMIT": COMMIT, "HF_TOKEN": TOKEN,
+                    "TOOLKIT_VERSION": "1.3.1"}
         self.output = self.work / "out" / NAME
 
     def run(self, *args, repo="owner/Tiny-0.6B", **env):
@@ -485,6 +496,83 @@ def test_a_model_without_a_chat_template_stops_before_the_weights(converter, env
     assert result.names == ["model_info", "download"]
 
 
+TINY = '{"architectures": ["TinyLM"]}'
+REFUSED = "\x1b[31mE Not support TinyLM!\x1b[0m\n"
+
+
+@pytest.mark.parametrize("config", [TINY, '{"architectures": ["OtherLM", "TinyLM"]}'], ids=["one", "second of two"])
+def test_an_architecture_that_the_toolkit_refuses_stops_before_the_weights(converter, config):
+    result = converter.run(FAKE_CONFIG=config, FAKE_CHECK=REFUSED)
+    assert (result.returncode, result.names) == (1, ["model_info", "download", "check"])
+    assert "rkllm-toolkit 1.3.1 does not support the architecture TinyLM of owner/Tiny-0.6B" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize("env", [
+    {}, {"FAKE_CHECK": "Not support the tokenization TinyLM!"}, {"FAKE_CHECK": "Not support TinyLMForVision!"},
+    {"FAKE_CHECK": "\xff\xfe"}],
+    ids=["supported", "other message", "longer name", "not UTF-8"])
+def test_a_check_without_a_refusal_continues(converter, env):
+    result = converter.run(FAKE_CONFIG=TINY, **env)
+    assert result.returncode == 0, result.stderr
+    assert result.names[:4] == ["model_info", "download", "check", "download"] and converter.output.exists()
+    assert "No weight file" not in result.stdout + result.stderr and "did not work" not in result.stdout
+
+
+def test_a_crash_of_the_check_is_reported_and_continues(converter):
+    result = converter.run(FAKE_CONFIG=TINY, FAKE_FAIL="check", FAKE_CHECK="Catch exception\n2\n3\n4\n5\n6\n")
+    assert result.returncode == 0 and converter.output.exists(), result.stderr
+    assert "did not work (exit code -11)" in result.stdout
+    assert "The last output was:\n2\n3\n4\n5\n6\n" in result.stdout
+
+
+def test_an_error_that_the_toolkit_catches_is_reported_and_continues(converter):
+    result = converter.run(FAKE_CONFIG=TINY, FAKE_CHECK="Catch exception when loading model: " + "x" * 2000)
+    assert result.returncode == 0 and converter.output.exists(), result.stderr
+    assert "did not work (an error in the toolkit)" in result.stdout
+    assert "The last output was:\n" + "x" * 1000 + "\n" in result.stdout
+
+
+def test_a_refusal_before_a_crash_stops(converter):
+    result = converter.run(FAKE_CONFIG=TINY, FAKE_CHECK=REFUSED, FAKE_FAIL="check")
+    assert (result.returncode, result.names) == (1, ["model_info", "download", "check"])
+
+
+def test_a_python_file_in_the_work_folder_does_not_replace_a_module_of_the_check(converter, monkeypatch, tmp_path):
+    (tmp_path / "current").mkdir()
+    (tmp_path / "current" / "fake_log.py").write_text("raise ImportError")
+    monkeypatch.chdir(tmp_path / "current")
+    assert converter.run(FAKE_CONFIG=TINY, FAKE_CHECK=REFUSED).names == ["model_info", "download", "check"]
+
+
+@pytest.mark.parametrize("config", ["{}", '{"architectures": null}'], ids=["missing", "null"])
+def test_a_config_without_architectures_is_not_checked(converter, config):
+    result = converter.run(FAKE_CONFIG=config)
+    assert result.returncode == 0 and "check" not in result.names
+
+
+def test_a_check_above_the_time_limit_is_reported_and_continues(converter, module, monkeypatch, tmp_path, capsys):
+    (tmp_path / "config.json").write_text(TINY)
+    for name, value in {**converter.env, "FAKE_CHECK_SECONDS": "10", "FAKE_CHECK": REFUSED}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(module, "ARCHITECTURE_CHECK_SECONDS", 1)
+    module.check_architecture(types.SimpleNamespace(source=tmp_path, repo="owner/Tiny-0.6B",
+                                                    settings={"toolkit": "1.3.1"}))
+    report = capsys.readouterr().out
+    assert "did not work (no end after 1 seconds)" in report and report.endswith("The last output was:\nnone\n")
+
+
+def test_a_refusal_before_the_time_limit_stops(module, monkeypatch, tmp_path):
+    def run(command, stdout, timeout, **kwargs):
+        stdout.write(REFUSED.encode())
+        raise subprocess.TimeoutExpired(command, timeout)
+    (tmp_path / "config.json").write_text(TINY)
+    monkeypatch.setattr(module.subprocess, "run", run)
+    with pytest.raises(SystemExit, match="does not support the architecture TinyLM"):
+        module.check_architecture(types.SimpleNamespace(source=tmp_path, repo="owner/Tiny-0.6B",
+                                                        settings={"toolkit": "1.3.1"}))
+
+
 def test_an_empty_answer_stops_the_calibration(converter):
     result = converter.run(FAKE_EMPTY_ANSWER="1")
     assert result.returncode == 1 and "empty answer to prompt 1" in result.stderr
@@ -492,9 +580,9 @@ def test_an_empty_answer_stops_the_calibration(converter):
 
 
 def test_the_token_reaches_only_hugging_face(converter):
-    result = converter.run()
+    result = converter.run(FAKE_CONFIG=TINY)
     assert {call["call"]: call["token"] for call in result.calls} == {
-        "model_info": TOKEN, "download": TOKEN, "calibrate": None, "load": None, "build": None}
+        "model_info": TOKEN, "download": TOKEN, "check": None, "calibrate": None, "load": None, "build": None}
     assert TOKEN not in result.stdout + result.stderr
     assert all(TOKEN.encode() not in p.read_bytes() for p in converter.work.rglob("*") if p.is_file())
 
