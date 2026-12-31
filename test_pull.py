@@ -28,7 +28,8 @@ OLD_MODELFILE = 'FROM="f.rkllm"\nHUGGINGFACE_PATH="o/old"\nSYSTEM="keep"\n'
 
 
 class HuggingFace:
-    """An exception in ``chunks`` is raised at its place in the body."""
+    """An exception in ``chunks`` is raised at its place in the body. ``change`` can change each answer to a
+    download request. ``waits`` has the seconds of each time.sleep() of the server."""
 
     def __init__(self):
         self.info = {"type": "file", "size": len(CONTENT), "lfs": types.SimpleNamespace(sha256=SHA256)}
@@ -43,6 +44,8 @@ class HuggingFace:
         self.lookup_timeouts = []
         self.tokenizers = []
         self.tokenizer_error = None
+        self.change = lambda answer: None
+        self.waits = []
 
     def model_info(self, repo, timeout):
         self.looked_up.append(repo)
@@ -57,9 +60,17 @@ class HuggingFace:
 
     def get(self, url, **kwargs):
         self.gets.append((url, kwargs))
+        assert len(self.gets) < 100, "the tries do not end"
         if isinstance(self.status, Exception):
             raise self.status
-        return Download(self)
+        answer = Download(self)
+        requested = kwargs["headers"].get("Range")
+        if requested and answer.status_code == 200:
+            answer.start = int(requested[len("bytes="):-1])
+            answer.status_code = 206
+            answer.headers = {"Content-Range": f"bytes {answer.start}-{len(CONTENT) - 1}/{len(CONTENT)}"}
+        self.change(answer)
+        return answer
 
 
 class FileSystem:
@@ -76,7 +87,7 @@ class FileSystem:
 
 class Download:
     def __init__(self, hub):
-        self.hub, self.status_code = hub, hub.status
+        self.hub, self.status_code, self.headers, self.start = hub, hub.status, {}, 0
 
     def __bool__(self):
         return self.status_code < 400
@@ -88,10 +99,13 @@ class Download:
         self.hub.closed += 1
 
     def iter_content(self, chunk_size):
+        position = 0
         for chunk in self.hub.chunks:
             if isinstance(chunk, Exception):
                 raise chunk
-            yield chunk
+            position += len(chunk)
+            if position > self.start:
+                yield chunk[max(0, self.start - position + len(chunk)):]
 
 
 def _hub_url(repo_id, filename):
@@ -124,6 +138,7 @@ def hub(server, models, monkeypatch):
     fake = _fake_hub(server, models, monkeypatch)
     monkeypatch.setattr(server, "hf_hub_url", _hub_url)
     monkeypatch.setattr(server.requests, "get", fake.get)
+    monkeypatch.setattr(server.time, "sleep", fake.waits.append)
     return fake
 
 
@@ -148,6 +163,18 @@ def _api_pull(server, monkeypatch, **body):
 def _legacy_pull(server, monkeypatch, **body):
     monkeypatch.setattr(server, "request", FakeRequest("/pull", {"model": "o/r/f.rkllm/m", **body}))
     return server.pull_model()
+
+
+PART = f"{SHA256}.part"
+
+
+def _ranges(hub):
+    return [kwargs["headers"].get("Range") for _, kwargs in hub.gets]
+
+
+def _with_part(before, content):
+    """The snapshot `before` with an unfinished file in the models directory."""
+    return sorted([*before, (f"root/models/{PART}", content)])
 
 
 def _assert_pulled(model_dir, repo="o/r"):
@@ -201,7 +228,7 @@ def test_a_client_drop_before_the_check_changes_nothing(server, monkeypatch, hub
     assert next(line for line in stream if line == '{"status": "verifying sha256 digest"}\n')
     assert hashed == [] and list(tmp_path.rglob("*.part"))
     stream.close()
-    assert _snapshot_with_content(tmp_path) == before
+    assert _snapshot_with_content(tmp_path) == _with_part(before, CONTENT)
 
 
 def test_a_pull_asks_for_fresh_metadata_and_bounds_the_wait(server, monkeypatch, hub):
@@ -353,13 +380,14 @@ def _set_full_disk_at_the_modelfile(hub, server, monkeypatch):
 
 
 FAILS_AFTER = {
-    "short": (_set_short_body, "Download of 'f.rkllm' from 'o/r' is incomplete: 995 of 1000 bytes"),
-    "long": (_set_long_body, "Download of 'f.rkllm' from 'o/r' is incomplete: 1001 of 1000 bytes"),
+    "short": (_set_short_body, "Download of 'f.rkllm' from 'o/r' is incomplete: 995 of 1000 bytes", CONTENT[:-5]),
+    "long": (_set_long_body, "Download of 'f.rkllm' from 'o/r' is incomplete: 1001 of 1000 bytes", None),
     "other bytes": (_set_other_bytes, f"digest mismatch, file must be downloaded again: want sha256:{SHA256}, "
-                                      f"got sha256:{hashlib.sha256(CONTENT[:-1] + b'0').hexdigest()}"),
-    "connection": (_set_broken_connection, "Download of 'f.rkllm' from 'o/r' failed: ConnectionError"),
-    "crash": (_set_crash, INTERNAL),
-    "full disk": (_set_full_disk_at_the_modelfile, INTERNAL),
+                                      f"got sha256:{hashlib.sha256(CONTENT[:-1] + b'0').hexdigest()}", None),
+    "connection": (_set_broken_connection, "Download of 'f.rkllm' from 'o/r' failed: ConnectionError",
+                   CONTENT[:250]),
+    "crash": (_set_crash, INTERNAL, CONTENT[:250]),
+    "full disk": (_set_full_disk_at_the_modelfile, INTERNAL, CONTENT),
 }
 
 
@@ -367,7 +395,7 @@ FAILS_AFTER = {
 @pytest.mark.parametrize("case", FAILS_AFTER)
 def test_a_failure_in_the_download_is_the_last_line(server, monkeypatch, request, caplog, hub, tmp_path, case,
                                                     existing):
-    set_up, message = FAILS_AFTER[case]
+    set_up, message, stays = FAILS_AFTER[case]
     set_up(hub, server, monkeypatch)
     if existing:
         request.getfixturevalue("old_model")
@@ -375,14 +403,14 @@ def test_a_failure_in_the_download_is_the_last_line(server, monkeypatch, request
     events = [json.loads(line) for line in _api_pull(server, monkeypatch).response]
     assert events[-1] == {"error": message}
     assert {"status": "success"} not in events and any("completed" in event for event in events)
-    assert _snapshot_with_content(tmp_path) == before
-    assert hub.closed == 1
+    assert _snapshot_with_content(tmp_path) == (_with_part(before, stays) if stays else before)
+    assert hub.closed == len(hub.gets) == (6 if case in ("short", "connection") else 1)
     assert "secret" not in caplog.text
 
 
 @pytest.mark.parametrize("case", FAILS_AFTER)
 def test_a_failure_in_the_download_without_a_stream_is_500(server, monkeypatch, hub, case):
-    set_up, message = FAILS_AFTER[case]
+    set_up, message, _ = FAILS_AFTER[case]
     set_up(hub, server, monkeypatch)
     with pytest.raises(server.ApiError) as info:
         _api_pull(server, monkeypatch, stream=False)
@@ -405,9 +433,10 @@ def test_a_client_drop_removes_the_partial_download(server, monkeypatch, request
     stream = pull(server, monkeypatch).response
     for _ in range(5):
         next(stream)
-    assert [p for p in tmp_path.rglob("*.part")]
     stream.close()
-    assert _snapshot_with_content(tmp_path) == before
+    [part] = tmp_path.rglob("*.part")
+    size = part.stat().st_size
+    assert 0 < size < 100 and _snapshot_with_content(tmp_path) == _with_part(before, CONTENT[:size])
     assert hub.closed == 1
 
 
@@ -431,7 +460,7 @@ def test_a_client_that_leaves_stops_a_pull_without_a_stream(server, monkeypatch,
         _api_pull(server, monkeypatch, stream=False)
     assert info.value.status == 499
     assert len(sent) < 10
-    assert _snapshot_with_content(tmp_path) == before
+    assert _snapshot_with_content(tmp_path) == _with_part(before, b"".join(sent))
 
 
 def test_a_repository_name_that_hugging_face_refuses_is_400(server, monkeypatch, hub):
@@ -454,21 +483,311 @@ def test_a_part_file_that_cannot_be_removed_does_not_hide_the_error(server, monk
     assert "incomplete" in json.loads(list(_api_pull(server, monkeypatch).response)[-1])["error"]
 
 
+def _refuse_the_model_file(source, target):
+    raise OSError(5, "Input/output error")
+
+
 def test_a_model_file_that_cannot_be_replaced_leaves_no_temporary_file(server, monkeypatch, hub, tmp_path, models):
-    (models / "m" / "f.rkllm").mkdir(parents=True)
     before = _snapshot_with_content(tmp_path)
+    monkeypatch.setattr(server.os, "replace", _refuse_the_model_file)
+    monkeypatch.setattr(server.shutil, "copyfile", lambda *paths: pytest.fail("a copy on the same disk"))
     assert json.loads(list(_api_pull(server, monkeypatch).response)[-1]) == {"error": INTERNAL}
-    assert _snapshot_with_content(tmp_path) == before
+    assert _snapshot_with_content(tmp_path) == _with_part(before, CONTENT)
+
+
+def test_what_is_in_the_way_of_a_model_is_refused_before_the_download(server, monkeypatch, hub, tmp_path, models):
+    (models / "m").write_text("x")
+    (models / "link").symlink_to("missing target")
+    (models / "folder" / "f.rkllm").mkdir(parents=True)
+    before = _snapshot_with_content(tmp_path)
+    for name, reason in (("m", "is a file or a link"), ("link", "is a file or a link"), ("folder", "is a folder")):
+        with pytest.raises(server.ApiError) as info:
+            _api_pull(server, monkeypatch, model_name=name)
+        assert info.value.status == 500, name
+        assert f"'{name}'" in info.value.message and reason in info.value.message
+        assert str(tmp_path) not in info.value.message
+    assert hub.gets == [] and _snapshot_with_content(tmp_path) == before
+
+
+def test_links_that_do_not_hinder_the_pull_are_allowed(server, monkeypatch, hub, tmp_path, models):
+    folder, other = tmp_path / "elsewhere", tmp_path / "other"
+    folder.mkdir(), other.mkdir()
+    (models / "m").symlink_to(folder)
+    (folder / "f.rkllm").symlink_to(other)
+    _completed(_api_pull(server, monkeypatch))
+    assert (models / "m").is_symlink() and not (folder / "f.rkllm").is_symlink() and not list(other.iterdir())
+    _assert_pulled(folder)
+
+
+def test_a_pull_on_one_disk_makes_no_copy(server, monkeypatch, hub, models):
+    monkeypatch.setattr(server.shutil, "copyfile", lambda *paths: pytest.fail("a copy on the same disk"))
+    _completed(_api_pull(server, monkeypatch))
+    _assert_pulled(models / "m")
 
 
 def test_two_pulls_of_one_model_do_not_share_a_file(server, monkeypatch, hub, models):
     first, second = (_api_pull(server, monkeypatch).response for _ in range(2))
     for _ in range(5):
         next(first), next(second)
-    assert len(list((models / "m").glob("*.part"))) == 2
+    assert len(list(models.glob("*.part"))) == 2
     first.close()
     assert json.loads(list(second)[-1]) == {"status": "success"}
     _assert_pulled(models / "m")
+    assert [p.name for p in models.glob("*.part")] == [PART] and _ranges(hub) == [None, None]
+
+
+def test_the_second_of_two_pulls_that_stops_leaves_no_file(server, monkeypatch, hub, models):
+    first, second = (_api_pull(server, monkeypatch, model=f"o/r/f.rkllm/{name}").response for name in "mn")
+    for _ in range(5):
+        next(first), next(second)
+    second.close()
+    assert [p.name for p in models.glob("*.part")] == [PART] and not (models / "n").exists()
+    # The end of the second pull does not free the file of the first one
+    third = _api_pull(server, monkeypatch, model="o/r/f.rkllm/n").response
+    next(third), next(third)
+    assert _ranges(hub) == [None] * 3 and len(list(models.glob("*.part"))) == 2
+    third.close()
+    assert json.loads(list(first)[-1]) == {"status": "success"}
+    _assert_pulled(models / "m")
+    # The name is free again
+    (models / PART).write_bytes(CONTENT[:500])
+    assert _completed(_api_pull(server, monkeypatch))[0] == 500
+
+
+def test_the_second_of_two_pulls_that_is_too_short_leaves_no_file(server, monkeypatch, hub, models):
+    first, second = (_api_pull(server, monkeypatch, model=f"o/r/f.rkllm/{name}").response for name in "mn")
+    for _ in range(5):
+        next(first)
+    hub.chunks = CHUNKS[:-1]
+    assert "incomplete: 995 of 1000" in json.loads(list(second)[-1])["error"]
+    assert [p.name for p in models.glob("*.part")] == [PART]
+    first.close()
+
+
+def _completed(response):
+    events = [json.loads(line) for line in response.response]
+    assert events[-1] == {"status": "success"}
+    return [event["completed"] for event in events if "completed" in event]
+
+
+@pytest.mark.parametrize("pull", [_api_pull, _legacy_pull], ids=["/api/pull", "/pull"])
+def test_a_stopped_pull_continues(server, monkeypatch, hub, models, pull):
+    stopped = pull(server, monkeypatch, model="o/r/f.rkllm/other").response
+    assert next(line for line in stopped if '"completed": 500}' in line or line == "50%\n")
+    stopped.close()
+    lines = list(pull(server, monkeypatch).response)
+    assert _ranges(hub) == [None, "bytes=500-"]
+    assert '"completed": 500}' in lines[1] or lines[1] == "50%\n"
+    _assert_pulled(models / "m")
+    assert sorted(p.name for p in models.iterdir()) == ["good", "m"]
+
+
+def _ignore_the_range(answer):
+    answer.status_code, answer.headers, answer.start = 200, {}, 0
+
+
+def test_an_answer_that_does_not_continue_starts_from_zero(server, monkeypatch, hub, models):
+    def has_another_range(answer):
+        answer.headers = {"Content-Range": "bytes 501-999/1000"}
+
+    def has_another_total(answer):
+        answer.headers = {"Content-Range": "bytes 500-1000/1001"}
+
+    def refuses_the_range(answer):
+        answer.status_code = 416 if answer.start else 200
+
+    for change, requests in ((_ignore_the_range, 1), (has_another_range, 2), (has_another_total, 2),
+                             (refuses_the_range, 2)):
+        (models / PART).write_bytes(b"x" * 500)
+        hub.gets.clear()
+        hub.change = change
+        completed = _completed(_api_pull(server, monkeypatch))
+        assert _ranges(hub) == ["bytes=500-", None][:requests], change
+        assert completed[-1] == 1000 and 0 not in completed
+        _assert_pulled(models / "m")
+
+
+def test_a_file_that_became_smaller_is_downloaded_once(server, monkeypatch, hub, models):
+    def has_800_bytes(answer):
+        if answer.start:
+            answer.status_code = 416
+
+    def has_another_total(answer):
+        answer.headers = {"Content-Range": f"bytes {answer.start}-799/800"}
+
+    for change, status in ((has_800_bytes, 416), (has_another_total, 206)):
+        hub.chunks, hub.change = CHUNKS[:160], change
+        for ranges in ([None], ["bytes=800-", None]):
+            hub.gets.clear()
+            assert json.loads(list(_api_pull(server, monkeypatch).response)[-1]) == {
+                "error": f"Hugging Face answered HTTP {status} for 'f.rkllm' of 'o/r'"}
+            assert _ranges(hub) == ranges + ["bytes=800-"] * 5
+            assert (models / PART).read_bytes() == CONTENT[:800]
+        hub.chunks, hub.change = CHUNKS, lambda answer: None
+        assert _completed(_api_pull(server, monkeypatch))[0] == 800
+        _assert_pulled(models / "m")
+
+
+def test_the_size_of_the_unfinished_file_decides_about_the_request(server, monkeypatch, hub, models):
+    (models / PART).write_bytes(CONTENT)
+    assert _completed(_api_pull(server, monkeypatch)) == [1000] and hub.gets == []
+    _assert_pulled(models / "m")
+
+    (models / PART).write_bytes(CONTENT + b"x")
+    assert _completed(_api_pull(server, monkeypatch))[0] == 5 and _ranges(hub) == [None]
+    _assert_pulled(models / "m")
+
+
+def test_wrong_bytes_in_the_unfinished_file_are_removed(server, monkeypatch, hub, old_model, tmp_path):
+    before = _snapshot_with_content(tmp_path)
+    for size in (500, 1000):
+        (old_model.parent / PART).write_bytes(bytes(size))
+        assert "digest mismatch" in json.loads(list(_api_pull(server, monkeypatch).response)[-1])["error"]
+        assert _snapshot_with_content(tmp_path) == before
+    hub.gets.clear()
+    _completed(_api_pull(server, monkeypatch))
+    assert _ranges(hub) == [None]
+    _assert_pulled(old_model)
+
+
+def test_a_network_error_is_tried_again(server, monkeypatch, caplog, hub, models):
+    lost = server.requests.ConnectionError(f"reset, {SIGNED_URL}")
+    whole = CHUNKS
+    answers = iter([[lost], [*whole[:20], lost], [*whole[:20], lost], lost, 503, [*whole[:100], lost], whole])
+
+    def next_answer(answer):
+        value = next(answers)
+        if isinstance(value, Exception):
+            raise value
+        if value == 503:
+            answer.status_code = 503
+        else:
+            hub.chunks = value
+
+    hub.change = next_answer
+    completed = _completed(_api_pull(server, monkeypatch))
+    assert _ranges(hub) == [None, None, *["bytes=100-"] * 4, "bytes=500-"]
+    # New bytes start the waits again. A line in each second shows whether the client is still there
+    assert hub.waits == [1] * (1 + 1 + 2 + 4 + 8 + 1)
+    assert completed.count(100) == 1 + 15 and completed.count(500) == 1 + 1
+    assert completed == sorted(completed) and completed[0] == 5 and completed[-1] == 1000
+    _assert_pulled(models / "m")
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.parametrize("ranges", [True, False], ids=["Range", "no Range"])
+def test_the_tries_end_without_new_bytes(server, monkeypatch, hub, ranges):
+    hub.chunks = [*CHUNKS[:50], server.requests.ConnectionError("reset")]
+    if not ranges:
+        hub.change = _ignore_the_range
+    assert "ConnectionError" in json.loads(list(_api_pull(server, monkeypatch).response)[-1])["error"]
+    assert len(hub.gets) == 6 and len(hub.waits) == 1 + 2 + 4 + 8 + 16
+
+
+def test_a_refusal_after_the_start_of_the_download_is_500(server, monkeypatch, hub, models):
+    hub.chunks = [*CHUNKS[:50], server.requests.ConnectionError("reset")]
+    for status in (401, 403, 404):
+        hub.change = lambda answer: setattr(answer, "status_code", status if answer.start else 200)
+        message = f"Hugging Face answered HTTP {status} for 'f.rkllm' of 'o/r'"
+        with pytest.raises(server.ApiError) as info:
+            _api_pull(server, monkeypatch, stream=False)
+        assert (info.value.status, info.value.message) == (500, message)
+        (models / PART).unlink()
+        assert json.loads(list(_api_pull(server, monkeypatch).response)[-1]) == {"error": message}
+        (models / PART).unlink()
+
+
+def test_an_error_before_the_first_good_answer_keeps_the_unfinished_file(server, monkeypatch, hub, models):
+    (models / PART).write_bytes(CONTENT[:500])
+    for statuses, status in (([404], 404), ([500], 500), ([416, 500], 500), ([416, 206], 500)):
+        hub.gets.clear()
+        answers = iter(statuses)
+        hub.change = lambda answer: setattr(answer, "status_code", next(answers))
+        with pytest.raises(server.ApiError) as info:
+            _api_pull(server, monkeypatch)
+        assert (info.value.status, _ranges(hub)) == (status, ["bytes=500-", None][:len(statuses)])
+    assert hub.waits == []
+    assert (models / PART).read_bytes() == CONTENT[:500]
+
+
+def test_a_full_disk_is_not_tried_again_and_keeps_the_file(server, monkeypatch, hub, models):
+    def full_disk_open(path, mode="r", *args, **kwargs):
+        file = open(path, mode, *args, **kwargs)
+        if mode in ("wb", "ab"):
+            write = file.write
+
+            def write_or_fail(chunk):
+                if file.tell() >= 300:
+                    raise OSError(28, "No space left on device")
+                return write(chunk)
+
+            file.write = write_or_fail
+        return file
+
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "open", full_disk_open, raising=False)
+        assert json.loads(list(_api_pull(server, monkeypatch).response)[-1]) == {"error": INTERNAL}
+    assert len(hub.gets) == 1 and hub.waits == []
+    assert (models / PART).read_bytes() == CONTENT[:300]
+    assert _completed(_api_pull(server, monkeypatch))[0] == 300
+    _assert_pulled(models / "m")
+
+
+def test_a_client_that_leaves_in_a_wait_stops_the_pull(server, monkeypatch, hub, models):
+    hub.chunks = [*CHUNKS[:50], server.requests.ConnectionError("reset")]
+    server_utils = sys.modules["rkllama.api.server_utils"]
+    monkeypatch.setattr(server_utils, "_client_socket", lambda: "socket")
+    monkeypatch.setattr(server_utils, "_peer_closed", lambda sock: len(hub.waits) == 5)
+    with pytest.raises(server.ApiError) as info:
+        _api_pull(server, monkeypatch, stream=False)
+    assert info.value.status == 499 and len(hub.waits) == 5 and len(hub.gets) == 3
+    assert (models / PART).read_bytes() == CONTENT[:250]
+
+
+def _put_each_folder_on_its_own_disk(server, monkeypatch):
+    replace = os.replace
+
+    def replace_on_one_disk(source, target):
+        if os.path.dirname(source) != os.path.dirname(target):
+            raise OSError(18, "Cross-device link")
+        replace(source, target)
+
+    monkeypatch.setattr(server.os, "replace", replace_on_one_disk)
+
+
+def test_a_copy_that_fails_leaves_only_the_unfinished_file(server, monkeypatch, hub, old_model, tmp_path):
+    def copy_to_a_full_disk(source, target):
+        with open(target, "wb") as f:
+            f.write(CONTENT[:300])
+        copies.append(target)
+        raise OSError(28, "No space left on device")
+
+    copies = []
+    before = _snapshot_with_content(tmp_path)
+    _put_each_folder_on_its_own_disk(server, monkeypatch)
+    monkeypatch.setattr(server.shutil, "copyfile", copy_to_a_full_disk)
+    assert json.loads(list(_api_pull(server, monkeypatch).response)[-1]) == {"error": INTERNAL}
+    assert len(copies) == 1 and _snapshot_with_content(tmp_path) == _with_part(before, CONTENT)
+
+
+def test_a_model_folder_on_another_disk_gets_a_copy(server, monkeypatch, hub, models):
+    _put_each_folder_on_its_own_disk(server, monkeypatch)
+    _completed(_api_pull(server, monkeypatch))
+    _assert_pulled(models / "m")
+    assert sorted(p.name for p in models.iterdir()) == ["good", "m"]
+
+
+def test_a_stopped_pull_without_a_published_sha256_leaves_nothing(server, monkeypatch, hub, tmp_path):
+    hub.info["lfs"] = None
+    before = _snapshot_with_content(tmp_path)
+    stream = _api_pull(server, monkeypatch).response
+    for _ in range(5):
+        next(stream)
+    [part] = tmp_path.rglob("*.part")
+    # The cleanup must know the name, because the server can stop now
+    assert server.DOWNLOAD_FILE_NAME.fullmatch(part.name) and str(part.parent.relative_to(tmp_path)) == "root/models"
+    stream.close()
+    assert _snapshot_with_content(tmp_path) == before
 
 
 def test_the_legacy_pull_keeps_its_text(server, monkeypatch, hub, models):
@@ -644,16 +963,18 @@ def test_a_pull_that_fails_between_two_files_keeps_the_old_model(server, monkeyp
 
 
 def test_a_failed_pull_of_another_file_changes_nothing(server, monkeypatch, hub, old_model, old_tokenizer, tmp_path):
-    def assert_unchanged():
+    def assert_unchanged(content):
         before = _snapshot_with_content(tmp_path)
         assert "error" in json.loads(list(_api_pull(server, monkeypatch, model="o/r/g.rkllm/m").response)[-1])
-        assert _snapshot_with_content(tmp_path) == before
+        assert _snapshot_with_content(tmp_path) == _with_part(before, content)
+        (old_model.parent / PART).unlink()
 
     hub.chunks = CHUNKS[:-1]
-    assert_unchanged()
+    assert_unchanged(CONTENT[:-5])
     hub.chunks = CHUNKS
-    (old_model / "g.rkllm").mkdir()  # the download is complete, but the file cannot be replaced
-    assert_unchanged()
+    # The download is complete, but the file cannot be replaced
+    monkeypatch.setattr(server.os, "replace", _refuse_the_model_file)
+    assert_unchanged(CONTENT)
 
 
 @pytest.mark.parametrize("pull", [_api_pull, _legacy_pull], ids=["/api/pull", "/pull"])
@@ -837,12 +1158,14 @@ def test_the_start_removes_what_a_stopped_server_left(server, monkeypatch, caplo
     stopped = _api_pull(server, monkeypatch).response
     for _ in range(5):
         next(stopped)
+    stopped.close()
+    unpublished = "ab" * 32 + ".part"
+    (models / unpublished).write_text("x")
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (models / "linked").symlink_to(elsewhere)
-    parts = [*(models / "m").iterdir(), *(type(models)(server._write_modelfile_part(str(folder), "x"))
+    parts = [models / PART, models / unpublished, *(type(models)(server._write_modelfile_part(str(folder), "x"))
                                           for folder in (models / "good", models / "linked"))]
-    assert len(parts) == 3
     for part in parts:
         _age(part, 3601)
     _start(server, monkeypatch)
@@ -854,14 +1177,27 @@ def test_the_start_keeps_each_other_file(server, monkeypatch, models, tmp_path):
     names = [f"{HEX}.part.txt", f"{HEX}0.part", f"{HEX[1:]}.part", f"{'A' * 16}.part", f"{HEX}.part.part",
              f"{HEX}.other.part", "Modelfile.part", "model.part", "f.rkllm.part", "Modelfile", "f.rkllm"]
     (models / "good" / "sub").mkdir()
-    old = [models / f"{HEX}.part", models / "good" / "sub" / f"{HEX}.part", *(models / "good" / n for n in names)]
-    new = [models / "good" / f"{HEX}.part", models / "good" / f"{HEX}.Modelfile.part"]
+    long = HEX * 4
+    old = [*(models / n for n in (f"{long}0.part", f"{long[1:]}.part", f"{'A' * 64}.part", f"{long}.part.txt",
+                                  f"{long}.Modelfile.part")),
+           models / "good" / f"{long}.part", models / f"{HEX}.part", models / "good" / "sub" / f"{HEX}.part", *(models / "good" / n for n in names)]
+    new = [models / f"{long}.part", models / "good" / f"{HEX}.part", models / "good" / f"{HEX}.Modelfile.part"]
     for path in old + new:
         path.write_text("x")
         _age(path, 86400 if path in old else 3500)
     before = _snapshot_with_content(tmp_path)
     _start(server, monkeypatch)
     assert _snapshot_with_content(tmp_path) == before
+
+
+def test_the_start_keeps_a_file_that_a_pull_uses(server, monkeypatch, hub, models):
+    (models / PART).write_bytes(CONTENT[:500])
+    stream = _api_pull(server, monkeypatch).response
+    next(stream), next(stream)
+    _age(models / PART, 7200)
+    server._remove_old_part_files()
+    assert json.loads(list(stream)[-1]) == {"status": "success"} and _ranges(hub) == ["bytes=500-"]
+    _assert_pulled(models / "m")
 
 
 def test_the_start_does_not_wait_for_the_cleanup(server, monkeypatch, models):
