@@ -104,6 +104,16 @@ def test_a_client_that_leaves_a_gguf_stream_is_client_gone(ask, caplog, path):
     assert ask.manager.busy == {MODEL: 0}
 
 
+def test_a_tool_call_with_a_done_argument_is_not_the_last_line(ask, caplog):
+    call = {"index": 0, "id": "1", "function": {"name": "set", "arguments": '{"done": true}'}}
+    lines = [*_lines({"choices": [{"delta": {"tool_calls": [call]}, "finish_reason": None}]}), *_lines(_chunk("tool_calls")), DONE]
+    stream = ask("/api/chat", {**CHAT, "stream": True}, FakeLlamaServerResponse(lines)).response
+    line = next(stream)
+    assert '"arguments": {"done": true}' in line and json.loads(line)["done"] is False
+    stream.close()
+    assert one_start_and_one_end(caplog)[1]["outcome"] == "client gone"
+
+
 SILENT = requests.ConnectionError(ReadTimeoutError(None, None, SECRET))
 BROKEN = requests.exceptions.ChunkedEncodingError(SECRET)
 ERROR_EVENT = _lines({"error": {"message": SECRET}})
@@ -124,8 +134,11 @@ ERROR_BODY = {"error": {"message": SECRET}}
     (True, FakeLlamaServerResponse([*STARTED, BROKEN]), "worker dead"),
     (True, FakeLlamaServerResponse([*COMPLETE, DONE, BROKEN]), "worker dead"),
     (True, FakeLlamaServerResponse([*COMPLETE, DONE, ValueError(SECRET)]), "error"),
+    (True, FakeLlamaServerResponse([*COMPLETE, DONE, SILENT]), "timed out"),
+    (True, FakeLlamaServerResponse([*COMPLETE, DONE, *ERROR_EVENT]), "error"),
 ], ids=["http-error", "http-error-stream", "error-event", "bad-stream", "timeout", "timeout-stream", "timeout-in-the-stream",
-        "refused", "refused-stream", "broken-stream", "broken-after-the-last-line", "bad-after-the-last-line"])
+        "refused", "refused-stream", "broken-stream", "broken-after-the-last-line", "bad-after-the-last-line", "timeout-after-the-last-line",
+        "error-event-after-the-last-line"])
 def test_a_failed_gguf_request_is_one_pair_with_its_outcome(ask, caplog, path, stream, answer, outcome):
     if isinstance(answer, FakeLlamaServerResponse) and answer.status_code == 200:
         list(ask(path, {**CHAT, "stream": stream}, answer).response)
