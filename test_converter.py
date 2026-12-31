@@ -143,7 +143,7 @@ class Tokenizer:
             ids=list(text)[:self.length] + self.padding + (["<eos>"] if add_special_tokens else []))
 '''
 RKLLM = '''
-import glob, os, shutil, signal, sys, time, types
+import os, shutil, signal, sys, time, types
 from fake_log import log
 def disk_usage(path):
     assert os.path.basename(path) == "lib"
@@ -152,11 +152,11 @@ shutil.disk_usage = disk_usage
 class RKLLM:
     def load_huggingface(self, load_weight=True, **kwargs):
         if not load_weight:
-            log("check", **kwargs)
-            assert not glob.glob(kwargs["model"] + "/*.safetensors"), "the check must come before the weights"
+            log("check", config=open(kwargs["model"] + "/config.json").read(), **kwargs)
             time.sleep(float(os.environ.get("FAKE_CHECK_SECONDS", 0)))
-            sys.stdout.buffer.write(os.environ.get("FAKE_CHECK", "No weight file found").encode("latin-1"))
-            sys.stdout.flush()
+            stream = getattr(sys, os.environ.get("FAKE_CHECK_STREAM", "stdout"))
+            stream.buffer.write(os.environ.get("FAKE_CHECK", "No weight file found").encode("latin-1"))
+            stream.flush()
             if os.environ.get("FAKE_FAIL") == "check":
                 os.kill(os.getpid(), signal.SIGSEGV)
             return -1
@@ -500,9 +500,11 @@ TINY = '{"architectures": ["TinyLM"]}'
 REFUSED = "\x1b[31mE Not support TinyLM!\x1b[0m\n"
 
 
-@pytest.mark.parametrize("config", [TINY, '{"architectures": ["OtherLM", "TinyLM"]}'], ids=["one", "second of two"])
-def test_an_architecture_that_the_toolkit_refuses_stops_before_the_weights(converter, config):
-    result = converter.run(FAKE_CONFIG=config, FAKE_CHECK=REFUSED)
+@pytest.mark.parametrize("config, stream", [
+    (TINY, "stdout"), (TINY, "stderr"), ('{"architectures": ["OtherLM", "TinyLM"]}', "stdout")],
+    ids=["one", "on stderr", "second of two"])
+def test_an_architecture_that_the_toolkit_refuses_stops_before_the_weights(converter, config, stream):
+    result = converter.run(FAKE_CONFIG=config, FAKE_CHECK=REFUSED, FAKE_CHECK_STREAM=stream)
     assert (result.returncode, result.names) == (1, ["model_info", "download", "check"])
     assert "rkllm-toolkit 1.3.1 does not support the architecture TinyLM of owner/Tiny-0.6B" in result.stderr
     assert "Traceback" not in result.stderr
@@ -543,6 +545,12 @@ def test_a_python_file_in_the_work_folder_does_not_replace_a_module_of_the_check
     (tmp_path / "current" / "fake_log.py").write_text("raise ImportError")
     monkeypatch.chdir(tmp_path / "current")
     assert converter.run(FAKE_CONFIG=TINY, FAKE_CHECK=REFUSED).names == ["model_info", "download", "check"]
+
+
+def test_the_check_reads_the_downloaded_model_as_the_conversion_does(converter):
+    calls = {call["call"]: call for call in converter.run(FAKE_CONFIG=TINY).calls}
+    del calls["check"]["config"]
+    assert {**calls["check"], "call": "load"} == calls["load"]
 
 
 @pytest.mark.parametrize("config", ["{}", '{"architectures": null}'], ids=["missing", "null"])
@@ -688,11 +696,13 @@ def test_a_wrong_model_name_starts_nothing(converter, repo):
 
 
 def test_the_toolkit_and_the_model_folder_get_a_config_without_auto_map(converter):
-    config = {"max_position_embeddings": 8192, "auto_map": {"AutoConfig": "configuration_tiny.TinyConfig"}}
-    result = converter.run(FAKE_CONFIG=json.dumps(config))
+    config = {"max_position_embeddings": 8192, "architectures": ["TinyLM"]}
+    auto_map = {"auto_map": {"AutoConfig": "configuration_tiny.TinyConfig"}}
+    result = converter.run(FAKE_CONFIG=json.dumps({**config, **auto_map}))
+    assert json.loads(next(call for call in result.calls if call["call"] == "check")["config"]) == config
     source = next(call for call in result.calls if call["call"] == "load")["model"]
     for folder in (Path(source), converter.output / "tokenizer"):
-        assert json.loads((folder / "config.json").read_text()) == {"max_position_embeddings": 8192}
+        assert json.loads((folder / "config.json").read_text()) == config
 
 
 def test_a_restored_older_model_folder_is_converted_again(converter):
