@@ -1,4 +1,5 @@
 """/api/pull and /pull with a fake Hugging Face: no test uses the network."""
+import concurrent.futures
 import hashlib
 import http.server
 import json
@@ -139,6 +140,7 @@ def hub(server, models, monkeypatch):
     monkeypatch.setattr(server, "hf_hub_url", _hub_url)
     monkeypatch.setattr(server.requests, "get", fake.get)
     monkeypatch.setattr(server.time, "sleep", fake.waits.append)
+    monkeypatch.setattr(server, "WAIT_SECONDS", 0.01)
     return fake
 
 
@@ -296,9 +298,11 @@ def _set_empty(hub, server):
     hub.info = {"type": "file", "size": 0}
 
 
-def _set_info_503(hub, server):
-    hub.info = server.requests.HTTPError(f"503 for url {SIGNED_URL}", response=Download(HuggingFace()))
-    hub.info.response.status_code = 503
+def _set_info_status(status):
+    def set_status(hub, server):
+        hub.info = server.requests.HTTPError(f"{status} for url {SIGNED_URL}", response=Download(HuggingFace()))
+        hub.info.response.status_code = status
+    return set_status
 
 
 def _set_info_crash(hub, server):
@@ -321,7 +325,8 @@ FAILS_BEFORE = {
     "missing": (_set_missing, 404, NOT_FOUND),
     "directory": (_set_directory, 404, NOT_FOUND),
     "empty file": (_set_empty, 500, "Unable to retrieve file size."),
-    "info 503": (_set_info_503, 500, "Hugging Face answered HTTP 503 for 'f.rkllm' of 'o/r'"),
+    "info 403": (_set_info_status(403), 404, "Hugging Face answered HTTP 403 for 'f.rkllm' of 'o/r'"),
+    "info 503": (_set_info_status(503), 500, "Hugging Face answered HTTP 503 for 'f.rkllm' of 'o/r'"),
     "info crash": (_set_info_crash, 500, INTERNAL),
     "get 401": (_set_get_status(401), 404, "Hugging Face answered HTTP 401 for 'f.rkllm' of 'o/r'"),
     "get 403": (_set_get_status(403), 404, "Hugging Face answered HTTP 403 for 'f.rkllm' of 'o/r'"),
@@ -490,6 +495,7 @@ def _refuse_the_model_file(source, target):
 def test_a_model_file_that_cannot_be_replaced_leaves_no_temporary_file(server, monkeypatch, hub, tmp_path, models):
     before = _snapshot_with_content(tmp_path)
     monkeypatch.setattr(server.os, "replace", _refuse_the_model_file)
+    monkeypatch.setattr(server.os, "link", _refuse_a_hard_link)
     monkeypatch.setattr(server.shutil, "copyfile", lambda *paths: pytest.fail("a copy on the same disk"))
     assert json.loads(list(_api_pull(server, monkeypatch).response)[-1]) == {"error": INTERNAL}
     assert _snapshot_with_content(tmp_path) == _with_part(before, CONTENT)
@@ -520,48 +526,368 @@ def test_links_that_do_not_hinder_the_pull_are_allowed(server, monkeypatch, hub,
 
 
 def test_a_pull_on_one_disk_makes_no_copy(server, monkeypatch, hub, models):
+    monkeypatch.setattr(server.os, "link", _refuse_a_hard_link)
     monkeypatch.setattr(server.shutil, "copyfile", lambda *paths: pytest.fail("a copy on the same disk"))
     _completed(_api_pull(server, monkeypatch))
     _assert_pulled(models / "m")
 
 
 def test_two_pulls_of_one_model_do_not_share_a_file(server, monkeypatch, hub, models):
-    first, second = (_api_pull(server, monkeypatch).response for _ in range(2))
+    """Without a published SHA-256."""
+    hub.info["lfs"] = None
+    first, second = (_open_pull(server, monkeypatch) for _ in range(2))
     for _ in range(5):
         next(first), next(second)
     assert len(list(models.glob("*.part"))) == 2
     first.close()
-    assert json.loads(list(second)[-1]) == {"status": "success"}
+    assert _last(second) == {"status": "success"}
     _assert_pulled(models / "m")
-    assert [p.name for p in models.glob("*.part")] == [PART] and _ranges(hub) == [None, None]
+    assert not list(models.glob("*.part")) and _ranges(hub) == [None, None]
 
 
-def test_the_second_of_two_pulls_that_stops_leaves_no_file(server, monkeypatch, hub, models):
-    first, second = (_api_pull(server, monkeypatch, model=f"o/r/f.rkllm/{name}").response for name in "mn")
-    for _ in range(5):
-        next(first), next(second)
-    second.close()
-    assert [p.name for p in models.glob("*.part")] == [PART] and not (models / "n").exists()
-    # The end of the second pull does not free the file of the first one
-    third = _api_pull(server, monkeypatch, model="o/r/f.rkllm/n").response
-    next(third), next(third)
-    assert _ranges(hub) == [None] * 3 and len(list(models.glob("*.part"))) == 2
-    third.close()
-    assert json.loads(list(first)[-1]) == {"status": "success"}
-    _assert_pulled(models / "m")
-    # The name is free again
-    (models / PART).write_bytes(CONTENT[:500])
-    assert _completed(_api_pull(server, monkeypatch))[0] == 500
+LIMIT_SECONDS = 10
 
 
-def test_the_second_of_two_pulls_that_is_too_short_leaves_no_file(server, monkeypatch, hub, models):
-    first, second = (_api_pull(server, monkeypatch, model=f"o/r/f.rkllm/{name}").response for name in "mn")
-    for _ in range(5):
-        next(first)
-    hub.chunks = CHUNKS[:-1]
-    assert "incomplete: 995 of 1000" in json.loads(list(second)[-1])["error"]
-    assert [p.name for p in models.glob("*.part")] == [PART]
+def _in_thread(function):
+    """Run `function` in a thread. Returns a function that waits for its result or exception, with a limit."""
+    future = concurrent.futures.Future()
+
+    def run():
+        try:
+            future.set_result(function())
+        except BaseException as e:
+            future.set_exception(e)
+
+    # Not an executor, because Python waits for its threads at the exit
+    threading.Thread(target=run, daemon=True).start()
+    return lambda: future.result(LIMIT_SECONDS)
+
+
+class _Lines:
+    """The lines of a pull, with a limit for the wait for each line and for the number of lines."""
+
+    def __init__(self, stream):
+        self.stream, self.number = iter(stream), 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        self.number += 1
+        assert self.number < 1000, "the pull does not end"
+        line = _in_thread(lambda: next(self.stream, None))()
+        if line is None:
+            raise StopIteration
+        return line
+
+    def close(self):
+        self.stream.close()
+
+
+def _open_pull(server, monkeypatch, path="o/r/f.rkllm/m", pull=_api_pull):
+    return _Lines(_in_thread(lambda: pull(server, monkeypatch, model=path))().response)
+
+
+def _pulls(server, monkeypatch, names, pull=_api_pull, repos=("o/r",) * 3):
+    """The streams of pulls of one file. The first one receives the file and is at 1 %."""
+    streams = []
+    for name, repo in zip(names, repos):
+        streams.append(_open_pull(server, monkeypatch, f"{repo}/f.rkllm/{name}", pull))
+        for _ in range(3):
+            next(streams[-1])
+    return streams
+
+
+def _last(stream):
+    return json.loads(list(stream)[-1])
+
+
+def _wait_until(condition):
+    end = time.monotonic() + LIMIT_SECONDS / 2
+    while not condition():
+        assert time.monotonic() < end
+        threading.Event().wait(0.005)
+
+
+def _assert_no_download(server, models, part=None):
+    """No pull uses a file, and the models directory has only `part`."""
+    assert server._downloads == {}
+    assert [p.read_bytes() for p in models.glob("*.part")] == ([] if part is None else [part])
+
+
+@pytest.mark.parametrize("pull", [_api_pull, _legacy_pull], ids=["/api/pull", "/pull"])
+def test_two_pulls_of_one_file_share_the_download(server, monkeypatch, hub, models, pull):
+    hashed, file_sha256 = [], server.file_sha256
+    monkeypatch.setattr(server, "file_sha256", lambda path: hashed.append(path) or file_sha256(path))
+    first, second = _pulls(server, monkeypatch, "mn", pull)
+    assert next(line for line in first if '"completed": 500}' in line or line == "50%\n") == next(second)
+    # A line comes also without new bytes, because only a line shows that the client left
+    assert '"completed": 500}' in (line := next(second)) or line == "50%\n"
+    first_end = _in_thread(lambda: list(first))
+    lines = list(second)
+    assert "rror" not in "".join(first_end() + lines)
+    if pull is _api_pull:
+        assert json.loads(lines[-1]) == json.loads(first_end()[-1]) == {"status": "success"}
+    assert _ranges(hub) == [None] and len(hashed) == 1
+    _assert_pulled(models / "m"), _assert_pulled(models / "n")
+    assert (models / "m" / "f.rkllm").samefile(models / "n" / "f.rkllm")
+    _assert_no_download(server, models)
+
+
+def test_another_pull_goes_on_if_the_client_of_the_receiver_leaves(server, monkeypatch, hub, models):
+    first, second, third = _pulls(server, monkeypatch, "mno")
+    # The end of the first pull wakes the others
+    monkeypatch.setattr(server, "WAIT_SECONDS", 6 * LIMIT_SECONDS)
+    second_end, third_end = (_in_thread(lambda stream=stream: _last(stream)) for stream in (second, third))
+    reset = [server.requests.ConnectionError("reset")]
+    hub.change = lambda answer: setattr(hub, "chunks", reset if len(hub.gets) == 2 else CHUNKS)
     first.close()
+    assert second_end() == third_end() == {"status": "success"}
+    # The new receiver tries again after a network error, because the download has started
+    assert _ranges(hub) == [None, "bytes=10-", "bytes=10-"] and len(hub.waits) == 1
+    _assert_pulled(models / "n"), _assert_pulled(models / "o")
+    assert not (models / "m").exists()
+    _assert_no_download(server, models)
+
+
+def test_the_receiver_closes_the_file_before_another_pull_opens_it(server, monkeypatch, hub, models):
+    first, second = _pulls(server, monkeypatch, "mn")
+    [download] = server._downloads.values()
+    receiver, at_release = download.receiver, []
+
+    def release():
+        at_release.append((hub.closed, (models / PART).stat().st_size))
+        receiver.release()
+
+    download.receiver = types.SimpleNamespace(acquire=receiver.acquire, release=release)
+    first.close()
+    assert at_release == [(1, 10)]
+    second.close()
+    _assert_no_download(server, models, CONTENT[:10])
+
+
+def test_the_download_stops_when_the_last_client_leaves(server, monkeypatch, hub, models):
+    first, second = _pulls(server, monkeypatch, "mn")
+    second.close()
+    assert '"completed": 20}' in next(first)
+    second, = _pulls(server, monkeypatch, "n")
+    first.close()
+    assert '"completed": 20}' in next(second) and '"completed": 25}' in next(second)
+    second.close()
+    assert _ranges(hub) == [None, "bytes=20-"] and hub.closed == 2
+    _assert_no_download(server, models, CONTENT[:25])
+    assert not (models / "m").exists() and not (models / "n").exists()
+
+
+def test_a_client_that_leaves_before_the_check_leaves_the_check_to_another_pull(server, monkeypatch, hub, models):
+    first, second = _pulls(server, monkeypatch, "mn")
+    assert next(line for line in first if "verifying" in line)
+    assert "verifying" in next(second)
+    first.close()
+    lines = list(second)
+    assert json.loads(lines[-1]) == {"status": "success"} and "completed" not in "".join(lines)
+    assert _ranges(hub) == [None]
+    _assert_pulled(models / "n")
+    _assert_no_download(server, models)
+
+
+def test_a_waiting_pull_without_a_stream_notices_that_its_client_left(server, monkeypatch, hub, models):
+    first, = _pulls(server, monkeypatch, "m")
+    server_utils = sys.modules["rkllama.api.server_utils"]
+    monkeypatch.setattr(server_utils, "_client_socket", lambda: "socket")
+    monkeypatch.setattr(server_utils, "_peer_closed", lambda sock: True)
+    with pytest.raises(server.ApiError) as info:
+        _in_thread(lambda: _api_pull(server, monkeypatch, stream=False))()
+    assert info.value.status == 499
+    assert _last(first) == {"status": "success"} and _ranges(hub) == [None]
+    _assert_no_download(server, models)
+
+
+def test_an_error_of_the_download_reaches_each_waiting_client(server, monkeypatch, hub, models):
+    hub.chunks = [*CHUNKS[:-1], b"56780"]
+    first, second, third = _pulls(server, monkeypatch, "mno")
+    error = _last(first)
+    assert "digest mismatch" in error["error"] and not list(models.glob("*.part"))
+    # The other two still have the old download
+    hub.chunks = CHUNKS
+    new, = _pulls(server, monkeypatch, "p")
+    assert _last(second) == _last(third) == error and _ranges(hub) == [None, None]
+    assert _last(new) == {"status": "success"} and len(hub.gets) == 2
+    _assert_pulled(models / "p")
+    _assert_no_download(server, models)
+
+
+def test_an_unexpected_error_of_the_receiver_ends_each_waiting_pull(server, monkeypatch, hub, models):
+    hub.chunks = [*CHUNKS[:50], OSError(28, "No space left on device")]
+    for stream in _pulls(server, monkeypatch, "mno"):
+        assert _last(stream) == {"error": INTERNAL}
+    assert _ranges(hub) == [None]
+    _assert_no_download(server, models, CONTENT[:250])
+
+
+def test_an_error_names_the_repository_that_was_asked(server, monkeypatch, hub, models):
+    def refuses_the_range(answer):
+        answer.status_code = 403 if answer.start else 200
+
+    lost = [*CHUNKS[:50], server.requests.ConnectionError("reset")]
+    for chunks, change, message in (
+            (CHUNKS[:50], lambda answer: None, "Download of 'f.rkllm' from 'x/one' is incomplete: 250 of 1000 bytes"),
+            (lost, lambda answer: None, "Download of 'f.rkllm' from 'x/one' failed: ConnectionError"),
+            (lost, refuses_the_range, "Hugging Face answered HTTP 403 for 'f.rkllm' of 'x/one'")):
+        hub.chunks, hub.change = chunks, change
+        first, second = _pulls(server, monkeypatch, "mn", repos=("x/one", "y/two"))
+        assert _last(first) == _last(second) == {"error": message}
+        assert not any("y/two" in url for url, _ in hub.gets)
+        _assert_no_download(server, models, CONTENT[:250])
+        (models / PART).unlink()
+
+
+def test_an_error_before_the_download_is_a_status_for_each_client(server, monkeypatch, hub, models):
+    def refuse(answer):
+        _wait_until(lambda: [download.pulls for download in server._downloads.values()] == [2])
+        answer.status_code = 403
+
+    def status_and_message(repo):
+        with pytest.raises(server.ApiError) as info:
+            _api_pull(server, monkeypatch, model=f"{repo}/f.rkllm/m")
+        return info.value.status, info.value.message
+
+    hub.change = refuse
+    first = _in_thread(lambda: status_and_message("x/gated"))
+    _wait_until(lambda: hub.gets)
+    second = _in_thread(lambda: status_and_message("y/open"))
+    assert first() == second() == (404, "Hugging Face answered HTTP 403 for 'f.rkllm' of 'x/gated'")
+    assert len(hub.gets) == 1
+    # A new pull asks its own repository
+    hub.change = lambda answer: None
+    assert _last(_open_pull(server, monkeypatch, "y/open/f.rkllm/m")) == {"status": "success"}
+    _assert_no_download(server, models)
+
+
+def test_three_pulls_into_one_model_leave_no_second_name_of_the_file(server, monkeypatch, hub, models):
+    streams = _pulls(server, monkeypatch, "mmm")
+    for stream in streams:
+        assert _last(stream) == {"status": "success"}
+        assert len(list(models.glob("*.part"))) == (stream is not streams[-1])
+        _assert_pulled(models / "m")
+    assert _ranges(hub) == [None]
+    _assert_no_download(server, models)
+
+
+def test_a_pull_copies_the_file_if_a_hard_link_is_not_possible(server, monkeypatch, hub, models):
+    monkeypatch.setattr(server.os, "link", _refuse_a_hard_link)
+    for stream in _pulls(server, monkeypatch, "mn"):
+        assert _last(stream) == {"status": "success"}
+    _assert_pulled(models / "m"), _assert_pulled(models / "n")
+    assert not (models / "m" / "f.rkllm").samefile(models / "n" / "f.rkllm")
+    _assert_no_download(server, models)
+
+
+def test_the_file_goes_if_the_last_pull_fails_after_another_one_has_the_model(server, monkeypatch, hub, models):
+    first, second = _pulls(server, monkeypatch, "mn")
+    assert _last(first) == {"status": "success"}
+    # A pull that comes now needs no download
+    third, = _pulls(server, monkeypatch, "o")
+    assert _last(third) == {"status": "success"} and _ranges(hub) == [None]
+    _fill_disk(server, monkeypatch)
+    # Another pull can use the empty folder, so only the holder of the lock removes it
+    locked, rmdir = [], os.rmdir
+    monkeypatch.setattr(server.os, "rmdir",
+                        lambda path: locked.append(server._install_locks[path].locked()) or rmdir(path))
+    assert _last(second) == {"error": INTERNAL} and not (models / "n").exists() and locked == [True]
+    _assert_pulled(models / "m"), _assert_pulled(models / "o")
+    _assert_no_download(server, models)
+
+
+def test_two_pulls_that_fail_leave_no_folder_of_a_new_model(server, monkeypatch, hub, models):
+    class Lock:
+        """The first pull asks for the lock again, to remove the folder, when the second one has given it back. The
+        second one goes on after that."""
+        def __init__(self):
+            self.lock, self.asked, self.released = threading.Lock(), 0, 0
+
+        def __enter__(self):
+            self.asked += 1
+            if self.asked == 3:
+                _wait_until(lambda: self.released == 2)
+            self.lock.acquire()
+
+        def __exit__(self, *exc):
+            self.lock.release()
+            self.released += 1
+            if self.released == 2:
+                _wait_until(lambda: removed)
+
+    def fail(download, target):
+        _wait_until(lambda: lock.asked >= 2)
+        raise OSError(28, "No space left on device")
+
+    def remove(path):
+        try:
+            rmdir(path)
+        finally:
+            removed.append(path)
+
+    lock, removed, rmdir = Lock(), [], os.rmdir
+    server._install_locks[str(models / "m")] = lock
+    monkeypatch.setattr(server, "_place_file", fail)
+    monkeypatch.setattr(server.os, "rmdir", remove)
+    first, second = (_in_thread(lambda stream=stream: _last(stream)) for stream in _pulls(server, monkeypatch, "mm"))
+    assert first() == second() == {"error": INTERNAL}
+    assert removed == [str(models / "m")] and not (models / "m").exists()
+    _assert_no_download(server, models, CONTENT)
+
+
+def test_a_pull_that_has_its_model_needs_the_unfinished_file_no_more(server, monkeypatch, hub, models):
+    first, second = _pulls(server, monkeypatch, "mn")
+    assert next(line for line in first if "tokenizer repository" in line)
+    assert _last(second) == {"status": "success"}
+    _assert_no_download(server, models)
+    assert _last(first) == {"status": "success"}
+
+
+def test_a_pull_that_comes_after_the_move_of_the_file_downloads_it(server, monkeypatch, hub, models, old_model):
+    def pull_another_name(model_dir):
+        ends.append(_last(_open_pull(server, monkeypatch, "o/r/f.rkllm/n")))
+
+    ends = []
+    (old_model / "Modelfile").write_text(OLD_MODELFILE.replace("f.rkllm", "old.rkllm"))
+    monkeypatch.setattr(server, "_set_tokenizer_aside", pull_another_name)
+    assert _last(_open_pull(server, monkeypatch)) == ends[0] == {"status": "success"}
+    assert _ranges(hub) == [None, None]
+    _assert_pulled(models / "m"), _assert_pulled(models / "n")
+    _assert_no_download(server, models)
+
+
+def test_two_pulls_into_one_model_that_end_together_make_one_backup(server, monkeypatch, hub, old_model):
+    class Lock:
+        def __init__(self):
+            self.lock, self.asked = threading.Lock(), 0
+
+        def __enter__(self):
+            self.asked += 1
+            self.lock.acquire()
+
+        def __exit__(self, *exc):
+            self.lock.release()
+
+    def set_aside_slowly(model_dir):
+        inside.append(model_dir)
+        _wait_until(lambda: lock.asked == 2 or len(inside) == 2)
+        return set_aside(model_dir)
+
+    lock, inside, set_aside = Lock(), [], server._set_tokenizer_aside
+    (old_model / "Modelfile").write_text(OLD_MODELFILE.replace("f.rkllm", "old.rkllm"))
+    (old_model / "tokenizer").mkdir()
+    (old_model / "tokenizer" / "old").write_text("by hand")
+    server._install_locks[str(old_model)] = lock
+    monkeypatch.setattr(server, "_set_tokenizer_aside", set_aside_slowly)
+    first, second = (_in_thread(lambda stream=stream: _last(stream)) for stream in _pulls(server, monkeypatch, "mm"))
+    assert first() == second() == {"status": "success"} and len(inside) == 1
+    assert sorted(p.name for p in old_model.iterdir()) == ["Modelfile", "f.rkllm", "tokenizer", "tokenizer.old-1"]
+    assert (old_model / "tokenizer.old-1" / "old").read_text() == "by hand"
+    assert (old_model / "f.rkllm").read_bytes() == CONTENT
+    _assert_no_download(server, old_model.parent)
 
 
 def _completed(response):
@@ -744,6 +1070,10 @@ def test_a_client_that_leaves_in_a_wait_stops_the_pull(server, monkeypatch, hub,
     assert (models / PART).read_bytes() == CONTENT[:250]
 
 
+def _refuse_a_hard_link(source, target):
+    raise OSError(1, "Operation not permitted")
+
+
 def _put_each_folder_on_its_own_disk(server, monkeypatch):
     replace = os.replace
 
@@ -753,6 +1083,7 @@ def _put_each_folder_on_its_own_disk(server, monkeypatch):
         replace(source, target)
 
     monkeypatch.setattr(server.os, "replace", replace_on_one_disk)
+    monkeypatch.setattr(server.os, "link", _refuse_a_hard_link)
 
 
 def test_a_copy_that_fails_leaves_only_the_unfinished_file(server, monkeypatch, hub, old_model, tmp_path):
