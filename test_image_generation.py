@@ -222,6 +222,33 @@ def test_the_seed_sets_the_first_latents_and_the_noise_between_the_steps(pipelin
     assert seen["torch_seed"] == 7
 
 
+XL, DREAMSHAPER = "stabilityai/stable-diffusion-xl-base-1.0", "SimianLuo/LCM_Dreamshaper_v7"
+
+
+@pytest.mark.parametrize("folders, expected", [
+    ([], [(DREAMSHAPER, "tokenizer")]),
+    (["tokenizer"], ["tokenizer"]),
+    (["text_encoder_2"], [(XL, "tokenizer"), (XL, "tokenizer_2")]),
+    (["text_encoder_2", "tokenizer"], ["tokenizer", (XL, "tokenizer_2")]),
+    (["text_encoder_2", "tokenizer", "tokenizer_2"], ["tokenizer", "tokenizer_2"]),
+])
+def test_the_tokenizer_of_the_model_folder_goes_before_hugging_face(pipeline, image_generator, tmp_path, folders, expected):
+    for folder in folders:
+        (tmp_path / folder).mkdir()
+    loaded, used = [], {}
+
+    def from_pretrained(source, subfolder=None):
+        loaded.append((source, subfolder) if subfolder else os.path.relpath(source, tmp_path))
+        return loaded[-1]
+
+    image_generator.CLIPTokenizer.from_pretrained = from_pretrained
+    run = image_generator.RKNNLatentConsistencyModelPipeline()
+    image_generator.RKNNLatentConsistencyModelPipeline = lambda **kwargs: used.update(kwargs) or run
+    pipeline()
+    assert loaded == expected
+    assert [used["tokenizer"], used["tokenizer_2"]] == (expected + [None])[:2]
+
+
 def test_the_size_is_width_x_height(pipeline):
     seen = pipeline(size="768x512")
     assert (seen["width"], seen["height"]) == (768, 512)

@@ -399,7 +399,8 @@ Example directory structure for multimodal:
 
    `--resolutions` takes the height first (`<height>x<width>`), but the `size` of a request is `<width>x<height>`. A model converted with `--resolutions 512x768` makes images of the `size` `768x512`.
 3. Create a folder inside the models directory in RKLLAMA for the Stable Diffusion RKNN models, For example: **lcm-stable-diffusion** or **lcm-segmind-stable-diffusion** 
-4. Copy the folders: "scheduler, text_encoder, text_encoder_2 (for SSD1B only), unet, vae_decoder"  from the cloned repo to the new directory model created in RKLLMA. Just copy the *.json and *.rknn files. 
+4. Copy the folders: "scheduler, text_encoder, text_encoder_2 (for SSD1B only), unet, vae_decoder"  from the cloned repo to the new directory model created in RKLLMA. Just copy the *.json and *.rknn files.
+   *Optional: copy the folder `tokenizer` too, and for SSD1B also `tokenizer_2`. RKLLAMA then loads the tokenizer from the model folder and needs no internet connection for it. Each of these folders needs `merges.txt`, `vocab.json`, `tokenizer_config.json` and `special_tokens_map.json`. Do not copy `tokenizer/model.onnx`. Without a folder, RKLLAMA loads that tokenizer from Hugging Face.*
 5. The structure of the model **MUST** be like this:
 
    For LCM SD 1.5
