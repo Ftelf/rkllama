@@ -1,18 +1,18 @@
 """A chat template can refuse messages with raise_exception.
 
 If it refuses the system role, the system prompt goes in front of the next message (llama.cpp b12973,
-common/chat.cpp, system_message_not_supported). Any other refusal is a 500 with the text of the template
-(Ollama server/routes.go, ChatHandler).
+common/chat.cpp, system_message_not_supported). After any other refusal, the template gets the messages
+once more with the neighbours of one role as one message. If it refuses them too, the answer is a 500 with
+the text of the template (Ollama server/routes.go, ChatHandler).
 """
 import json
 import logging
 
 import pytest
 
-from test_chat_message_content import CALL, CHAT, GENERATE, USER, V1, ask  # noqa: F401
+from test_chat_message_content import CALL, CHAT, GENERATE, USER, V1, ConcatenatingTokenizer, ask, texts  # noqa: F401
 from test_empty_prompt import MODEL
 from test_tool_calls import WEATHER_TOOLS
-from test_v1_response_format import PartsTokenizer
 
 V1_GENERATE = "/v1/completions"
 SYSTEM = {"role": "system", "content": "S"}
@@ -46,7 +46,7 @@ def use_template(ask, error_of):  # noqa: F811
     """Returns a list that gets the messages and the arguments of each render."""
     renders = []
 
-    class Tokenizer(PartsTokenizer):
+    class Tokenizer(ConcatenatingTokenizer):
         def apply_chat_template(self, messages, **kwargs):
             renders.append((messages, kwargs))
             error = error_of(messages)
@@ -61,7 +61,7 @@ def use_template(ask, error_of):  # noqa: F811
 @pytest.mark.parametrize("text", ["System role not supported", "Conversation roles must alternate"])
 def test_a_refused_system_prompt_goes_in_front_of_the_next_message(ask, tmp_path, text):  # noqa: F811
     renders = use_template(ask, refuses_system(text))
-    parts = [{"type": "text", "text": "P"}, {"type": "text", "text": "Q"}]
+    parts = texts("P", "Q")
     for path in (CHAT, V1):
         for messages, prompt in (
             ([SYSTEM, USER, ANSWER, USER], "<user>S\nU<assistant>A<user>U"),
@@ -72,12 +72,9 @@ def test_a_refused_system_prompt_goes_in_front_of_the_next_message(ask, tmp_path
         ):
             assert ask.prompt(path, {"messages": messages})[0] == prompt, (path, messages)
     assert ask.prompt(V1, {"messages": [{**SYSTEM, "content": parts}, USER]})[0] == "<user>P\n\nQ\nU"
-    # The message itself, because the fake template joins a list of parts, but the one of Gemma 2 does not
-    ask.prompt(V1, {"messages": [{**SYSTEM, "content": parts}]})
-    assert renders[-1][0] == [{"role": "user", "content": "P\n\nQ"}]
+    assert ask.prompt(V1, {"messages": [{**SYSTEM, "content": parts}]})[0] == "<user>P\n\nQ"
     assert ask.prompt(V1, {"messages": [{**SYSTEM, "content": [{"type": "text", "text": ""}]}, USER]})[0] == "<user>U"
-    assert ask.prompt(V1, {"messages": [{**SYSTEM, "content": [{"type": "text", "text": 5}]}, USER]})[0] == "<user>5\nU"
-    assert ask.prompt(V1, {"messages": [SYSTEM, {**USER, "content": parts}]})[0] == "<user>S\nPQ"
+    assert ask.prompt(V1, {"messages": [SYSTEM, {**USER, "content": parts}]})[0] == "<user>S\nP<user>Q"
     assert ask.prompt(CHAT, {"messages": [SYSTEM, {**USER, "images": ["QUJD"]}]})[0] == "<user>S\n<image>U"
     assert ask.prompt(GENERATE, {"prompt": "U", "system": "S"})[0] == "<user>S\nU"
     for think in (True, False):
@@ -145,8 +142,79 @@ def test_a_template_that_accepts_the_system_role_gets_the_system_message(ask):  
         assert ask.prompt(path, {"messages": [EMPTY, USER]}) == ask.prompt(path, {"messages": [USER]})
 
 
-def test_a_template_that_takes_only_lists_of_parts_keeps_the_system_message(ask):  # noqa: F811
-    use_template(ask, lambda messages: TypeError("not a list") if isinstance(messages[0]["content"], str) else None)
-    parts = [{"type": "text", "text": "P"}]
-    messages = [{**SYSTEM, "content": parts}, {**USER, "content": parts}]
-    assert ask.prompt(V1, {"messages": messages})[0] == "<system>P<user>P"
+def in_turn(messages):
+    """Like the chat template of Gemma 3, but it lets a tool message pass."""
+    turns = [message["role"] == "user" for message in messages if message["role"] not in ("system", "tool")]
+    if turns != [index % 2 == 0 for index in range(len(turns))]:
+        return TemplateError("Conversation roles must alternate")
+
+
+def in_turn_without_calls(messages):
+    """Like the chat template of Mistral 0.3, which does not count the messages with tool calls."""
+    return in_turn([message for message in messages if not message.get("tool_calls")])
+
+
+def _called(content, **fields):
+    return {"role": "assistant", "content": content, "tool_calls": [CALL], **fields}
+
+
+@pytest.mark.parametrize("path, messages, expected", [
+    (V1, [{**USER, "content": texts("a", "b")}], "<user>a\n\nb"),
+    (V1, [SYSTEM, {**USER, "content": texts("a", "b")}, {**ANSWER, "content": texts("c", "d")}, USER],
+     "<system>S<user>a\n\nb<assistant>c\n\nd<user>U"),
+    (V1, [{**USER, "content": "a"}, USER, USER], "<user>a\n\nU\n\nU"),
+    (CHAT, [{**USER, "content": "a"}, USER, {**USER, "content": ""}], "<user>a\n\nU\n\n"),
+    (CHAT, [{**USER, "images": ["QUJD"]}, {**USER, "images": ["QUJD"]}], "<user>U\n\n<image><image>U"),
+    (CHAT, [USER, USER, _called("a"), {"role": "tool", "content": "1"}, {"role": "tool", "content": "2"}],
+     "<user>U\n\nU<assistant>a[tool_calls]<tool>1<tool>2"),
+    (CHAT, [USER, ANSWER, _called("b", thinking="T")], "<user>U<assistant>A\n\nb[reasoning_content][tool_calls]"),
+    (CHAT, [USER, {**ANSWER, "thinking": "T"}, ANSWER], "<user>U<assistant>A\n\nA[reasoning_content]"),
+    (CHAT, [USER, {**ANSWER, "tool_calls": []}, _called("b")], "<user>U<assistant>A\n\nb[tool_calls]"),
+], ids=["parts", "all-parts", "v1", "chat", "images", "tool-messages", "later-fields", "earlier-fields", "empty-calls"])
+def test_a_refusing_template_gets_the_neighbours_of_one_role_as_one_message(ask, path, messages, expected):  # noqa: F811
+    use_template(ask, in_turn)
+    assert ask.prompt(path, {"messages": messages})[0] == expected
+
+
+def test_a_template_that_refuses_the_system_role_and_neighbours_gets_one_message(ask):  # noqa: F811
+    use_template(ask, lambda messages: refuses_system("System role not supported")(messages) or in_turn(messages))
+    messages = [SYSTEM, {**USER, "content": texts("a", "b")}]
+    assert ask.prompt(V1, {"messages": messages})[0] == "<user>S\na\n\nb"
+
+
+def test_no_tool_call_gets_lost_in_a_join(ask):  # noqa: F811
+    use_template(ask, in_turn_without_calls)
+    result = {"role": "tool", "content": "R"}
+    for messages, expected in (
+            ([USER, _called(texts("a", "b")), result, ANSWER, USER],
+             "<user>U<assistant>a\n\nb[tool_calls]<tool>R<assistant>A<user>U"),
+            ([USER, USER, _called("a"), _called("b"), result, result],
+             "<user>U\n\nU<assistant>a[tool_calls]<assistant>b[tool_calls]<tool>R<tool>R")):
+        assert ask.prompt(V1, {"messages": messages})[0] == expected
+
+
+def test_a_template_that_accepts_the_messages_gets_them_apart_and_once(ask):  # noqa: F811
+    renders = use_template(ask, lambda messages: None)
+    for path, messages in ((V1, [{**USER, "content": texts("U", "U")}]), (CHAT, [USER, USER])):
+        renders.clear()
+        assert ask.prompt(path, {"messages": messages})[0] == "<user>U<user>U"
+        assert len(renders) == 1
+
+
+def test_only_a_refusal_with_neighbours_gets_a_second_render(ask):  # noqa: F811
+    refused = f"The chat template of model '{MODEL}' refused the request: No"
+    for error, text, renders_of_neighbours in ((TemplateError("No"), refused, 2), (UndefinedError("x"), FIXED_TEXT, 1),
+                                               (TypeError("x"), FIXED_TEXT, 1)):
+        renders = use_template(ask, lambda messages: error)
+        for messages, count in (([USER], 1), ([USER, ANSWER, USER], 1), ([USER, USER], renders_of_neighbours)):
+            renders.clear()
+            status, answer = ask(CHAT, {"messages": messages})
+            assert (status, json.loads(answer), len(renders)) == (500, {"error": text}, count), (error, messages)
+
+
+def test_the_join_does_not_change_the_prompt_cache_name(ask):  # noqa: F811
+    body = {"messages": [{**USER, "content": texts("a", "b")}, {**ANSWER, "content": texts("c", "d")}, USER]}
+    prompt, name, _ = ask.prompt(V1, body)
+    use_template(ask, in_turn)
+    joined, joined_name, _ = ask.prompt(V1, body)
+    assert joined != prompt and joined_name == name

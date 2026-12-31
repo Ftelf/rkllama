@@ -143,22 +143,8 @@ def _default_system(model_name):
 
 def _join_system(contents):
     """Join the system prompts of a chat to one, because a chat template can refuse a system message
-    that is not the first message (Qwen3.5 does). Prompts without text are left out. If only one has
-    text, it keeps its form, for example a list of text parts. If none has text, the last one is
-    returned."""
-    def texts(content):
-        if isinstance(content, list):
-            return [part["text"] for part in content if isinstance(part, dict) and part.get("text")]
-        return [content] if content else []
-
-    filled = [content for content in contents if texts(content)]
-    if len(filled) < 2:
-        return filled[0] if filled else contents[-1]
-    dropped = [part for content in filled if isinstance(content, list) for part in content
-               if not (isinstance(part, dict) and "text" in part)]
-    if dropped:
-        logger.warning(f"Dropped {len(dropped)} parts without text from the system messages of a chat")
-    return "\n\n".join(str(text) for content in filled for text in texts(content))
+    that is not the first message (Qwen3.5 does). Empty ones are left out."""
+    return "\n\n".join(content for content in contents if content)
 
 
 def _fits_modelfile(value):
@@ -2289,25 +2275,29 @@ def _image_data_url(url, param):
 
 
 def _check_image_parts(parts, param):
-    """Check in place each image that the converters of a /v1 request read: the `url` of an `image_url`
-    object. ``parts`` is one part or a list, and any other value in it stays as it is."""
+    """Check in place each `image_url` part in ``parts``, one part or a list. Any other value stays as it is."""
     for part in parts if isinstance(parts, list) else [parts]:
-        image = part.get("image_url") if isinstance(part, dict) and part.get("type") == "image_url" else None
-        if isinstance(image, dict) and "url" in image:
-            image["url"] = _image_data_url(image["url"], param)
+        if isinstance(part, dict) and part.get("type") == "image_url":
+            _check_image_part(part, param)
+
+
+def _check_image_part(part, param):
+    """Change the image of an `image_url` part, a text or an object with `url`, to an object with a checked
+    `url` (Ollama openai/openai.go, FromChatRequest)."""
+    image = part.get("image_url")
+    part["image_url"] = {"url": _image_data_url(image.get("url") if isinstance(image, dict) else image, param)}
 
 
 def _check_media_parts(items, param):
-    """Check in place the lists of parts in the `content` of ``items``, one object or a list, for
-    llama-server, which opens a URL or a file in an image, an audio or a video. Raises ApiError 400 for
-    each part that is not a text, an image or audio (Ollama openai/openai.go, FromChatRequest)."""
+    """Check in place the lists of parts in the `content` of ``items``, one object or a list, because
+    llama-server opens a URL or a file in an image, an audio or a video. Raises ApiError 400 for each part
+    that is not a text, an image or audio (Ollama openai/openai.go, FromChatRequest)."""
     for item in items if isinstance(items, list) else [items]:
         content = item.get("content") if isinstance(item, dict) else None
         for part in content if isinstance(content, list) else []:
             kind = part.get("type") if isinstance(part, dict) else None
             if kind == "image_url":
-                image = part.get("image_url")
-                part["image_url"] = {"url": _image_data_url(image.get("url") if isinstance(image, dict) else image, param)}
+                _check_image_part(part, param)
             elif kind == "input_audio":
                 audio = part.get("input_audio")
                 data = audio.get("data") if isinstance(audio, dict) else None
@@ -2482,19 +2472,24 @@ def _chat_completions_to_rkllm(data, model_name):
     if not isinstance(messages, list) or not messages:
         raise ApiError(400, "Missing messages", type="invalid_request_error", param="messages")
     _check_messages(messages)
+    _check_media_parts(messages, "messages")
     for message in messages:
         # A string or null, for a message of any role (Ollama openai/openai.go, Message)
         if not isinstance(message.get('reasoning'), (str, type(None))):
             raise ApiError(400, "reasoning must be a string", type="invalid_request_error", param="messages")
         # The content is only optional if the message has tool calls, also an empty list of them
-        # (Ollama openai/openai.go, FromChatRequest). An object is not checked: the converter reads
-        # one image part from it
+        # (Ollama openai/openai.go, FromChatRequest)
         content = message.get('content')
-        if not isinstance(content, (str, list, dict)):
+        if isinstance(content, list):
+            for part in content:
+                if part["type"] == "input_audio":
+                    raise ApiError(400, "rkllama does not support audio in a chat", type="invalid_request_error", param="messages")
+                if part["type"] == "text" and not isinstance(part.get("text"), str):
+                    raise ApiError(400, "invalid message format", type="invalid_request_error", param="messages")
+        elif not isinstance(content, str):
             if message.get('tool_calls') is None:
                 raise ApiError(400, f"invalid message content type: {_go_type(content)}", type="invalid_request_error", param="messages")
             message['content'] = ""
-        _check_image_parts(content, "messages")
     _parse_tool_call_arguments(messages)
     think = _think_from_reasoning(data)
     format_spec = _format_from_response_format(data)

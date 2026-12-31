@@ -42,7 +42,7 @@ def test_system_messages_are_joined_in_front(server, monkeypatch, tmp_path, path
     (["A", EMPTY_PARTS], "A"),
     ([PARTS, "B"], "P1\n\nP2\n\nB"),
     (["A", PARTS], "A\n\nP1\n\nP2"),
-    ([PARTS, ""], PARTS),
+    ([PARTS, ""], "P1\n\nP2"),
 ], ids=["later-empty-parts", "parts-first", "parts-later", "parts-and-empty"])
 def test_v1_system_messages_with_parts_are_joined_in_front(server, monkeypatch, tmp_path, contents, expected):
     _assert_joined(server, monkeypatch, tmp_path, V1, contents, expected)
@@ -58,7 +58,8 @@ def _assert_joined(server, monkeypatch, tmp_path, path, contents, expected):
                          + [(V1, PARTS), (V1, EMPTY_PARTS)])
 def test_one_system_message_keeps_its_content(server, monkeypatch, tmp_path, path, content):
     _modelfile(server, tmp_path, "default")
-    assert chat(server, monkeypatch, path, [system(content), U1]) == (content, [U1])
+    expected = "P1\n\nP2" if content is PARTS else "" if content is EMPTY_PARTS else content
+    assert chat(server, monkeypatch, path, [system(content), U1]) == (expected, [U1])
 
 
 @pytest.mark.parametrize("path, content, expected", [
@@ -94,6 +95,7 @@ def test_a_v1_developer_message_is_joined_like_a_system_message(server, monkeypa
 def test_a_part_without_text_is_logged_when_system_messages_are_joined(server, monkeypatch, tmp_path, caplog):
     _modelfile(server, tmp_path, "empty")
     image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}
-    messages = [system("A"), U1, A1, system([{"type": "text", "text": "B"}, image]), U2]
-    assert chat(server, monkeypatch, V1, messages)[0] == "A\n\nB"
-    assert "Dropped 1 parts without text from the system messages of a chat" in caplog.text
+    for contents, expected in ((["A", [{"type": "text", "text": "B"}, image]], "A\n\nB"), (["A", [image]], "A"), ([[image]], "")):
+        caplog.clear()
+        assert chat(server, monkeypatch, V1, [*map(system, contents), U1]) == (expected, [U1])
+        assert "Dropped 1 image parts of a chat: only the images of user messages are read" in caplog.text

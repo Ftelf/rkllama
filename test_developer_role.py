@@ -32,13 +32,13 @@ def test_v1_developer_message_is_the_system_prompt(server, monkeypatch):
     assert handler["messages"] == [{"role": "user", "content": "U"}]
 
 
-@pytest.mark.parametrize("content", ["D", TEXT_PARTS], ids=["string", "text-parts"])
-def test_v1_developer_message_is_handled_like_a_system_message(server, monkeypatch, content):
+@pytest.mark.parametrize("content, expected", [("D", "D"), (TEXT_PARTS, "D1\n\nD2")], ids=["string", "text-parts"])
+def test_v1_developer_message_is_handled_like_a_system_message(server, monkeypatch, content, expected):
     as_developer = _chat(server, monkeypatch, "/v1/chat/completions",
                          [{"role": "developer", "content": content}, {"role": "user", "content": "U"}])
     as_system = _chat(server, monkeypatch, "/v1/chat/completions",
                       [{"role": "system", "content": content}, {"role": "user", "content": "U"}])
-    assert as_developer["system"] == content
+    assert as_developer["system"] == expected
     assert {k: v for k, v in as_developer.items() if k != "convert"} == \
            {k: v for k, v in as_system.items() if k != "convert"}
 

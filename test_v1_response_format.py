@@ -2,21 +2,13 @@
 (Ollama openai/openai.go, FromChatRequest)."""
 import json
 
-from test_chat_message_content import CHAT, USER, V1, ConcatenatingTokenizer, ask  # noqa: F401
+from test_chat_message_content import CHAT, USER, V1, ask  # noqa: F401
 from test_empty_prompt import LOADED
 
 SCHEMA = {"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"]}
 WITH_SCHEMA = {"type": "json_schema", "json_schema": {"name": "x", "strict": True, "schema": SCHEMA}}
 MESSAGES = [{"role": "system", "content": "S"}, USER, {"role": "assistant", "content": "A"},
             {"role": "user", "content": "V"}]
-
-
-class PartsTokenizer(ConcatenatingTokenizer):
-    """The chat template joins the texts of a list of parts without a separator, like that of Qwen3.5."""
-    def apply_chat_template(self, messages, **kwargs):
-        return super().apply_chat_template([
-            {**message, "content": "".join(part["text"] for part in message["content"])}
-            if isinstance(message["content"], list) else message for message in messages])
 
 
 def _content(path, text, stream):
@@ -80,8 +72,6 @@ def test_a_wrong_type_in_response_format_is_400_before_the_load(ask):
 
 
 def test_a_content_of_parts_gets_the_instruction_of_a_text(ask):
-    ask.manager.tokenizer = lambda model_name, load: PartsTokenizer()
-
     def prompt(content):
         text, _, images = ask.prompt(V1, {"messages": [{"role": "user", "content": content}],
                                           "response_format": {"type": "json_object"}})
@@ -90,6 +80,6 @@ def test_a_content_of_parts_gets_the_instruction_of_a_text(ask):
     instruction = prompt("")[0].removeprefix("<user>")
     assert "JSON" in instruction
     parts = [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]
-    assert prompt(parts) == ("<user>ab" + instruction, None)
+    assert prompt(parts) == ("<user>a<user>b" + instruction, None)
     image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}
     assert prompt([parts[0], image]) == ("<user><image>a" + instruction, ["data:image/png;base64,QUJD"])
