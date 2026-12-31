@@ -63,7 +63,7 @@ def test_an_error_after_tokens_ends_with_the_error_frame_and_done(fu, route):
     assert frames[-1] == DONE
     assert json.loads(payloads(frames)[2]) == ERROR_FRAME
     assert "stray" not in "".join(frames)
-    assert answer.closed, "the answer's generator was not read to its end"
+    assert answer.closed, "the answer's generator was not closed"
 
 
 @pytest.mark.parametrize("route", ["chat", "generate"])
@@ -74,7 +74,7 @@ def test_an_error_as_the_first_line_gives_only_the_error_frame_and_done(fu, rout
     assert len(frames) == 2, frames
     assert json.loads(payloads(frames)[0]) == ERROR_FRAME
     assert frames[1] == DONE
-    assert answer.closed, "the answer's generator was not read to its end"
+    assert answer.closed, "the answer's generator was not closed"
 
 
 @pytest.mark.parametrize("include_usage", [False, True])
@@ -90,7 +90,7 @@ def test_a_finished_stream_ends_with_its_finish_chunk_and_done(fu, route, includ
     assert [[c["finish_reason"] for c in chunk["choices"]] for chunk in chunks] == [[None], ["stop"]] + [[]] * include_usage
     assert not any("error" in chunk for chunk in chunks)
     assert "stray" not in "".join(frames)
-    assert answer.closed, "the answer's generator was not read to its end"
+    assert answer.closed, "the answer's generator was not closed"
 
 
 CALL = {"id": "call_1", "function": {"index": 0, "name": "f", "arguments": {}}}
