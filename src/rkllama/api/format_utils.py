@@ -618,14 +618,9 @@ def handle_ollama_response(response, stream=False, is_chat=True, include_usage=F
             chat_state = {}
             convert = ((lambda *args: ollama_chat_stream_to_openai_chat_completions_chunks(*args, state=chat_state))
                        if is_chat else ollama_generate_stream_to_openai_completions_chunks)
-            ended = False
             source = response.response
             try:
                 for raw in source:
-                    if ended:
-                        # Nothing may follow [DONE]. The source is still read to its end, so that it
-                        # ends by itself and not by the close below
-                        continue
                     try:
                         if isinstance(raw, bytes):
                             raw = raw.decode("utf-8")
@@ -634,7 +629,7 @@ def handle_ollama_response(response, stream=False, is_chat=True, include_usage=F
                             for frame in convert([raw], completion_id, created, include_usage):
                                 yield frame
                                 if frame == OPENAI_STREAM_DONE:
-                                    ended = True
+                                    return
                     except Exception as e:
                         # The conversion failed, not the client. So the exception goes into the
                         # source before the close below: abort_on_close aborts a run that is not
