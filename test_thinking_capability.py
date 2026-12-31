@@ -89,6 +89,41 @@ def test_the_capability_comes_from_the_local_chat_template(server, monkeypatch, 
     assert server._thinking_capability("m") is expected
 
 
+ALWAYS_THINKS = "{{ bos_token }}{% for m in messages %}{{ m.content.split('</think>')[-1] }}{% endfor %}<think>\n"
+
+
+@pytest.mark.parametrize("template, expected", [
+    ("{{ content }}<think>\n{{ reasoning_content }}</think>", True),
+    ("{{ content }}<think>", False),
+    ("{{ content }}</think>", False),
+    ("{{ content.split('</think>')[-1] }}", True),
+    ('{{ content.split("</think>")[-1] }}', True),
+    ("{{ content.split('</think>')[-1] }}{{ reasoning_content }}", False),
+    ("{{ content.split('</think>')[-1] }}<SPECIAL_12>", False),
+], ids=["both-tags", "opening-tag", "closing-tag", "split", "split-double-quotes", "split-and-reasoning-content",
+        "split-and-special-12"])
+def test_a_template_without_the_switch_follows_the_rule_of_ollama(server, monkeypatch, tmp_path, template, expected):
+    _models_dir(monkeypatch, tmp_path)
+    _tokenizer(tmp_path, jinja=template)
+    assert server._thinking_capability("m") is expected
+
+
+@pytest.mark.parametrize("route, handler_name, path, body", ROUTES, ids=ROUTE_IDS)
+def test_a_model_that_always_thinks_has_thinking_on_by_default(server, monkeypatch, tmp_path, route, handler_name, path,
+                                                               body):
+    _tokenizer(tmp_path, jinja=ALWAYS_THINKS)
+    assert _run(server, monkeypatch, tmp_path, route, handler_name, path, body) is True
+
+
+@pytest.mark.parametrize("route, handler_name, path, body, extra, expected", [
+    (*ROUTES[0], {"think": True}, True), (*ROUTES[1], {"think": "high"}, "high"),
+    (*ROUTES[2], {"reasoning_effort": "low"}, "low")], ids=["api-chat", "api-generate-level", "v1-chat"])
+def test_thinking_on_a_model_that_always_thinks_passes(server, monkeypatch, tmp_path, route, handler_name, path, body,
+                                                       extra, expected):
+    _tokenizer(tmp_path, jinja=ALWAYS_THINKS)
+    assert _run(server, monkeypatch, tmp_path, route, handler_name, path, {**body, **extra}, modelfile="False") == expected
+
+
 def test_a_model_without_a_tokenizer_folder_is_unknown(server, monkeypatch, tmp_path):
     _models_dir(monkeypatch, tmp_path)
     (tmp_path / "m").mkdir()
@@ -266,3 +301,7 @@ def test_show_lists_thinking_only_for_a_model_that_can_think(show_server, monkey
 def test_show_reads_the_capability_of_a_namespaced_model(show_server, monkeypatch, tmp_path):
     answer = _show(show_server, monkeypatch, tmp_path, "model.rkllm", THINKING_TEMPLATE, requested="library/s")
     assert "thinking" in answer["capabilities"]
+
+
+def test_show_lists_thinking_for_a_model_that_always_thinks(show_server, monkeypatch, tmp_path):
+    assert "thinking" in _show(show_server, monkeypatch, tmp_path, "model.rkllm", ALWAYS_THINKS)["capabilities"]
