@@ -179,15 +179,9 @@ class AnyModule(types.ModuleType):
 def image_generator(monkeypatch):
     """The real image_generator.py with fake packages."""
     _install_fakes()
-    for name in ("numpy", "PIL", "torch", "transformers", "diffusers", "diffusers.image_processor",
-                 "diffusers.loaders", "diffusers.models", "diffusers.models.lora", "diffusers.schedulers",
-                 "diffusers.utils", "diffusers.utils.torch_utils", "diffusers.pipelines",
-                 "diffusers.pipelines.pipeline_utils", "diffusers.pipelines.stable_diffusion",
-                 "diffusers.pipelines.stable_diffusion_xl",
-                 "diffusers.pipelines.stable_diffusion_xl.pipeline_output", "rknnlite", "rknnlite.api"):
+    for name in ("numpy", "PIL", "torch", "transformers", "diffusers", "diffusers.schedulers",
+                 "diffusers.pipelines", "diffusers.pipelines.pipeline_utils", "rknnlite", "rknnlite.api"):
         monkeypatch.setitem(sys.modules, name, AnyModule(name))
-    sys.modules["diffusers.utils"].is_torch_xla_available = lambda: False
-    sys.modules["diffusers.utils"].replace_example_docstring = lambda doc: lambda function: function
     sys.modules["torch"].no_grad = lambda: lambda function: function
     sys.modules["numpy"].random = types.SimpleNamespace(RandomState=lambda seed: ("RandomState", seed))
     spec = importlib.util.spec_from_file_location("rkllama.api.image_generator_under_test",
@@ -209,7 +203,7 @@ def pipeline(image_generator, tmp_path):
 
     def run(**kwargs):
         seen.update(kwargs, torch_seed=torch_seeds[-1])
-        return {"images": ["image"]}
+        return ["image"]
 
     module.RKNNLatentConsistencyModelPipeline = lambda **kwargs: run
     (tmp_path / "scheduler").mkdir()
