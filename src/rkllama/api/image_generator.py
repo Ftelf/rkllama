@@ -342,6 +342,15 @@ class RKNNLatentConsistencyModelPipeline(DiffusionPipeline):
         return [Image.fromarray(pixels) for pixels in (image * 255).round().astype("uint8")]
 
 
+def _clip_tokenizer(model_dir, folder, repo):
+    path = os.path.join(model_dir, folder)
+    if os.path.isdir(path):
+        logger.info(f"Loading {folder} from the model folder")
+        return CLIPTokenizer.from_pretrained(path)
+    logger.info(f"Loading {folder} of {repo} from Hugging Face or its cache")
+    return CLIPTokenizer.from_pretrained(repo, subfolder=folder)
+
+
 def generate_image(model_dir, prompt, size, seed, num_inference_steps, guidance_scale):
     logger.info(f"Setting random seed to {seed}")
 
@@ -360,8 +369,8 @@ def generate_image(model_dir, prompt, size, seed, num_inference_steps, guidance_
             unet=RKNN2Model(os.path.join(model_dir, "unet"), False),
             text_encoder=RKNN2Model(os.path.join(model_dir, "text_encoder")),
             text_encoder_2=RKNN2Model(os.path.join(model_dir, "text_encoder_2")),
-            tokenizer=CLIPTokenizer.from_pretrained("stabilityai/stable-diffusion-xl-base-1.0", subfolder="tokenizer"),
-	        tokenizer_2=CLIPTokenizer.from_pretrained("stabilityai/stable-diffusion-xl-base-1.0", subfolder="tokenizer_2"),
+            tokenizer=_clip_tokenizer(model_dir, "tokenizer", "stabilityai/stable-diffusion-xl-base-1.0"),
+            tokenizer_2=_clip_tokenizer(model_dir, "tokenizer_2", "stabilityai/stable-diffusion-xl-base-1.0"),
         )
     else:
         logger.info(f"Running LCM SD 1.5")
@@ -371,7 +380,7 @@ def generate_image(model_dir, prompt, size, seed, num_inference_steps, guidance_
             unet=RKNN2Model(os.path.join(model_dir, "unet"), False),
             text_encoder=RKNN2Model(os.path.join(model_dir, "text_encoder")),
             text_encoder_2=None,
-            tokenizer=CLIPTokenizer.from_pretrained("SimianLuo/LCM_Dreamshaper_v7", subfolder="tokenizer"),
+            tokenizer=_clip_tokenizer(model_dir, "tokenizer", "SimianLuo/LCM_Dreamshaper_v7"),
             tokenizer_2=None,
         )
 
