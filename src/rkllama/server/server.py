@@ -1155,7 +1155,7 @@ def show_model_info():
         # Ollama server/images.go, chatTemplateHasToolSupport
         if "tools" in chat_template or "tool_call" in chat_template:
             capabilities.append("tools")
-        if THINKING_TEMPLATE_MARKER in chat_template:
+        if _template_can_think(chat_template):
             capabilities.append("thinking")
     elif family in ["qwen2", "phi", "llama3", "mistral"]:
         capabilities.append("tools")
@@ -1381,7 +1381,14 @@ def _format_from_response_format(data):
     return None
 
 
-THINKING_TEMPLATE_MARKER = "enable_thinking"
+def _template_can_think(template):
+    """True for a chat template with `enable_thinking`, the variable that turns thinking on or off
+    (EndpointHandler.prepare_prompt), and for one that Ollama counts as able to think (Ollama
+    thinking/template.go, TemplateSupportsThinking)."""
+    if "enable_thinking" in template or ("<think>" in template and "</think>" in template):
+        return True
+    splits_thinking = "content.split('</think>')" in template or 'content.split("</think>")' in template
+    return splits_thinking and "reasoning_content" not in template and "<SPECIAL_12>" not in template
 
 
 def _default_chat_template(model_name):
@@ -1416,11 +1423,10 @@ def _default_chat_template(model_name):
 
 
 def _thinking_capability(model_name):
-    """Whether the local chat template of a model contains `enable_thinking`, the variable that turns
-    thinking on or off in a template (EndpointHandler.prepare_prompt). None if there is no template to
-    check (_default_chat_template)."""
+    """Whether the local chat template of a model can think (_template_can_think). None if there is no
+    template to check (_default_chat_template)."""
     template = _default_chat_template(model_name)
-    return None if template is None else THINKING_TEMPLATE_MARKER in template
+    return None if template is None else _template_can_think(template)
 
 
 def _request_format(data):
