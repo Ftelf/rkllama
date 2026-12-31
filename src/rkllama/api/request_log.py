@@ -1,7 +1,7 @@
 """Request lifecycle lines of the server log, and the stop reason of an answer.
 
-Each chat, generate or embed request that reaches the handler of an .rkllm model logs one
-start line and at most one end line, with the same short random id:
+Each chat, generate, embed, image, speech, transcription and translation request that is not refused
+before the load of its model logs one start line and at most one end line, with the same short random id:
 
     request 3fa9c21e start endpoint=chat api=ollama model=qwen2.5:3b
     request 3fa9c21e end outcome=finished duration_ms=1840 tokens=57 prompt_tokens=214 prompt_ms=310 answer_ms=1420 tokens_per_second=40.14
@@ -85,7 +85,8 @@ class RequestTrace:
         self.model = model
         self.api = api
         # Chat and generate: answer tokens, the worker's count if it finished, else those read so far.
-        # Embed: input tokens. None (logged as "-") if the request failed before a count was known
+        # Embed: input tokens. A .gguf model: only the count in the usage data of llama-server.
+        # None (logged as "-") if no count is known
         self.tokens = None
         self.speed = ""
         self.outcome = None
