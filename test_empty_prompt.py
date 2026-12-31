@@ -27,6 +27,7 @@ class LoadManager(ScriptedManager):
         super().__init__(["a", "b"], "finished")
         self.events = []
         self.busy = 0
+        self.keep_alive = []
         self.workers = {MODEL: types.SimpleNamespace(worker_model_info=types.SimpleNamespace(llama_cpp_port=PORT))}
 
     def load_and_begin_request(self, model_name, options=None, request_id=None):
@@ -39,6 +40,10 @@ class LoadManager(ScriptedManager):
     def end_request(self, model_name):
         self.busy -= 1
         self.events.append(("end", model_name))
+
+    def set_keep_alive(self, model_name, seconds):
+        assert self.busy == 1
+        self.keep_alive.append(seconds)
 
     def update_last_call_for_model(self, model_name):
         pass
@@ -116,12 +121,11 @@ def test_a_request_without_text_and_with_keep_alive_0_unloads_the_model(ask, pat
 
 
 # Zero in whole nanoseconds (Ollama api/types.go, Duration.UnmarshalJSON, and time.ParseDuration of
-# Go). A negative number means "keep loaded", but "-0.5ns" is 0. Unlike rkllama, Ollama refuses
-# 10 ** 400, because it does not fit a float64
+# Go). A negative number means "keep loaded", but "-0.5ns" is 0. 10 ** 400 does not fit a float64
 ZERO = [0, 0.0, -0.0, 1e-10, "0", "0s", "-0", "+0h", "0h0m0.0s", ".0s", "0.s", "0.5ns", "0.9ns0.9ns", "-0.5ns"]
-NOT_ZERO = [None, 1, -1, 0.5, -1e-10, 1e-9, 10 ** 400, "5m", "-1s", "1h30m", "1.5h", "1ns", "0.001us", "0.000001ms",
+NOT_ZERO = [None, 1, -1, 0.5, -1e-10, 1e-9, "5m", "-1s", "1h30m", "1.5h", "1ns", "0.001us", "0.000001ms",
             "0.000000001s", "1\u00b5s", "1\u03bcs", "0s1ms", "-1ns"]
-INVALID = [True, False, "", "5", "00", "abc", "5 m", " 0", "0\n", "s", ".s", "-", "1d", "1.2.3s", "5M", "\u0665s",
+INVALID = [True, False, 10 ** 400, "", "5", "00", "abc", "5 m", " 0", "0\n", "s", ".s", "-", "1d", "1.2.3s", "5M", "\u0665s",
            "9999999h", "9" * 5000 + "s", [], [0], {}]
 
 
@@ -162,7 +166,7 @@ def test_a_wrong_field_for_a_gguf_model_is_400_also_without_llamacpp(monkeypatch
 @pytest.mark.parametrize("path, text", [("/api/generate", {"prompt": "q"}),
                                         ("/api/chat", {"messages": [{"role": "user", "content": "q"}]})])
 @pytest.mark.parametrize("keep_alive", [0, "5m"])
-def test_keep_alive_has_no_effect_on_a_request_with_text(monkeypatch, tmp_path, path, text, keep_alive):
+def test_keep_alive_does_not_shorten_the_answer_of_a_request_with_text(monkeypatch, tmp_path, path, text, keep_alive):
     ask = _client(monkeypatch, tmp_path)
     status, body = ask(path, {**text, "stream": False, "keep_alive": keep_alive})
     assert (status, json.loads(body)["done_reason"]) == (200, "stop")
@@ -296,19 +300,18 @@ def test_v1_completions_without_a_prompt_refuses_bad_stream_options_before_the_l
     assert ask.manager.events == []
 
 
-@pytest.mark.parametrize("keep_alive", [0, "bad"])
-def test_v1_chat_without_messages_stays_400_and_ignores_keep_alive(monkeypatch, tmp_path, keep_alive):
-    """Ollama refuses a request without messages (middleware/openai.go, ChatMiddleware). rkllama does
-    not use keep_alive on /v1/chat/completions, but Ollama does."""
+def test_v1_chat_without_messages_stays_400_also_with_keep_alive_0(monkeypatch, tmp_path):
+    """Ollama refuses a request without messages (middleware/openai.go, ChatMiddleware)."""
     ask = _client(monkeypatch, tmp_path)
-    status, body = ask("/v1/chat/completions", {"messages": [], "keep_alive": keep_alive})
+    status, body = ask("/v1/chat/completions", {"messages": [], "keep_alive": 0})
     assert (status, json.loads(body)["error"]["message"], ask.manager.events) == (400, "Missing messages", [])
 
 
-def test_v1_chat_with_messages_ignores_a_bad_keep_alive(monkeypatch, tmp_path):
-    ask = _client(monkeypatch, tmp_path)
-    status, _ = ask("/v1/chat/completions", {"messages": [{"role": "user", "content": "q"}], "keep_alive": "bad"})
-    assert (status, ask.manager.events) == (200, LOADED)
+@pytest.mark.parametrize("messages", [[], [{"role": "user", "content": "q"}]], ids=["empty", "text"])
+def test_v1_chat_with_a_bad_keep_alive_is_400_before_the_load(ask, messages):
+    status, body = ask("/v1/chat/completions", {"messages": messages, "keep_alive": "bad"})
+    error = json.loads(body)["error"]
+    assert (status, error["param"], ask.manager.events) == (400, "keep_alive", [])
 
 
 @pytest.mark.parametrize("path", ["/api/generate", "/api/chat"])

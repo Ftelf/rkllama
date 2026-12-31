@@ -84,6 +84,9 @@ class FakeManager:
         self.end_calls += 1
         self.busy[model_name] = self.busy.get(model_name, 0) - 1
 
+    def set_keep_alive(self, model_name, seconds):
+        pass
+
     def update_last_call_for_model(self, model_name):
         pass
 

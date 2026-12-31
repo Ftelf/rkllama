@@ -64,6 +64,10 @@ If rkllama cannot convert a value to the type of its key, it keeps the value of 
 
 This rule also covers the numbers in the `[model]` section. The keys that start with `max_`, and `prefill_drop_kill_min_tokens`, `default_num_ctx`, `default_max_new_tokens`, `default_top_k` and `default_mirostat` are whole numbers. For these keys, `0.5`, `7.0` and `5m` are invalid.
 
+## How Long a Model Stays Loaded
+
+The key `max_minutes_loaded_in_memory` in the section `[model]` sets how many minutes a model stays loaded after its last request (default 30). With 0 or a negative number, a model unloads directly after its last running request. The `keep_alive` of a request replaces it for the loaded model. See `api/ollama-compatibility.md`, "How long a model stays loaded".
+
 ## Size of an Image in a Request
 
 The key `max_image_pixels` limits the pixels (width x height) of each image in a chat or generate request to an `.rkllm` vision model. The default is 89478485, the default of Pillow. A small file can contain a very large image, and the decoded image can fill the memory of the board.

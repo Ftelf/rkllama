@@ -306,7 +306,7 @@ def test_the_rkllm_file_wins_over_a_gguf_file(server, manager, monkeypatch, util
         raise RkllmPath
 
     _model(tmp_path, {rkllm: 22, "y-9b.gguf": 7}, Modelfile=f"FROM={rkllm}\nHUGGINGFACE_PATH=a/b\n")
-    monkeypatch.setattr(server, "ROUTES", {"/api/chat": types.SimpleNamespace(rkllm=rkllm_path)})
+    monkeypatch.setattr(server, "ROUTES", {"/api/chat": types.SimpleNamespace(rkllm=rkllm_path, has_keep_alive=False)})
     monkeypatch.setattr(server, "request", FakeRequest("/api/chat", {"model": "m"}))
     with pytest.raises(server.ApiError) as info:
         server.chat_ollama()

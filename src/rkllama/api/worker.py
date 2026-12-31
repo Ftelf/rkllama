@@ -1155,8 +1155,8 @@ class WorkerManager:
         #
         # _workers_cond guards self.workers, self._busy and self._loading. It is not held while a process starts or
         # stops. To mark a loaded model busy takes only this lock, so it does not wait for the load
-        # or unload of another model. Loads that wait for an NPU domain and unloads that wait
-        # for an idle model sleep on it, without _load_lock.
+        # or unload of another model. Loads that wait for an NPU domain, unloads that wait for an
+        # idle model and the models monitor sleep on it, without _load_lock.
         self._load_lock = threading.RLock()
         self._workers_cond = threading.Condition()
         # Counts the calls of _state_changed_locked, so a load that found each domain busy does not
@@ -1207,16 +1207,22 @@ class WorkerManager:
             os._exit(0)
 
     def start_models_monitor(self, interval=60):
+        """Unload each expired model as soon as it is idle, and every `interval` seconds remove dead
+        workers and old prompt-cache files."""
         def execute():
+            next_round = time.monotonic() + interval
             while True:
                 try:
-                    time.sleep(interval)
-
-                    self.reap_dead_workers()
+                    self._wait_for_expired_model(next_round - time.monotonic())
 
                     self.unload_expired_models()
 
-                    self.clear_old_cache_prompts()
+                    if time.monotonic() >= next_round:
+                        next_round = time.monotonic() + interval
+
+                        self.reap_dead_workers()
+
+                        self.clear_old_cache_prompts()
 
                 except Exception as e:
                     logger.error(f"Exception in monitor models: {e}")
@@ -1341,6 +1347,17 @@ class WorkerManager:
                 del self.workers[model_name]
                 self._state_changed_locked()
 
+    def _wait_for_expired_model(self, limit) -> None:
+        """Sleep until the time of the next idle model ends or until something changed
+        (_state_changed_locked), at most `limit` seconds. Caller must hold neither lock."""
+        with self._workers_cond:
+            expiry_dates = [worker.worker_model_info.expires_at for name, worker in self.workers.items()
+                            if not self.is_busy(name)]
+            if expiry_dates:
+                limit = min(limit, (min(expiry_dates) - datetime.now()).total_seconds())
+            if limit > 0:
+                self._workers_cond.wait(timeout=limit)
+
     def unload_expired_models(self) -> int | None:
         """Unload the models that were idle for too long. The idle time starts at the end of the last
         request, because end_request renews expires_at, or at the start of the load if no request
@@ -1356,7 +1373,10 @@ class WorkerManager:
         for model_name, worker in expired_models:
             logger.info(f"Detected expired model: {model_name}")
             try:
-                # Does nothing if the worker became busy, was used or was replaced since the snapshot
+                with self._load_lock:
+                    if self.workers.get(model_name) is worker and self._is_worker_dead(worker):
+                        self._drop_dead_worker_locked(model_name, worker)
+                # Does nothing if the worker is gone, became busy, was used or was replaced since the snapshot
                 self._stop_if_idle(model_name, reason="idle", expected=worker, only_if=self._is_expired)
             except Exception as e:
                 logger.error(f"Failed to stop expired worker {model_name}: {e}")
@@ -1475,7 +1495,8 @@ class WorkerManager:
             self._state_changed_locked()
 
     def _state_changed_locked(self) -> None:
-        """Wake the loads that wait for an NPU domain and the unloads that wait for an idle model.
+        """Wake the loads that wait for an NPU domain, the unloads that wait for an idle model and the
+        models monitor, which then looks for the next model that expires.
         Call it when a request or a load ended, or when a worker was registered or removed. Caller must
         hold self._workers_cond."""
         self._state_generation += 1
@@ -1585,11 +1606,31 @@ class WorkerManager:
     def is_busy(self, model_name) -> bool:
         return self._busy.get(model_name, 0) > 0
 
+    def set_keep_alive(self, model_name, seconds) -> None:
+        """Set how long a loaded model stays loaded after its last request, until a later call or the
+        unload (Ollama server/sched.go, useLoadedRunner). Caller must hold a busy mark on the model, so
+        that the end of its request starts the new time."""
+        with self._workers_cond:
+            worker = self.workers.get(model_name)
+            if worker is not None:
+                worker.worker_model_info.keep_alive = seconds
+
+    @staticmethod
+    def _keep_alive_of(worker_model_info) -> timedelta:
+        if worker_model_info.keep_alive is not None:
+            return timedelta(seconds=worker_model_info.keep_alive)
+        return timedelta(minutes=int(rkllama.config.get("model", "max_minutes_loaded_in_memory")))
+
+    def _eviction_order(self, worker_model_info):
+        """Sort key: the model with the shortest keep_alive first, as in Ollama (server/sched.go,
+        ByDurationAndName), and the least recently used one first if the times are equal."""
+        return self._keep_alive_of(worker_model_info), worker_model_info.last_call
+
     def _domain_wait_timeout(self) -> int:
         return int(rkllama.config.get("model", "max_seconds_waiting_worker_response"))
 
-    def _least_recently_used_idle_llm(self):
-        """Name of the least recently used .rkllm or .gguf model without a running request, or None.
+    def _next_idle_llm_to_unload(self):
+        """Name of the first .rkllm or .gguf model in _eviction_order without a running request, or None.
         RKNN models are left out, because they hold only domain 0."""
         candidates = [
             worker.worker_model_info for name, worker in self.workers.items()
@@ -1597,11 +1638,11 @@ class WorkerManager:
         ]
         if not candidates:
             return None
-        return min(candidates, key=attrgetter('last_call')).model
+        return min(candidates, key=self._eviction_order).model
 
     def _make_room_for(self, model_name):
-        """Find NPU domains for a new .rkllm or .gguf worker. If all are taken, unload the least
-        recently used idle model of these types. Returns (free domains, None), or (None, generation)
+        """Find NPU domains for a new .rkllm or .gguf worker. If all are taken, unload the first
+        idle model of these types in _eviction_order. Returns (free domains, None), or (None, generation)
         if all models of these types are busy: the caller waits for a change after that generation
         (_wait_for_free_domain). Caller must hold self._load_lock and not self._workers_cond.
 
@@ -1613,11 +1654,11 @@ class WorkerManager:
                 free_domains = self.free_base_domain_ids(highest_first=True)
                 if free_domains:
                     return free_domains, None
-                victim = self._least_recently_used_idle_llm()
+                victim = self._next_idle_llm_to_unload()
                 if victim is None:
                     return None, self._state_generation
                 victim_worker = self.workers.pop(victim)
-            logger.info(f"All NPU domains in use: unloading least recently used idle model {victim} to load {model_name}")
+            logger.info(f"All NPU domains in use: unloading idle model {victim} to load {model_name}")
             self._stop_worker_locked(victim, reason="slot", worker=victim_worker)
 
     def _wait_for_free_domain(self, model_name, generation, deadline) -> None:
@@ -1698,13 +1739,13 @@ class WorkerManager:
                 break
 
     def unload_oldest_models_from_memory(self, memory_required):
-        """Unload idle models, least recently used first, until memory_required bytes fit into the RAM
+        """Unload idle models in _eviction_order until memory_required bytes fit into the RAM
         with the margin of is_memory_available_for_model. Busy models stay, so it can end without
         enough memory. The caller goes on in that case."""
         with self._workers_cond:
             worker_models_info = [ self.workers[model].worker_model_info for model in self.workers.keys() if not self.is_busy(model) ]
 
-        for worker_model_info in sorted(worker_models_info, key=attrgetter('last_call')):
+        for worker_model_info in sorted(worker_models_info, key=self._eviction_order):
             logger.info(f"Unloading model {worker_model_info.model} to gain free memory (at least {memory_required})")
             if not self._stop_if_idle(worker_model_info.model, reason="memory"):
                 logger.info(f"Model {worker_model_info.model} is busy or already unloaded: not unloaded for memory")
@@ -1815,7 +1856,7 @@ class WorkerManager:
             logger.debug(f"Model {model_name} is not loaded: expiration not updated")
             return
 
-        worker.worker_model_info.expires_at = datetime.now() + timedelta(minutes=int(rkllama.config.get("model", "max_minutes_loaded_in_memory")),)
+        worker.worker_model_info.expires_at = datetime.now() + self._keep_alive_of(worker.worker_model_info)
 
 
     def stop_worker(self, model_name, timeout=30, reason=None):
@@ -2162,6 +2203,8 @@ class WorkerModelInfo:
         self.model = model_name
         self.size = get_model_size(model_name)
         self.expires_at = datetime.now() + timedelta(minutes=int(rkllama.config.get("model", "max_minutes_loaded_in_memory")))
+        # In seconds, set by set_keep_alive. None: max_minutes_loaded_in_memory counts
+        self.keep_alive = None
         self.loaded_at = datetime.now()
         self.base_domain_id = [base_domain_id]
         self.last_call = datetime.now()

@@ -44,7 +44,7 @@ def _use_fake_workers(env, monkeypatch, created, load_seconds=0.0, outcomes=None
         def __init__(self, model_name, base_domain_id, loaded_by=None):
             self.worker_model_info = types.SimpleNamespace(
                 model=model_name, size=size, num_ctx=None, base_domain_id=[base_domain_id],
-                last_call=datetime.now())
+                last_call=datetime.now(), keep_alive=None)
 
         def create_worker_process(self, base_domain_ids, model_path, model_dir, options=None):
             created.append(self)
@@ -152,7 +152,7 @@ def test_add_worker_evicts_least_recently_used_model_until_ram_fits(env, monkeyp
     now = datetime.now()
     for name, minutes_ago, size, domain in [("newest", 1, 1 * GB, 7), ("oldest", 30, 2 * GB, 9), ("middle", 10, 1 * GB, 8)]:
         env.manager.workers[name] = types.SimpleNamespace(worker_model_info=types.SimpleNamespace(
-            model=name, size=size, base_domain_id=[domain], last_call=now - timedelta(minutes=minutes_ago)))
+            model=name, size=size, base_domain_id=[domain], last_call=now - timedelta(minutes=minutes_ago), keep_alive=None))
 
     evicted = []
 
@@ -195,10 +195,10 @@ class _ListQueue:
 
 def _loaded(env, name, domain, minutes_ago):
     env.manager.workers[name] = types.SimpleNamespace(
-        process=None, task_queue=_ListQueue(),
+        process=None, task_queue=_ListQueue(), pipe_closed_without_result=False,
         worker_model_info=types.SimpleNamespace(
             model=name, size=0, base_domain_id=[domain],
-            last_call=datetime.now() - timedelta(minutes=minutes_ago),
+            last_call=datetime.now() - timedelta(minutes=minutes_ago), keep_alive=None,
             expires_at=datetime.now() + timedelta(minutes=30)))
 
 
