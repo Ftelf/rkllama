@@ -202,7 +202,7 @@ def _load_server(monkeypatch, tmp_path, manager, debug=False, real_flask=False):
                  unparsed_modelfile_lines=model_utils.unparsed_modelfile_lines,
                  get_rknn_onnx_files_from_model=model_utils.get_rknn_onnx_files_from_model,
                  get_encoder_model_path=model_utils.get_encoder_model_path,
-                 model_digest=model_utils.model_digest, image_model_size=model_utils.image_model_size,
+                 model_digest=model_utils.model_digest, file_sha256=model_utils.file_sha256, image_model_size=model_utils.image_model_size,
                  check_options=model_utils.check_options,
                  modelfile_value_error=model_utils.modelfile_value_error)
     _stub_module(monkeypatch, "rkllama.api.parsers", derived_parser_name=lambda model_name: "")

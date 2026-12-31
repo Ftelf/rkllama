@@ -22,7 +22,7 @@ from rkllama.api.json_schema import check_schema
 from rkllama.api.model_utils import (
     extract_model_details, 
     read_modelfile, get_property_modelfile, check_options, get_model_full_options, NUMBER_OPTIONS, modelfile_context_length, modelfile_value_error, find_model_file, is_rkllm_model, is_gguf_model, get_gguf_model_path, get_encoder_model_path, leaves_model_dir, rkllm_file,
-    unparsed_modelfile_lines, get_rknn_onnx_files_from_model, model_digest, image_model_size
+    unparsed_modelfile_lines, get_rknn_onnx_files_from_model, model_digest, file_sha256, image_model_size
 )
 from rkllama.api.parsers import derived_parser_name
 from rkllama.api.worker import ModelSlotsBusy, WorkerManager
@@ -488,14 +488,18 @@ def _set_tokenizer_aside(model_dir):
     return f"{folder}.old-{number}"
 
 
+VERIFYING = {"status": "verifying sha256 digest"}
+
+
 def _pull_events(path, data):
     """Download the model file that `path` names (_split_pull_path) from Hugging Face into the directory
     of a model. `model_name` in the request body `data` wins over the name in the path.
 
     Yields the progress lines of Ollama (api/types.go, ProgressResponse): once with 0 completed bytes when
-    the download can start, then at each change of the whole percent. After the files are replaced, an
-    .rkllm file has lines with only a status about the tokenizer. The model is ready when the generator
-    ends. Raises only ApiError.
+    the download can start, then at each change of the whole percent. If Hugging Face publishes the SHA-256
+    of the file, these lines have it as `digest`, and VERIFYING comes before the check of the complete file.
+    After the files are replaced, an .rkllm file has lines with only a status about the tokenizer. The model
+    is ready when the generator ends. Raises only ApiError.
     If the generator raises or is closed before the files are replaced, an existing model is unchanged.
     A tokenizer that does not download is no error."""
     repo, file, model_name = _split_pull_path(path)
@@ -516,7 +520,7 @@ def _pull_events(path, data):
     try:
         try:
             # With refresh=True alone, a shared instance still answers from its cache that a file is missing
-            file_info = HfFileSystem(skip_instance_cache=True).info(f"{repo}/{file}", refresh=True)
+            file_info = HfFileSystem(skip_instance_cache=True).info(f"{repo}/{file}", refresh=True, expand_info=True)
         except FileNotFoundError:
             raise not_found
         if file_info["type"] == "directory":
@@ -524,6 +528,8 @@ def _pull_events(path, data):
         total = file_info["size"]
         if not total:
             raise ApiError(500, "Unable to retrieve file size.")
+        # Hugging Face publishes a SHA-256 only for a file in Git LFS
+        sha256 = file_info["lfs"].sha256 if file_info["lfs"] else None
 
         with requests.get(url, headers=build_hf_headers(), stream=True, timeout=(10, 60)) as r:
             if r.status_code != 200:
@@ -531,7 +537,10 @@ def _pull_events(path, data):
             created = not os.path.isdir(model_dir)
             os.makedirs(model_dir, exist_ok=True)
             with open(model_part, "wb") as f:
-                progress = {"status": f"pulling {file}", "total": total}
+                progress = {"status": f"pulling {file}"}
+                if sha256:
+                    progress["digest"] = f"sha256:{sha256}"
+                progress["total"] = total
                 yield {**progress, "completed": 0}
                 received, percent = 0, None
                 for chunk in r.iter_content(chunk_size=8192):
@@ -542,6 +551,13 @@ def _pull_events(path, data):
                         yield {**progress, "completed": received}
         if received != total:
             raise ApiError(500, f"Download of '{file}' from '{repo}' is incomplete: {received} of {total} bytes")
+        if sha256:
+            yield VERIFYING
+            received_sha256 = file_sha256(model_part)
+            if received_sha256 != sha256:
+                # Ollama server/images.go, verifyBlob
+                raise ApiError(500, f"digest mismatch, file must be downloaded again: want sha256:{sha256}, "
+                                    f"got sha256:{received_sha256}")
 
         tokenizer_repo = _tokenizer_repository(repo) if is_rkllm else None
         modelfile = os.path.join(model_dir, "Modelfile")
@@ -634,7 +650,8 @@ def pull_model():
             prefix = "Error during download"
             yield f"Downloading {_split_pull_path(path)[1]} ({total / (1024**2):.2f} MB)...\n"
             for event in events:
-                yield f"{event['completed'] * 100 // total}%\n" if "completed" in event else f"{event['status']}\n"
+                if event is not VERIFYING:
+                    yield f"{event['completed'] * 100 // total}%\n" if "completed" in event else f"{event['status']}\n"
         except ApiError as e:
             yield f"{prefix}: {e.message}\n"
         finally:
@@ -1042,7 +1059,7 @@ def pull_model_ollama():
         from rkllama.api.server_utils import _client_socket, _peer_closed, CLIENT_GONE_STATUS
         client = _client_socket()
         for event in events:
-            # A line without "completed" comes after the files are replaced
+            # A line without "completed" comes after the download
             if "completed" in event and client is not None and _peer_closed(client):
                 events.close()
                 logger.info(f"The client disconnected during the pull of {path!r}: pull stopped")

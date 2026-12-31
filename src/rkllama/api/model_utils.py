@@ -386,6 +386,14 @@ def model_digest(model_name) -> str:
     return digest.hexdigest()
 
 
+def file_sha256(path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def get_rknn_onnx_files_from_model(model_dir) -> int:
     """The list of the paths of all .rknn and .onnx files in the folder and its subfolders."""
     models_path = []
