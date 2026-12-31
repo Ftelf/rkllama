@@ -1,4 +1,5 @@
 import contextvars
+import errno
 import sys, os, subprocess, resource, argparse, shutil, time, requests, json, datetime, logging
 import functools
 import re
@@ -489,6 +490,102 @@ def _set_tokenizer_aside(model_dir):
 
 
 VERIFYING = {"status": "verifying sha256 digest"}
+# Ollama server/download.go, maxRetries
+MAX_DOWNLOAD_TRIES = 6
+
+# Names of the <sha256>.part files that a pull uses, and of the files that the cleanup checks now
+_parts_in_use = set()
+_parts_lock = threading.Lock()
+
+
+def _claim_part(name):
+    """Whether the caller is now the only user of the unfinished file `name`. It gives the name back with
+    _parts_in_use.discard()."""
+    with _parts_lock:
+        if name in _parts_in_use:
+            return False
+        _parts_in_use.add(name)
+        return True
+
+
+def _receive(url, part, total):
+    """Download the bytes that are missing in `part`. Yields 0 when the download can start, and then the size of
+    `part`: the size at the start if it is not 0, the size at each change of the whole percent, and the size in each
+    second of a wait, because only a new line shows that the client left. A network error or a wrong answer after the
+    first good answer is tried again. New bytes start the count of the tries again, because there is only one
+    connection for the file."""
+    size = os.path.getsize(part) if os.path.exists(part) else 0
+    if size == total:
+        yield 0
+        yield size
+        return
+    if size > total:
+        size = 0
+    started, failed, furthest, percent = False, 0, 0, None
+    while True:
+        error = None
+        try:
+            headers = {**build_hf_headers(), **({"Range": f"bytes={size}-"} if size else {})}
+            with requests.get(url, headers=headers, stream=True, timeout=(10, 60)) as r:
+                continues = (size and r.status_code == 206
+                             and r.headers.get("Content-Range") == f"bytes {size}-{total - 1}/{total}")
+                if size and not started and not continues and r.status_code in (206, 416):
+                    size = 0
+                    continue
+                if r.status_code != 200 and not continues:
+                    raise requests.HTTPError(response=r)
+                if r.status_code == 200:
+                    size = 0
+                with open(part, "ab" if size else "wb") as f:
+                    if not started:
+                        started = True
+                        yield 0
+                        if size:
+                            percent = size * 100 // total
+                            yield size
+                    for chunk in r.iter_content(chunk_size=8192):
+                        f.write(chunk)
+                        size += len(chunk)
+                        if size > furthest:
+                            failed, furthest = 0, size
+                        if size * 100 // total != percent:
+                            percent = size * 100 // total
+                            yield size
+        except requests.RequestException as e:
+            if not started:
+                raise
+            error = e
+        if size >= total:
+            return
+        failed += 1
+        if failed == MAX_DOWNLOAD_TRIES:
+            if error:
+                raise error
+            return
+        # No exception text, because it can hold a signed URL
+        logger.warning(f"A download stopped at {size} of {total} bytes ({type(error).__name__ if error else 'no error'}"
+                       f"), try {failed + 1} of {MAX_DOWNLOAD_TRIES} follows")
+        for _ in range(2 ** (failed - 1)):
+            time.sleep(1)
+            # Open WebUI shows 100 % for 0 bytes
+            if size:
+                yield size
+
+
+def _move_file(source, target):
+    """os.replace(), also if the folder of `target` is a link to another disk."""
+    try:
+        os.replace(source, target)
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+        copy = os.path.join(os.path.dirname(target), f"{os.urandom(8).hex()}.part")
+        try:
+            shutil.copyfile(source, copy)
+            os.replace(copy, target)
+        finally:
+            Path(copy).unlink(missing_ok=True)
+        os.remove(source)
 
 
 def _pull_events(path, data):
@@ -496,11 +593,12 @@ def _pull_events(path, data):
     of a model. `model_name` in the request body `data` wins over the name in the path.
 
     Yields the progress lines of Ollama (api/types.go, ProgressResponse): once with 0 completed bytes when
-    the download can start, then at each change of the whole percent. If Hugging Face publishes the SHA-256
-    of the file, these lines have it as `digest`, and VERIFYING comes before the check of the complete file.
+    the download can start, then as _receive(). If Hugging Face publishes the SHA-256 of the file, these lines
+    have it as `digest`, and VERIFYING comes before the check of the complete file.
     After the files are replaced, an .rkllm file has lines with only a status about the tokenizer. The model
     is ready when the generator ends. Raises only ApiError.
-    If the generator raises or is closed before the files are replaced, an existing model is unchanged.
+    If the generator raises or is closed before the files are replaced, an existing model is unchanged. An
+    unfinished file with a published SHA-256 stays for the next pull, if its bytes can be right.
     A tokenizer that does not download is no error."""
     repo, file, model_name = _split_pull_path(path)
     model_name = _request_model_name(data.get("model_name", model_name), write=True)
@@ -513,10 +611,8 @@ def _pull_events(path, data):
         raise ApiError(400, f"Invalid path: '{repo}' is not a valid name of a Hugging Face repository") from None
     not_found = ApiError(404, f"File '{file}' of '{repo}' does not exist at Hugging Face or is not accessible")
 
-    # A unique name, because two requests can pull the same model at the same time
-    model_part = os.path.join(model_dir, f"{os.urandom(8).hex()}.part")
-    modelfile_part = None
-    created = False
+    model_part = modelfile_part = None
+    keep_part = created = started = False
     try:
         try:
             # With refresh=True alone, a shared instance still answers from its cache that a file is missing
@@ -531,35 +627,45 @@ def _pull_events(path, data):
         # Hugging Face publishes a SHA-256 only for a file in Git LFS
         sha256 = file_info["lfs"].sha256 if file_info["lfs"] else None
 
-        with requests.get(url, headers=build_hf_headers(), stream=True, timeout=(10, 60)) as r:
-            if r.status_code != 200:
-                raise requests.HTTPError(response=r)
-            created = not os.path.isdir(model_dir)
-            os.makedirs(model_dir, exist_ok=True)
-            with open(model_part, "wb") as f:
-                progress = {"status": f"pulling {file}"}
-                if sha256:
-                    progress["digest"] = f"sha256:{sha256}"
-                progress["total"] = total
-                yield {**progress, "completed": 0}
-                received, percent = 0, None
-                for chunk in r.iter_content(chunk_size=8192):
-                    f.write(chunk)
-                    received += len(chunk)
-                    if received * 100 // total != percent:
-                        percent = received * 100 // total
-                        yield {**progress, "completed": received}
+        # Before the download, because the model file is moved only after it
+        if os.path.lexists(model_dir) and not os.path.isdir(model_dir):
+            raise ApiError(500, f"'{model_name}' in the models directory is a file or a link without a target, "
+                                "so rkllama cannot make the folder of the model")
+        target = os.path.join(model_dir, local_file)
+        if os.path.isdir(target) and not os.path.islink(target):
+            raise ApiError(500, f"'{local_file}' of the model '{model_name}' is a folder, so rkllama cannot save "
+                                "the model file")
+
+        part_name = f"{sha256}.part"
+        keep_part = bool(sha256) and _claim_part(part_name)
+        if not keep_part:
+            # Another pull writes that file now, or no later pull can know what is in the file
+            part_name = f"{os.urandom(32).hex()}.part"
+        model_part = os.path.join(rkllama.config.get_path("models"), part_name)
+
+        progress = {"status": f"pulling {file}"}
+        if sha256:
+            progress["digest"] = f"sha256:{sha256}"
+        progress["total"] = total
+        for completed in _receive(url, model_part, total):
+            started = True
+            yield {**progress, "completed": completed}
+        received = os.path.getsize(model_part)
         if received != total:
+            keep_part = keep_part and received < total
             raise ApiError(500, f"Download of '{file}' from '{repo}' is incomplete: {received} of {total} bytes")
         if sha256:
             yield VERIFYING
             received_sha256 = file_sha256(model_part)
             if received_sha256 != sha256:
+                keep_part = False
                 # Ollama server/images.go, verifyBlob
                 raise ApiError(500, f"digest mismatch, file must be downloaded again: want sha256:{sha256}, "
                                     f"got sha256:{received_sha256}")
 
         tokenizer_repo = _tokenizer_repository(repo) if is_rkllm else None
+        created = not os.path.isdir(model_dir)
+        os.makedirs(model_dir, exist_ok=True)
         modelfile = os.path.join(model_dir, "Modelfile")
         has_modelfile = os.path.isfile(modelfile)
         old_file = None
@@ -568,7 +674,7 @@ def _pull_events(path, data):
         # A vision encoder belongs to the model that the Modelfile names
         if not (has_modelfile and local_file.endswith(".rknn")):
             modelfile_part = _write_modelfile_part(model_dir, _default_modelfile(tokenizer_repo or repo, local_file))
-        os.replace(model_part, os.path.join(model_dir, local_file))
+        _move_file(model_part, target)
         # Before the Modelfile, because only the old Modelfile tells the next pull that tokenizer/ is old
         backup = None
         if old_file and os.path.basename(old_file) != local_file:
@@ -610,7 +716,7 @@ def _pull_events(path, data):
             error = ApiError(500, f"Download of '{file}' from '{repo}' failed: {type(e).__name__}")
         else:
             status = e.response.status_code
-            error = ApiError(404 if status in (401, 403, 404) else 500,
+            error = ApiError(404 if status in (401, 403, 404) and not started else 500,
                              f"Hugging Face answered HTTP {status} for '{file}' of '{repo}'")
         logger.error(error.message)
         raise error from None
@@ -618,13 +724,15 @@ def _pull_events(path, data):
         logger.exception(f"Pull of '{file}' from '{repo}' failed")
         raise ApiError(500, INTERNAL_ERROR_MESSAGE) from e
     finally:
-        for part in (model_part, modelfile_part):
+        for part in (None if keep_part else model_part, modelfile_part):
             try:
                 if part and os.path.exists(part):
                     os.remove(part)
             except OSError:
                 # An exception here would hide the ApiError of the pull
                 logger.exception("A file of a failed pull could not be removed")
+        if model_part:
+            _parts_in_use.discard(part_name)
         if created:
             try:
                 os.rmdir(model_dir)
@@ -2586,36 +2694,42 @@ def _warn_about_files_without_model_folder():
 
 
 PART_FILE_NAME = re.compile(r"[0-9a-f]{16}(\.Modelfile)?\.part")
+DOWNLOAD_FILE_NAME = re.compile(r"[0-9a-f]{64}\.part")
 # Ollama server/images.go, layerPruneGracePeriod
 PART_FILE_GRACE_SECONDS = 3600
 
 
 def _remove_old_part_files():
-    """Remove the temporary files of pulls and Modelfiles that a stopped server left in the model folders. A file
-    that changed in the last hour stays, because this server or another one with the same models directory can
-    still write it."""
+    """Remove the unfinished downloads in the models directory, and the temporary files that a stopped server left
+    in the model folders. A file that changed in the last hour stays, because this server or another one with the
+    same models directory can still write it."""
     models_dir = rkllama.config.get_path("models")
     if not models_dir or not os.path.isdir(models_dir):
         return
     try:
-        folders = [Path(models_dir, name) for name in os.listdir(models_dir)]
+        folders = [(Path(models_dir), DOWNLOAD_FILE_NAME),
+                   *((Path(models_dir, name), PART_FILE_NAME) for name in os.listdir(models_dir))]
     except OSError:
         return  # _warn_about_files_without_model_folder() has logged the error
-    for folder in folders:
+    for folder, file_name in folders:
         if not os.path.isdir(folder):
             continue
         try:
-            parts = [folder / name for name in os.listdir(folder) if PART_FILE_NAME.fullmatch(name)]
+            parts = [folder / name for name in os.listdir(folder) if file_name.fullmatch(name)]
         except OSError as e:
             logger.warning(f"The model folder {folder} cannot be searched for unfinished files: {e}")
             continue
         for part in parts:
+            if not _claim_part(part.name):
+                continue
             try:
                 if time.time() - part.stat().st_mtime >= PART_FILE_GRACE_SECONDS:
                     part.unlink()
                     logger.info(f"Removed the unfinished file {part}")
             except OSError as e:
                 logger.warning(f"The unfinished file {part} could not be removed: {e}")
+            finally:
+                _parts_in_use.discard(part.name)
 
 
 def main():
