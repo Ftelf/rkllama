@@ -7,6 +7,7 @@ import logging
 import hashlib
 import base64
 import os
+import re
 import shutil
 import socket
 import tempfile
@@ -15,12 +16,13 @@ from .worker import worker_error_message, WORKER_TASK_ERROR, WORKER_TASK_FINISHE
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 from transformers.utils import cached_file
 from flask import jsonify, Response
-from .format_utils import create_format_instruction, validate_format_response, get_base64_image_from_pil, get_url_image_from_pil, new_thinking_parser, ollama_empty_answer
+from .chat_types import ChatTypeError
+from .format_utils import GO_SPACE, create_format_instruction, validate_format_response, get_base64_image_from_pil, get_url_image_from_pil, new_thinking_parser, ollama_empty_answer
 from .model_utils import get_property_modelfile, context_length_from_options, prompt_too_long_message, vision_encoder_settings
 from .worker import ModelSlotsBusy
-from .parsers import GenericParser, new_answer_parser, log_parser_selection, ParserError
+from .parsers import GenericParser, new_answer_parser, log_parser_selection, ParserError, RENDERERS, renderer_name, log_renderer_selection
 from .errors import ApiError, WorkerDeadError, OLLAMA, INTERNAL_ERROR_MESSAGE
-from .request_log import (RequestTrace, NULL_TRACE, traced_stream, outcome_of_final_stats, done_reason_of, hit_token_limit,
+from .request_log import (RequestTrace, clean, NULL_TRACE, traced_stream, outcome_of_final_stats, done_reason_of, hit_token_limit,
                           TIMED_OUT, WORKER_DEAD, ERROR, FINISHED, CLIENT_GONE)
 import rkllama.config
 
@@ -31,6 +33,7 @@ logger = logging.getLogger("rkllama.server_utils")
 # Takes the place of <image> until the chat template is applied, because a text of the client can have the
 # word <image> too. Random, so that no client can write it
 IMAGE_MARK = f"<rkllama-image-{os.urandom(8).hex()}>"
+_MARKS_BEFORE_TEXT = re.compile(rf"\A((?:{IMAGE_MARK})+)(?!{IMAGE_MARK})(?=[^{GO_SPACE}\ufffd])")
 
 # The server is a gateway to the worker of the model, so worker_timeout_error has 504 and not 500, the
 # status of a failed worker
@@ -529,6 +532,12 @@ def split_texts(messages):
     return split
 
 
+def space_after_marks(messages):
+    """``messages`` with a space between the images and the text, except before white space and U+FFFD
+    (Ollama model/renderers/image_tags.go, renderContentWithImageTags)."""
+    return [{**message, "content": _MARKS_BEFORE_TEXT.sub(r"\1 ", message.get("content") or "")} for message in messages]
+
+
 def join_neighbours(messages):
     """``messages`` with the neighbours of one role as one message, except tool messages. No tool call gets
     lost: a message with tool calls takes no later message, and the fields of a later message stay. In
@@ -703,11 +712,15 @@ class EndpointHandler:
     
     
     @staticmethod
-    def prepare_prompt(model_name, messages, system="", tools=None, enable_thinking=False, images= None):
-        """Returns (token ids, name of the prompt cache file, rendered text). The token ids are None with
-        images, and the rendered text has <image> in place of each IMAGE_MARK. Raises ApiError 500 with the
-        text of the chat template if the template refuses the messages or the level."""
+    def renderer(model_name):
+        """The function of RENDERERS for the model, or None."""
+        return RENDERERS.get(renderer_name(
+            model_name, lambda: EndpointHandler.get_tokenizer(model_name).chat_template))
 
+    @staticmethod
+    def chat_template_prompt(model_name, messages, system, tools, enable_thinking):
+        """The prompt of the chat template. Raises ApiError 500 with the text of the template if it refuses the
+        messages or the level."""
         tokenizer = EndpointHandler.get_tokenizer(model_name)
         # `enable_thinking` can be a level. The template of Qwen3.5-2B tests `enable_thinking is true`, which is
         # false for a string, so a level goes in a second variable (Ollama llm/llama_server.go,
@@ -716,13 +729,11 @@ class EndpointHandler:
         render = functools.partial(tokenizer.apply_chat_template, tools=tools, tokenize=False,
                                    add_generation_prompt=True, enable_thinking=bool(enable_thinking), **level)
 
-        chat = messages
         prompt_messages = split_texts(messages)
         # The route takes the system messages out of the list. If `system` is empty too, the chat has only
         # an empty system message
         if system or not messages:
             system_message = {"role": "system", "content": system or ""}
-            chat = [system_message] + messages
             if refuses_system_role(render):
                 logger.debug(f"The chat template of model {model_name} refuses a chat with a system message. The system "
                              f"prompt goes in front of the next message")
@@ -738,13 +749,36 @@ class EndpointHandler:
                            for message in prompt_messages]
 
         try:
-            final_prompt = render_chat(render, prompt_messages)
+            return render_chat(render, prompt_messages)
         except Exception as e:
             if not is_template_refusal(e):
                 raise
             message = f"The chat template of model '{model_name}' refused the request: {e}".replace(IMAGE_MARK, "<image>")
             logger.error(message)
             raise ApiError(500, message) from e
+
+    @staticmethod
+    def prepare_prompt(model_name, messages, system="", tools=None, enable_thinking=False, images= None, chat=None):
+        """Returns (token ids, name of the prompt cache file, rendered text). The token ids are None with
+        images, and the rendered text has <image> in place of each IMAGE_MARK. For ``chat`` see
+        ChatEndpointHandler.handle_request. Raises ApiError 400 for a tool or a message that the renderer cannot
+        write, and ApiError 500 as chat_template_prompt."""
+
+        tokenizer = EndpointHandler.get_tokenizer(model_name)
+        ordered = [{"role": "system", "content": system or ""}] + messages if system or not messages else messages
+        renderer = EndpointHandler.renderer(model_name)
+        if renderer is None:
+            final_prompt = EndpointHandler.chat_template_prompt(model_name, messages, system, tools, enable_thinking)
+        else:
+            if chat is not None:
+                # ``messages`` has the image marks and the format instruction
+                others = iter(messages)
+                ordered = [message if message["role"] == "system" else next(others) for message in chat]
+            try:
+                final_prompt = renderer(space_after_marks(split_texts(ordered)), tools, bool(enable_thinking))
+            except ChatTypeError as e:
+                logger.error(f"Rejected request for model {model_name}: {clean(e)}")
+                raise ApiError(400, str(e), type="invalid_request_error", param=e.param) from e
         if images:
             # If the template left out a mark, no <image> of the client may take its place. Without them, the
             # number is wrong and image_prompt_tokens refuses the prompt. The space keeps the texts beside a
@@ -759,9 +793,9 @@ class EndpointHandler:
             add_special_tokens=False,
         )["input_ids"]
 
-        # Not from prompt_messages: the split changes their number, and the system prompt can be in an assistant
+        # Not from the messages of the prompt: the split changes their number, and the system prompt can be in an assistant
         # message, whose text the name does not cover
-        prompt_cache_file = EndpointHandler.build_prompt_chat_session_file_id(chat)
+        prompt_cache_file = EndpointHandler.build_prompt_chat_session_file_id(ordered)
         logger.debug(f"Prompt Cache File expected for the model {model_name} in this session:\n{prompt_cache_file}")
 
         return tokenized, prompt_cache_file, final_prompt
@@ -865,6 +899,7 @@ class EndpointHandler:
             tokenizer = load_tokenizer_as_data(model_name, local_tokenizer_path)
 
         log_parser_selection(model_name)
+        log_renderer_selection(model_name, lambda: tokenizer.chat_template)
         return tokenizer
 
 
@@ -1025,10 +1060,13 @@ class ChatEndpointHandler(EndpointHandler):
         
     @classmethod
     @_with_loaded_model("chat")
-    def handle_request(cls, model_name, messages, system="", stream=True, format_spec=None, options=None, tools=None, enable_thinking=False, images=None, _trace=None):
+    def handle_request(cls, model_name, messages, system="", stream=True, format_spec=None, options=None, tools=None, enable_thinking=False, images=None, chat=None, _trace=None):
         """If ``messages`` is None, only load the model (Ollama server/routes.go, ChatHandler). An
         empty list is a normal request: the route takes the system messages out of the list, so a
-        request with only system messages gives one."""
+        request with only system messages gives one.
+
+        ``chat`` is for a model with a renderer: ``messages`` and the system messages that ``system`` joins, each
+        one at its place."""
         trace = _trace if _trace is not None else NULL_TRACE
 
         if messages is None:
@@ -1049,7 +1087,12 @@ class ChatEndpointHandler(EndpointHandler):
                         break
         
         
-        final_prompt, prompt_cache_file, prompt_text = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images)
+        final_prompt, prompt_cache_file, prompt_text = cls.prepare_prompt(model_name, messages, system, tools, enable_thinking, images, chat)
+        last_role = (chat or messages or [{}])[-1].get("role") or ""
+        if last_role.lower() == "assistant" and cls.renderer(model_name):
+            # The prompt continues this message and opens no thinking. The answer can be the rest of a JSON
+            # document, so it is not cut to the JSON in it
+            enable_thinking, format_spec = False, None
         if images:
             # The runtime gets a prompt with images as text
             final_prompt = prompt_text
