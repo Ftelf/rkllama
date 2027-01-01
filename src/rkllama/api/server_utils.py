@@ -28,6 +28,10 @@ DEBUG_MODE = rkllama.config.is_debug_mode()
 
 logger = logging.getLogger("rkllama.server_utils")
 
+# Takes the place of <image> until the chat template is applied, because a text of the client can have the
+# word <image> too. Random, so that no client can write it
+IMAGE_MARK = f"<rkllama-image-{os.urandom(8).hex()}>"
+
 # The server is a gateway to the worker of the model, so worker_timeout_error has 504 and not 500, the
 # status of a failed worker
 WORKER_TIMEOUT_STATUS = 504
@@ -512,13 +516,14 @@ def system_in_next_message(system, messages):
 
 def split_texts(messages):
     """``messages`` with one message for each text of a ``content`` that is a list of texts. The other
-    fields, for example the tool calls, are only in the last one (Ollama openai/openai.go,
-    FromChatRequest)."""
+    fields, for example the tool calls, are only in the last one, but those of a tool message are in each
+    one (Ollama openai/openai.go, FromChatRequest)."""
     split = []
     for message in messages:
         if isinstance(message.get("content"), list):
             *texts, last = message["content"]
-            split += [{"role": message["role"], "content": text} for text in texts]
+            fields = message if message["role"].lower() == "tool" else {"role": message["role"]}
+            split += [{**fields, "content": text} for text in texts]
             message = {**message, "content": last}
         split.append(message)
     return split
@@ -546,7 +551,8 @@ def render_chat(render, messages):
         joined = join_neighbours(messages)
         if not is_template_refusal(e) or len(joined) == len(messages):
             raise
-        logger.debug(f"The chat template refused the messages ({e}). Neighbour messages of one role are joined")
+        logger.debug(f"The chat template refused the messages ({e}). Neighbour messages of one role are joined"
+                     .replace(IMAGE_MARK, "<image>"))
     return render(joined)
 
 
@@ -699,8 +705,8 @@ class EndpointHandler:
     @staticmethod
     def prepare_prompt(model_name, messages, system="", tools=None, enable_thinking=False, images= None):
         """Returns (token ids, name of the prompt cache file, rendered text). The token ids are None with
-        images. Raises ApiError 500 with the text of the chat template if the template refuses the messages
-        or the level."""
+        images, and the rendered text has <image> in place of each IMAGE_MARK. Raises ApiError 500 with the
+        text of the chat template if the template refuses the messages or the level."""
 
         tokenizer = EndpointHandler.get_tokenizer(model_name)
         # `enable_thinking` can be a level. The template of Qwen3.5-2B tests `enable_thinking is true`, which is
@@ -709,9 +715,6 @@ class EndpointHandler:
         level = {"reasoning_effort": enable_thinking} if isinstance(enable_thinking, str) else {}
         render = functools.partial(tokenizer.apply_chat_template, tools=tools, tokenize=False,
                                    add_generation_prompt=True, enable_thinking=bool(enable_thinking), **level)
-
-        if images:
-            messages = EndpointHandler.add_image_tag_to_last_user_message(messages, len(images))
 
         chat = messages
         prompt_messages = split_texts(messages)
@@ -739,9 +742,16 @@ class EndpointHandler:
         except Exception as e:
             if not is_template_refusal(e):
                 raise
-            message = f"The chat template of model '{model_name}' refused the request: {e}"
+            message = f"The chat template of model '{model_name}' refused the request: {e}".replace(IMAGE_MARK, "<image>")
             logger.error(message)
             raise ApiError(500, message) from e
+        if images:
+            # If the template left out a mark, no <image> of the client may take its place. Without them, the
+            # number is wrong and image_prompt_tokens refuses the prompt. The space keeps the texts beside a
+            # removed <image> from becoming a new <image>
+            if final_prompt.count(IMAGE_MARK) != len(images):
+                final_prompt = final_prompt.replace("<image>", " ")
+            final_prompt = final_prompt.replace(IMAGE_MARK, "<image>")
         logger.debug(f"Chat Template generated:\n{final_prompt}")
 
         tokenized = None if images else tokenizer(
@@ -778,8 +788,8 @@ class EndpointHandler:
         marks = prompt.count("<image>")
         if marks != len(images):
             message = (f'The final prompt has the text "<image>" {marks} time(s) for {len(images)} image(s), but the '
-                       f"RKLLM runtime needs it exactly once for each image. rkllama adds it to the last user "
-                       f"message, but not to a raw prompt")
+                       f"RKLLM runtime needs it exactly once for each image. rkllama adds it to the message "
+                       f"that has the image, but not to a raw prompt. The chat template can leave out a text with an image")
             logger.error(f"Rejected request for model {model_name}: {message}")
             raise ApiError(400, message, type="invalid_request_error", param=param)
         options = options or {}
@@ -788,16 +798,20 @@ class EndpointHandler:
         return len(tokenizer(text, add_special_tokens=False)["input_ids"]) + marks * n_image_tokens
 
     @staticmethod
-    def add_image_tag_to_last_user_message(messages, num_images = 1):
-        tags = "<image>" * num_images
-        for msg in reversed(messages):
-            if msg.get("role") == "user":
-                if isinstance(msg["content"], list):
-                    msg["content"][0] = tags + msg["content"][0]
-                else:
-                    msg["content"] = tags + msg["content"]
-                return messages
-        return messages
+    def add_image_marks(messages):
+        """``messages`` with one IMAGE_MARK for each image: in the place of a None in a ``content`` that is a
+        list, and the others in front of the text (Ollama server/prompt.go, imageTaggedMessages)."""
+        marked = []
+        for message in messages:
+            if message.get("images"):
+                content = message["content"]
+                parts = content if isinstance(content, list) else [content]
+                in_front = IMAGE_MARK * (len(message["images"]) - parts.count(None))
+                parts = [IMAGE_MARK if part is None else part for part in parts]
+                parts[0] = in_front + parts[0]
+                message = {**message, "content": parts if isinstance(content, list) else parts[0]}
+            marked.append(message)
+        return marked
 
     @staticmethod
     def get_tokenizer(model_name):
@@ -880,7 +894,8 @@ class EndpointHandler:
                 content = msg.get("content", "")
                 parts.append(f"{role}:{content}")
 
-        base_string = "|".join(parts)
+        # IMAGE_MARK is different after each server start
+        base_string = "|".join(parts).replace(IMAGE_MARK, "<image>")
 
         digest = hashlib.sha256(base_string.encode("utf-8")).digest()
 
@@ -1021,6 +1036,7 @@ class ChatEndpointHandler(EndpointHandler):
             trace.set_outcome(FINISHED)
             return jsonify(ollama_empty_answer(model_name, "load", is_chat=True)), 200
 
+        messages = cls.add_image_marks(messages)
         if format_spec:
             format_instruction = create_format_instruction(format_spec)
             if format_instruction:
@@ -1331,7 +1347,7 @@ class GenerateEndpointHandler(EndpointHandler):
             trace.set_outcome(FINISHED)
             return jsonify(ollama_empty_answer(model_name, "load")), 200
 
-        messages = [{"role": "user", "content": prompt}]
+        messages = [{"role": "user", "content": IMAGE_MARK * len(images or []) + prompt}]
 
         if DEBUG_MODE:
             logger.debug(f"GenerateEndpointHandler: processing request for {model_name}")

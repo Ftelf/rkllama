@@ -98,4 +98,4 @@ def test_a_part_without_text_is_logged_when_system_messages_are_joined(server, m
     for contents, expected in ((["A", [{"type": "text", "text": "B"}, image]], "A\n\nB"), (["A", [image]], "A"), ([[image]], "")):
         caplog.clear()
         assert chat(server, monkeypatch, V1, [*map(system, contents), U1]) == (expected, [U1])
-        assert "Dropped 1 image parts of a chat: only the images of user messages are read" in caplog.text
+        assert "Dropped 1 images of a chat: the images of system messages are not read" in caplog.text

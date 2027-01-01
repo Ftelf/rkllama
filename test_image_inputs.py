@@ -112,9 +112,10 @@ def test_the_last_user_message_gets_one_mark_for_each_image(ask):  # noqa: F811
     for images in (1, 2):
         chat = [{"role": "user", "content": "A"}, {"role": "assistant", "content": "B"}]
         data, parts = ["QUJD"] * images, [_image(PNG)] * images
-        prompt = "<user>A<assistant>B<user>" + "<image>" * images + "a"
-        for path, message in ((CHAT, {"content": "a", "images": data}), (V1, {"content": [TEXT, *parts]})):
-            assert ask.prompt(path, {"messages": [*chat, {"role": "user", **message}]})[0] == prompt, (path, images)
+        for path, message, turns in ((CHAT, {"content": "a", "images": data}, "<user>" + "<image>" * images + "a"),
+                                     (V1, {"content": [TEXT, *parts]}, "<user>a" + "<user><image>" * images)):
+            prompt = ask.prompt(path, {"messages": [*chat, {"role": "user", **message}]})[0]
+            assert prompt == "<user>A<assistant>B" + turns, (path, images)
         for path, sent in ((GENERATE, data), (COMPLETIONS, parts)):
             assert ask.prompt(path, {"prompt": "a", "images": sent})[0] == "<user>" + "<image>" * images + "a", (path, images)
 

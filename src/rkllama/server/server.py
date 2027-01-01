@@ -1756,18 +1756,26 @@ def chat_ollama():
 
     system_contents = []
     filtered_messages = []
-    
+    dropped_images = 0
+
     for message in messages:
         if message.get('role') == 'system':
             system_contents.append(message.get('content', ''))
+            dropped_images += len(message.get('images', []))
         else:
             filtered_messages.append(message)
-            if message.get('role') == 'user' and 'images' in message:
-                if 'images' not in data:
-                    data['images'] = []
-                data['images'].extend(message['images'])
-    
-    images = data.get('images', None)
+
+    if dropped_images:
+        logger.warning(f"Dropped {dropped_images} images of a chat: the images of system messages are not read")
+
+    if data.get('images'):
+        last_user = next((message for message in reversed(filtered_messages) if message.get('role') == 'user'), None)
+        if last_user is None:
+            raise ApiError(400, "images beside the messages need a message with the role user",
+                           type="invalid_request_error", param="images")
+        last_user['images'] = data['images'] + last_user.get('images', [])
+    # The runtime gives the images to the marks in this order
+    images = [image for message in filtered_messages for image in message.get('images', [])]
 
     if system_contents:
         system = _join_system(([default_system] if default_system else []) + system_contents)
