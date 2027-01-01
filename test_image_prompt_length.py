@@ -57,13 +57,14 @@ def test_a_prompt_with_images_fits_up_to_the_context_length(ask, texts, form):  
     multimodal = ask.manager.multimodal
     for images in (1, 2):
         text = "<image>" * images + "qq" if form == "raw" else "qq"
-        role = "" if form == "raw" else "<user>"
-        count = len(role + "qq") + images * (len("<v></v>") + 4)
+        prompt = {"raw": text, V1: "<user>qq" + "<user><image>" * images}.get(form, "<user>" + "<image>" * images + "qq")
+        seen = prompt.replace("<image>", "<v></v>")
+        count = len(seen) + images * 4
 
         texts.clear()
         ask.manager.multimodal, ask.manager.context_length = multimodal, count
-        assert ask.prompt(*request_of(form, text, images))[0] == role + "<image>" * images + "qq"
-        assert texts == [role + "<v></v>" * images + "qq"]
+        assert ask.prompt(*request_of(form, text, images))[0] == prompt
+        assert texts == [seen]
 
         ask.manager.context_length = count - 1
         for stream in (False, True):
@@ -75,9 +76,11 @@ def test_a_prompt_with_images_fits_up_to_the_context_length(ask, texts, form):  
 def test_a_prompt_without_one_mark_for_each_image_is_400(ask):  # noqa: F811
     for form, text, marks in (("raw", "q", 0), ("raw", "<image><image>q", 2),
                               *((form, "what is <image>?", 2) for form in FORMS if form != "raw")):
-        status, message = refusal(ask, form, text)
-        assert (status, message.partition(", but")[0]) == (
-            400, f'The final prompt has the text "<image>" {marks} time(s) for 1 image(s)'), (form, text)
+        assert refusal(ask, form, text) == (
+            400, f'The final prompt has the text "<image>" {marks} time(s) for 1 image(s), but the RKLLM runtime needs it '
+                 "exactly once for each image. rkllama adds it to the message that has the image, but not to a raw prompt. "
+                 "The chat template can leave out a text with an image"
+        ), (form, text)
 
 
 def test_a_text_without_images_can_have_the_mark(ask):  # noqa: F811

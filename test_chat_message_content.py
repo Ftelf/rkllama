@@ -154,7 +154,7 @@ def test_a_wrong_type_is_400_before_any_load_or_unload(ask):
 @pytest.mark.parametrize("messages, expected", [
     ([{"role": "user", "content": texts("a", "", "b")}], "<user>a<user><user>b"),
     ([{"role": "user", "content": texts("a")}], "<user>a"),
-    ([{"role": "user", "content": texts("a", "b"), "images": ["QUJD"]}], "<user><image>ab"),
+    ([{"role": "user", "content": texts("a", "b"), "images": ["QUJD"]}], "<user><image>a<user>b"),
     ([{"role": "assistant", "content": texts("a", "b"), "tool_calls": [CALL], "reasoning": "R"}],
      "<assistant>a<assistant>b[reasoning_content][tool_calls]"),
     ([{"role": "assistant", "content": texts("a", "b"), "reasoning": "R"}], "<assistant>a<assistant>b"),
@@ -196,22 +196,15 @@ def test_an_image_part_is_an_object_or_a_string_and_leaves_the_texts_unchanged(a
     for image in (IMAGE, {"type": "image_url", "image_url": url}):
         for messages, expected in (
                 ([{"role": "user", "content": [image]}], "<user><image>"),
-                ([{"role": "user", "content": [*texts("One\n"), image, *texts("two")]}], "<user><image>One\ntwo"),
+                ([{"role": "user", "content": [*texts("One\n"), image, *texts("two")]}], "<user>One\n<user><image><user>two"),
                 ([{"role": "user", "content": [image]}, {"role": "user", "content": texts("a", "b")}],
-                 "<user><user><image>a<user>b")):
+                 "<user><image><user>a<user>b")):
             prompt, _, images = ask.prompt(V1, {"messages": messages})
             assert (prompt, images) == (expected, [url])
         for images in ([image], image):
             prompt, _, images = ask.prompt(COMPLETIONS, {"prompt": "P", "images": images})
             assert (prompt, images) == ("<user><image>P", [url])
     assert "Dropped" not in caplog.text
-
-
-@pytest.mark.parametrize("role", ["assistant", "tool", "User"])
-def test_an_image_of_another_role_than_user_is_dropped_with_a_warning(ask, caplog, role):
-    message = {"role": role, "content": [*texts("a"), IMAGE, *texts("b"), IMAGE]}
-    assert ask.prompt(V1, {"messages": [message, USER]})[::2] == (f"<{role}>ab<user>U", None)
-    assert "Dropped 2 image parts of a chat: only the images of user messages are read" in caplog.text
 
 
 def test_a_v1_chat_that_has_no_message_after_the_conversion_only_loads_the_model(ask):

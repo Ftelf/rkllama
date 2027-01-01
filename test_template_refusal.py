@@ -164,7 +164,7 @@ def _called(content, **fields):
      "<system>S<user>a\n\nb<assistant>c\n\nd<user>U"),
     (V1, [{**USER, "content": "a"}, USER, USER], "<user>a\n\nU\n\nU"),
     (CHAT, [{**USER, "content": "a"}, USER, {**USER, "content": ""}], "<user>a\n\nU\n\n"),
-    (CHAT, [{**USER, "images": ["QUJD"]}, {**USER, "images": ["QUJD"]}], "<user>U\n\n<image><image>U"),
+    (CHAT, [{**USER, "images": ["QUJD"]}, {**USER, "images": ["QUJD"]}], "<user><image>U\n\n<image>U"),
     (CHAT, [USER, USER, _called("a"), {"role": "tool", "content": "1"}, {"role": "tool", "content": "2"}],
      "<user>U\n\nU<assistant>a[tool_calls]<tool>1<tool>2"),
     (CHAT, [USER, ANSWER, _called("b", thinking="T")], "<user>U<assistant>A\n\nb[reasoning_content][tool_calls]"),

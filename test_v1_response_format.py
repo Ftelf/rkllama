@@ -82,4 +82,4 @@ def test_a_content_of_parts_gets_the_instruction_of_a_text(ask):
     parts = [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]
     assert prompt(parts) == ("<user>a<user>b" + instruction, None)
     image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}
-    assert prompt([parts[0], image]) == ("<user><image>a" + instruction, ["data:image/png;base64,QUJD"])
+    assert prompt([parts[0], image]) == ("<user>a<user><image>" + instruction, ["data:image/png;base64,QUJD"])
