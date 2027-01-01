@@ -168,6 +168,10 @@ With the parser `qwen3.5`:
 
 "Models without an Answer Parser" does not hold for a model with a parser. The other sections of this page hold for each model.
 
+### Tools in the Prompt of Qwen3.5
+
+For Qwen3.5, Qwen3.6 and Qwen3-Next, rkllama writes the tools and the earlier calls into the prompt as Ollama does, not with the chat template. The line `RENDERER=none` in the Modelfile goes back to the chat template. A tool or a call with a field of a wrong type answers **HTTP 400** with the name of the field. `ollama-compatibility.md`, "Prompt of Qwen3.5 (renderer)", has the details and the differences from Ollama.
+
 ### Qwen3.5 and Granite 4.2 Models (XML form)
 
 These models write the call as XML inside the `<tool_call>` tags:
@@ -306,12 +310,12 @@ curl -X POST http://localhost:8080/api/chat \
 
 With thinking on (`think` / `enable_thinking` in the request, `true` or a level such as `"high"`, a `/v1` reasoning effort that turns thinking on, `ENABLE_THINKING` in the Modelfile, or, with none of these, a model that can think; see `ollama-compatibility.md`, "Thinking"), the thinking text is split from the answer as Ollama does, and calls are searched only in the answer, streamed or not:
 
-- For a model without an answer parser, the thinking starts when the rendered prompt ends with `<think>`, or when the model writes `<think>` before any other text. With the parser `qwen3.5`, the answer always starts as thinking. The text of the thinking is in `message.thinking` (`reasoning` on `/v1/chat/completions`), not in `content`, and its `<think>` and `</think>` tags are not sent. Without an answer parser, a model that writes no `<think>` after a prompt that does not end with it gives no thinking: its whole text is the answer. The field is left out when there is no thinking.
+- For a model without an answer parser, the thinking starts when the rendered prompt ends with `<think>`, or when the model writes `<think>` before any other text. With the parser `qwen3.5`, the answer starts as thinking, except if it continues a last message from the assistant (see `ollama-compatibility.md`, "Prompt of Qwen3.5 (renderer)"). The text of the thinking is in `message.thinking` (`reasoning` on `/v1/chat/completions`), not in `content`, and its `<think>` and `</think>` tags are not sent. Without an answer parser, a model that writes no `<think>` after a prompt that does not end with it gives no thinking: its whole text is the answer. The field is left out when there is no thinking.
 - For a model without an answer parser, a call the model only drafts inside `<think>` is not a call: no `tool_calls`, `done_reason: "stop"`, or `length` if the token limit cut the answer.
 - An answer whose thinking started and that ends without `</think>` (for example cut by the token limit while thinking, with the end reason `length`) is all thinking and has no calls. With the parser `qwen3.5`, a `<tool_call>` tag also ends the thinking.
 - A tool-call answer keeps its thinking in `message.thinking`. Its `content` follows the rules of "Models without an Answer Parser" or of the answer parser.
 - With streaming, the thinking is sent in `thinking` chunks as it arrives, before the tool chunk.
-- A client that sends an assistant message back with its `thinking` keeps that reasoning in the prompt: rkllama passes it to the chat template as `reasoning_content`, which a template such as Qwen3.5's renders for the turns of a tool loop.
+- A client that sends an assistant message back with its `thinking` keeps that reasoning in the prompt: rkllama passes it to the chat template as `reasoning_content`. The renderer of Qwen3.5 reads `thinking` itself and writes it for the turns of a tool loop.
 
 ## Complete Examples
 
