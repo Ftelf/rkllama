@@ -586,7 +586,7 @@ Example directory structure for multimodal:
 **IMPORTANT**
 - The models can have any name but must ended with extension .rknn and must be in the correct folder structure
 - The tokenizer folder is the same as the original official Whisper model 
-- The whisper.ini file can be modified to adjust the properties of the VAD if needed
+- rkllama does not use the `[VAD]` section of whisper.ini. You can delete it. rkllama cuts long audio by a fixed rule (see `documentation/api/ollama-compatibility.md`, "Transcription and translation")
 - `LANGUAGE` in whisper.ini is the language of the audio if a request has no `language`. It is a code such as `es`, or empty. If it is empty, the model gets no language token (see `documentation/api/ollama-compatibility.md`, "Transcription and translation")
 - You must use rknn-toolkit 2.3.2/2.5.0 for RKNN conversion because is the one used by RKLLAMA
 

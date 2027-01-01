@@ -81,7 +81,7 @@ class TurboTokenizer:
 @pytest.fixture
 def instructions_of(monkeypatch):
     """The instructions that a method of the Whisper model gives to the decoder."""
-    for name, attrs in {"numpy": {"ndarray": object}, "whisper": {}, "webrtcvad": {},
+    for name, attrs in {"numpy": {"ndarray": object}, "whisper": {},
                         "transformers": {"WhisperTokenizerFast": None}, "rknnlite": {},
                         "rknnlite.api": {"RKNNLite": None}}.items():
         _stub_module(monkeypatch, name, **attrs)

@@ -127,7 +127,7 @@ def decode(monkeypatch, np):
 
         _stub_module(monkeypatch, "soundfile", SoundFile=SoundFile)
         _stub_module(monkeypatch, "soxr", ResampleStream=ResampleStream)
-        for name in ("whisper", "webrtcvad", "transformers", "rknnlite", "rknnlite.api"):
+        for name in ("whisper", "transformers", "rknnlite", "rknnlite.api"):
             _stub_module(monkeypatch, name, WhisperTokenizerFast=None, RKNNLite=None)
         _stub_module(monkeypatch, "_test_api.models.audio.model_files", loaded_model=None, read_file=None)
         return _load(monkeypatch, AUDIO_INPUT, "_test_api.audio_input"), seen
@@ -170,14 +170,20 @@ def test_both_models_use_the_mean_of_all_channels(monkeypatch, decode, np):
     assert np.allclose(samples, (mean - mean.mean()) / np.sqrt(mean.var() + 1e-5), atol=1e-4)
 
     whisper = _load(monkeypatch, AUDIO / "whisper.py", "_test_api.models.audio.whisper")
-    monkeypatch.setattr(whisper.webrtcvad, "Vad", lambda mode: types.SimpleNamespace(
-        is_speech=lambda frame, sample_rate: sample_rate == 16000), raising=False)
+
+    class Reached(Exception):
+        pass
+
+    def pad_or_trim(piece):
+        raise Reached(piece)
+
+    monkeypatch.setattr(whisper.whisper, "pad_or_trim", pad_or_trim, raising=False)
     model = whisper.WhisperSTTModelRKNN.__new__(whisper.WhisperSTTModelRKNN)
     model.configuration = configparser.ConfigParser()
-    model.configuration.read_dict({"DEFAULT": {"SAMPLE_RATE": 16000}, "VAD": {
-        "FRAME_MS": 30, "VAD_MODE": 1, "MAX_SILENCE_MS": 300, "MIN_CHUNK_MS": 30, "PAD_MS": 0}})
-    chunk, = model.vad_chunks_for_whisper(b"audio")
-    assert np.array_equal(chunk, mean[:len(chunk)].astype(np.float32))
+    model.configuration.read_dict({"DEFAULT": {"SAMPLE_RATE": 16000}})
+    with pytest.raises(Reached) as reached:
+        model.transcribe([], b"audio")
+    assert np.array_equal(reached.value.args[0], mean.astype(np.float32))
 
 
 def test_the_real_libraries_give_the_samples_of_one_decode_of_the_complete_file(monkeypatch, np):

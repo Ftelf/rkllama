@@ -1,9 +1,9 @@
 import numpy as np
+import itertools
 import logging
 import os
 import whisper
 import time
-import webrtcvad
 import configparser
 import ast
 from transformers import WhisperTokenizerFast
@@ -14,9 +14,40 @@ from .model_files import loaded_model
 
 logger = logging.getLogger("rkllama.audio.whisper")
 
+# The first length is the window of Whisper. The others are for audio with too many tokens for the decoder
+PIECE_SECONDS = (30, 15, 7.5, 3.75)
+
+
+def piece_length(samples, sample_rate, max_seconds):
+    """The length of the first piece of samples, by the rule of Ollama (mlxrunner/model/audio/audio.go,
+    Split): the fewest pieces of at most max_seconds, each cut at the quietest point near an even share.
+    Ollama always looks 2 seconds to each side, here it is less for a max_seconds under 8."""
+    longest = int(max_seconds * sample_rate)
+    pieces = -(-len(samples) // longest)
+    if pieces <= 1:
+        return len(samples)
+
+    share = len(samples) // pieces
+    span = min(2 * sample_rate, longest // 4)
+    # The rest must fit into the other pieces
+    low = max(share - span, len(samples) - (pieces - 1) * longest)
+    high = min(share + span, longest)
+    return low + quietest_point(samples[low:high], sample_rate // 10)
+
+
+def quietest_point(samples, window):
+    """The center of the window with the lowest energy, the latest one on a tie."""
+    if len(samples) <= window:
+        return len(samples) // 2
+
+    squares = np.square(samples, dtype=np.float64)
+    energy = np.cumsum(np.concatenate((squares[:window], squares[window:] - squares[:-window])))[window - 1:]
+    return len(energy) - 1 - int(np.argmin(energy[::-1])) + window // 2
+
+
 class WhisperSTTModelRKNN:
     """Whisper with three models on the NPU: the encoder, a decoder for the first step and a decoder
-    with past for the next steps. whisper.ini gives the start and end token ids and the VAD settings.
+    with past for the next steps. whisper.ini gives the start and end token ids.
     model_runtime maps the path of each model file to its loaded model."""
 
     def __init__(
@@ -39,7 +70,7 @@ class WhisperSTTModelRKNN:
 
     def load_inputs_outputs_from_rknn_models(self):
         """Set the tensor names of both decoders, n_mel (the mel bins that the encoder takes) and
-        max_tokens, the limit of the token loop in transcribe."""
+        max_past, the longest past that the decoder with past accepts."""
 
         encoder_runtime = self.encoder_rknn.rknn_runtime
         n_input_encoder, n_output_encoder = encoder_runtime.get_in_out_num()
@@ -58,89 +89,12 @@ class WhisperSTTModelRKNN:
 
         self.n_mel = encoder_runtime.get_tensor_attr(0, is_output=False).dims[1]
 
-        self.max_tokens = decoder_with_past_runtime.get_tensor_attr(1, is_output=False).dims[2]
+        # Read before the first run of the loaded model, because after a run the runtime may report the length
+        # of the last past. Input 1 is a past in its NHWC order: batch, past length, size of a head, heads
+        if not hasattr(self.decoder_with_past_rknn, "max_past"):
+            self.decoder_with_past_rknn.max_past = decoder_with_past_runtime.get_tensor_attr(1, is_output=False).dims[1]
+        self.max_past = self.decoder_with_past_rknn.max_past
 
-
-
-    def vad_chunks_for_whisper(self, wav_bytes):
-        """Split the audio at each silence longer than MAX_SILENCE_MS. Returns float32 arrays at
-        SAMPLE_RATE with one channel and PAD_MS of zeros at both ends. A chunk shorter than
-        MIN_CHUNK_MS is dropped without a message."""
-        
-        sample_rate=int(self.configuration["DEFAULT"]["SAMPLE_RATE"])
-        frame_ms=int(self.configuration["VAD"]["FRAME_MS"])
-        vad_mode=int(self.configuration["VAD"]["VAD_MODE"])
-        max_silence_ms=int(self.configuration["VAD"]["MAX_SILENCE_MS"])
-        min_chunk_ms=int(self.configuration["VAD"]["MIN_CHUNK_MS"])
-        pad_ms=int(self.configuration["VAD"]["PAD_MS"])
-
-        vad = webrtcvad.Vad(vad_mode)
-
-        audio = np.clip(load_mono(wav_bytes, sample_rate), -1.0, 1.0)
-
-        audio_i16 = (audio * 32768).astype(np.int16)
-
-        frame_size = int(sample_rate * frame_ms / 1000)
-        max_silence_frames = max_silence_ms // frame_ms
-        min_chunk_frames = min_chunk_ms // frame_ms
-        pad = int(sample_rate * pad_ms / 1000)
-
-        chunks = []
-        current = []
-        silence = 0
-
-        for i in range(0, len(audio_i16) - frame_size, frame_size):
-            frame_i16 = audio_i16[i:i + frame_size]
-            speech = vad.is_speech(frame_i16.tobytes(), sample_rate)
-
-            if speech:
-                current.append(frame_i16)
-                silence = 0
-            else:
-                if current:
-                    silence += 1
-                    if silence <= max_silence_frames:
-                        current.append(frame_i16)
-                    else:
-                        if len(current) >= min_chunk_frames:
-                            chunk = np.concatenate(current).astype(np.float32) / 32768.0
-                            chunk = np.pad(chunk, (pad, pad))
-                            chunks.append(chunk)
-
-                        current = []
-                        silence = 0
-
-        if current and len(current) >= min_chunk_frames:
-            chunk = np.concatenate(current).astype(np.float32) / 32768.0
-            chunk = np.pad(chunk, (pad, pad))
-            chunks.append(chunk)
-
-        return chunks
-
-
-    def merge_whisper_token_chunks(self, token_chunks, max_overlap_tokens=80):
-        """Join the token lists of the chunks. If the start of a list is equal to the end of the
-        tokens before it, that start is dropped. The VAD chunks do not overlap, so this can also drop
-        words that the speaker says again at the start of the next chunk."""
-
-        merged = []
-
-        for tokens in token_chunks:
-            if not merged:
-                merged.extend(tokens)
-                continue
-
-            max_k = min(len(tokens), len(merged), max_overlap_tokens)
-            overlap = 0
-
-            for k in range(max_k, 0, -1):
-                if merged[-k:] == tokens[:k]:
-                    overlap = k
-                    break
-
-            merged.extend(tokens[overlap:])
-
-        return merged
 
 
     def nchw_to_nhwc(self, x: np.ndarray) -> np.ndarray:
@@ -205,18 +159,23 @@ class WhisperSTTModelRKNN:
         
 
     def transcribe(self, instructions, wav_file):
-        """Returns the text of wav_file, the content of an audio file. A VAD chunk is cut after 30
-        seconds (whisper.pad_or_trim) without a message. The loop ends after max_tokens tokens, also
-        without a message, but the past holds the instructions too, so it can get longer than the
-        decoder with past accepts before that."""
+        """Returns the text of wav_file, the content of an audio file. If a piece reaches max_past before
+        the end token, the audio from the start of that piece is cut into shorter pieces. If the piece is
+        already too short for that, its text stays, with a warning, and the next piece can be long again,
+        because such a piece is usually a model that repeats itself, and not fast speech."""
 
-        audios = self.vad_chunks_for_whisper(wav_file)
-        logger.debug(f"Number of generated chunks by VAD: {len(audios)}")
+        sample_rate = int(self.configuration["DEFAULT"]["SAMPLE_RATE"])
+        # One NaN sample makes the complete mel spectrogram of its piece NaN
+        samples = np.clip(np.nan_to_num(load_mono(wav_file, sample_rate)), -1.0, 1.0)
 
-        all_tokens = []    
-        for audio in audios:    
-            
-            audio = whisper.pad_or_trim(audio)
+        all_tokens = []
+        start = 0
+        max_seconds = PIECE_SECONDS[0]
+        while start < len(samples):
+            end = start + piece_length(samples[start:], sample_rate, max_seconds)
+            logger.debug(f"Piece from {start / sample_rate:.2f}s to {end / sample_rate:.2f}s")
+
+            audio = whisper.pad_or_trim(samples[start:end])
             mel = whisper.log_mel_spectrogram(audio, n_mels = self.n_mel)
             arr_expanded = np.expand_dims(mel.numpy(), axis=0)
             
@@ -227,7 +186,8 @@ class WhisperSTTModelRKNN:
             logits, past = self.init_past(instructions, self.decoder_rknn, hidden_states)
 
             tokens = []
-            for step in range(self.max_tokens):
+            at_limit = False
+            for step in itertools.count():
                 logger.debug(f"Current loop by decoder with past ={step}")
                 
                 next_token = int(np.argmax(logits[0, -1]))
@@ -238,6 +198,11 @@ class WhisperSTTModelRKNN:
                     break
 
                 tokens.append(next_token)
+
+                # The next run would get a past of the instructions and of all tokens before next_token
+                at_limit = len(instructions) + step > self.max_past
+                if at_limit:
+                    break
 
                 input_ids = np.array([[next_token]], dtype=np.int64)
                 inputs = {"input_ids": input_ids}
@@ -255,7 +220,7 @@ class WhisperSTTModelRKNN:
                     if output.startswith("present.") and "decoder" in output:
                         new_past_rknn[output.replace('present', 'past_key_values')] = decoder_output[i]
 
-                # The encoder past from init_past stays for the whole chunk
+                # The encoder past from init_past stays for the whole piece
                 for k in past:
                     if "encoder" in k:
                         new_past_rknn[k] = past[k]
@@ -271,11 +236,19 @@ class WhisperSTTModelRKNN:
 
                 past = ordered_past_rknn
 
-            all_tokens.append(tokens)
-        
-        merged_tokens = self.merge_whisper_token_chunks(all_tokens)
+            if at_limit:
+                shorter = [seconds for seconds in PIECE_SECONDS if seconds * sample_rate < end - start]
+                if shorter:
+                    max_seconds = shorter[0]
+                    logger.debug(f"The audio from {start / sample_rate:.2f}s to {end / sample_rate:.2f}s reached the token limit of the model (a past of {self.max_past}), so it is cut again into pieces of at most {max_seconds}s")
+                    continue
+                logger.warning(f"The audio from {start / sample_rate:.2f}s to {end / sample_rate:.2f}s reached the token limit of the model (a past of {self.max_past}), so its text can be incomplete")
+                max_seconds = PIECE_SECONDS[0]
 
-        transcription_text = self.decode_tokens(merged_tokens)
+            all_tokens.extend(tokens)
+            start = end
+
+        transcription_text = self.decode_tokens(all_tokens)
 
         return transcription_text
     

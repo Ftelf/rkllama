@@ -16,7 +16,7 @@ STUBS = {
     "piper": {"PiperVoice": object, "SynthesisConfig": object, "PiperConfig": None}, "soundfile": {}, "soxr": {},
     "piper.tashkeel": {"TashkeelDiacritizer": object}, "piper.phonemize_espeak": {"ESPEAK_DATA_DIR": "espeak"},
     "rknnlite": {}, "rknnlite.api": {"RKNNLite": object}, "rknnlite.api.rknn_lite": {"RKNNLite": object},
-    "torch": {}, "torch.nn": {}, "transformers": {"WhisperTokenizerFast": None}, "webrtcvad": {}, "whisper": {}}
+    "torch": {}, "torch.nn": {}, "transformers": {"WhisperTokenizerFast": None}, "whisper": {}}
 
 OMNIASR = {"model.rknn": "", "omniasr.txt": "0\na 1\n"}
 PIPER = {"encoder.onnx": "", "decoder.rknn": "", "piper.json": '{"audio": 1}'}
@@ -112,7 +112,7 @@ def test_each_part_is_read_from_its_place_in_the_folder(run, monkeypatch, tmp_pa
     if module == "whisper":
         monkeypatch.setattr(loaded, "WhisperTokenizerFast", types.SimpleNamespace(from_pretrained=lambda path: path))
     (tmp_path / "mms_tts.json").write_text('{"a": 1}')
-    (tmp_path / "whisper.ini").write_text("[vad]\nmode = 2\n")
+    (tmp_path / "whisper.ini").write_text("[DEFAULT]\nLANGUAGE = es\n")
     for part in parts:
         (tmp_path / part).mkdir()
         (tmp_path / part / "m.rknn").write_text("")
@@ -121,4 +121,4 @@ def test_each_part_is_read_from_its_place_in_the_folder(run, monkeypatch, tmp_pa
 
     assert [getattr(model, f"{part}_rknn") for part in parts] == parts
     if module == "whisper":
-        assert (model.tokenizer, model.configuration.get("vad", "mode")) == (str(tmp_path / "tokenizer"), "2")
+        assert (model.tokenizer, model.configuration["DEFAULT"]["LANGUAGE"]) == (str(tmp_path / "tokenizer"), "es")
