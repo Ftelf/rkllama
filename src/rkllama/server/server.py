@@ -143,8 +143,10 @@ def _default_system(model_name):
 
 def _join_system(contents):
     """Join the system prompts of a chat to one, because a chat template can refuse a system message
-    that is not the first message (Qwen3.5 does). Empty ones are left out."""
-    return "\n\n".join(content for content in contents if content)
+    that is not the first message (Qwen3.5 does). Each one is a text or a list of texts. Empty ones are left
+    out."""
+    texts = [text for content in contents for text in (content if isinstance(content, list) else [content])]
+    return "\n\n".join(text for text in texts if text)
 
 
 def _fits_modelfile(value):
@@ -1777,6 +1779,11 @@ def chat_ollama():
     # The runtime gives the images to the marks in this order
     images = [image for message in filtered_messages for image in message.get('images', [])]
 
+    # Before the join, for a model with a renderer: ``system`` is the default or the field here
+    chat = messages
+    if default_system or (system and not system_contents):
+        chat = [{"role": "system", "content": system}] + messages
+
     if system_contents:
         system = _join_system(([default_system] if default_system else []) + system_contents)
 
@@ -1795,6 +1802,7 @@ def chat_ollama():
           tools=tools,
           enable_thinking=enable_thinking,
           images=images,
+          chat=chat,
           keep_alive=keep_alive,
           num_ctx=_request_num_ctx(data),
           api=protocol_of(request.path),

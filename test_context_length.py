@@ -30,6 +30,7 @@ def _server_utils(monkeypatch):
                  "handle_ollama_embedding_response", "get_base64_image_from_pil", "get_url_image_from_pil",
                  "new_thinking_parser", "ollama_empty_answer"):
         setattr(format_utils, name, lambda *a, **k: None)
+    format_utils.GO_SPACE = " "
     monkeypatch.setitem(sys.modules, "rkllama.api.format_utils", format_utils)
     variables = types.ModuleType("rkllama.api.variables")
     monkeypatch.setitem(sys.modules, "rkllama.api.variables", variables)

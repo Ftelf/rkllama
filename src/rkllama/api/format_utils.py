@@ -159,9 +159,10 @@ def _stop_texts(openai_payload):
 def _read_content_parts(message):
     """Change the list of parts in the ``content`` of a /v1 message in place. Two or more parts become a list
     of texts, with None in the place of an image, and EndpointHandler.prepare_prompt gives the chat template
-    one message for each of them (Ollama openai/openai.go, FromChatRequest). The parts of a system message,
-    and of a tool message without an image part, become one text. The images of the parts come after those
-    that the message already has in ``images``."""
+    one message for each of them (Ollama openai/openai.go, FromChatRequest). The parts of a tool message without
+    an image part become one text. The content of a system message becomes a list of its texts, also with one
+    text, or "" without a text. chat_ollama joins the list, and for a renderer each text is a message. The images
+    of the parts come after those that the message already has in ``images``."""
     parts = message["content"]
     texts = [part["text"] for part in parts if part["type"] == "text"]
     images = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
@@ -170,7 +171,7 @@ def _read_content_parts(message):
         message["images"] = message.get("images", []) + images
 
     if role == "system":
-        message["content"] = "\n\n".join(text for text in texts if text)
+        message["content"] = texts or ""
     elif len(parts) < 2 or (role.lower() == "tool" and not images):
         message["content"] = "".join(texts)
     else:

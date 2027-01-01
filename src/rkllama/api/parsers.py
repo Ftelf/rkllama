@@ -1,5 +1,6 @@
-"""Parsers for the answer of a model, and their selection. A parser separates the thinking, the content and
-the tool calls. A model without a parser name gets GenericParser in a chat."""
+"""Parsers for the answer of a model, and the selection of the parser and of the renderer. A parser separates the
+thinking, the content and the tool calls. A model without a parser name gets GenericParser in a chat. A renderer
+writes the prompt. A model without one uses its chat template."""
 import json
 import logging
 import math
@@ -10,6 +11,7 @@ from xml.etree.ElementTree import ParseError, XMLPullParser
 import rkllama.config
 from .format_utils import GO_SPACE, _think_overlap, _tool_functions, _tool_parameter_schemas
 from .model_utils import get_property_modelfile
+from .qwen35_renderer import render as render_qwen35
 
 logger = logging.getLogger("rkllama.parsers")
 
@@ -425,6 +427,10 @@ class GenericParser:
 # of the request and whether thinking is on. It has the methods add, finish and unsent of Qwen35Parser
 PARSERS = {"qwen3.5": Qwen35Parser, "qwen4": Qwen35Parser, "ornith": Qwen35Parser}
 
+# The names are those of Ollama v0.40.21, model/renderers/renderer.go, rendererForName. A renderer takes the
+# messages, the tools of the request and whether thinking is on, and returns the prompt
+RENDERERS = {"qwen3.5": render_qwen35}
+
 # Ollama v0.40.21, create/metadata.go, parserNameForIdentifier. The first match wins. The name poolside-v1
 # is missing, because it needs the chat template
 _FAMILY_PARSERS = tuple((re.compile(pattern), name) for pattern, name in (
@@ -446,11 +452,10 @@ _FAMILY_PARSERS = tuple((re.compile(pattern), name) for pattern, name in (
 ))
 
 
-def parser_name_for_config(config):
-    """The parser name for the config.json of a Hugging Face model, or "" (Ollama v0.40.21,
-    create/metadata.go, parserNameForConfig)."""
+def _family(config):
+    """(identifier, parser name) of the first match in the config.json of a Hugging Face model, or ("", "")."""
     if not isinstance(config, dict):
-        return ""
+        return "", ""
     llm_config = config.get("llm_config")
     architectures = config.get("architectures")
     identifiers = [*(architectures if isinstance(architectures, list) else []), config.get("model_type"),
@@ -458,8 +463,14 @@ def parser_name_for_config(config):
     for identifier in identifiers:
         for pattern, name in _FAMILY_PARSERS:
             if isinstance(identifier, str) and pattern.search(identifier.lower()):
-                return name
-    return ""
+                return identifier.lower(), name
+    return "", ""
+
+
+def parser_name_for_config(config):
+    """The parser name for the config.json of a Hugging Face model, or "" (Ollama v0.40.21,
+    create/metadata.go, parserNameForConfig)."""
+    return _family(config)[1]
 
 
 def _read_config(model_name):
@@ -477,23 +488,58 @@ def derived_parser_name(model_name):
     return name if name in PARSERS else ""
 
 
-def _declared_parser_name(model_name):
+def _declared_name(model_name, key):
     models = rkllama.config.get_path("models")
     # Without this check, get_property_modelfile logs an error for a missing Modelfile
     if not os.path.isfile(os.path.join(models, model_name, "Modelfile")):
         return ""
-    return get_property_modelfile(model_name, "PARSER", models)
+    return get_property_modelfile(model_name, key, models)
 
 
 def new_answer_parser(model_name, tools, enable_thinking):
     """The parser for one answer, or None without a parser name. As in Ollama, a name without a parser is no
     error (server/routes.go, ChatHandler)."""
-    parser = PARSERS.get(_declared_parser_name(model_name) or derived_parser_name(model_name))
+    parser = PARSERS.get(_declared_name(model_name, "PARSER") or derived_parser_name(model_name))
     return parser(tools, enable_thinking) if parser else None
 
 
+def renderer_name(model_name, chat_template):
+    """The renderer name of the model, or "". ``chat_template()`` returns its chat template (Ollama v0.40.21,
+    create/metadata.go, rendererNameForConfig and qwen35RendererNameFromTemplate). In Ollama, qwen4 and ornith
+    have their own renderers. Without tokenizer/config.json, the PARSER line names the family."""
+    declared = _declared_name(model_name, "RENDERER")
+    if declared:
+        return declared
+    parser = _declared_name(model_name, "PARSER")
+    try:
+        identifier, family = _family(_read_config(model_name))
+    except (OSError, ValueError):
+        identifier, family = "", parser
+    if family != "qwen3.5" or parser in ("qwen4", "ornith") or re.search("qwen4_?exp", identifier):
+        return ""
+    template = chat_template() or ""
+    return "" if "resolved_reasoning_effort" in template and "preserve_thinking" in template else "qwen3.5"
+
+
+def log_renderer_selection(model_name, chat_template):
+    name = renderer_name(model_name, chat_template)
+    if not _declared_name(model_name, "RENDERER"):
+        try:
+            _read_config(model_name)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            logger.warning(f"Model {model_name}: tokenizer/config.json cannot select a renderer, because it cannot be "
+                           f"read: {e}")
+    if name and name not in RENDERERS:
+        logger.warning(f"Model {model_name}: rkllama has no renderer with the name {name!r} of the RENDERER line in "
+                       f"the Modelfile. The chat template is used")
+    else:
+        logger.info(f"Model {model_name}: {f'renderer {name}' if name else 'no renderer, the chat template is used'}")
+
+
 def log_parser_selection(model_name):
-    declared = _declared_parser_name(model_name)
+    declared = _declared_name(model_name, "PARSER")
     if declared and declared not in PARSERS:
         logger.warning(f"Model {model_name}: rkllama has no answer parser with the name {declared!r} of the PARSER "
                        f"line in the Modelfile. The generic parsers are used")
