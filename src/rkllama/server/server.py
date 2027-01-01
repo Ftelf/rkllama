@@ -1776,7 +1776,6 @@ def chat_ollama():
             raise ApiError(400, "images beside the messages need a message with the role user",
                            type="invalid_request_error", param="images")
         last_user['images'] = data['images'] + last_user.get('images', [])
-    # The runtime gives the images to the marks in this order
     images = [image for message in filtered_messages for image in message.get('images', [])]
 
     # Before the join, for a model with a renderer: ``system`` is the default or the field here
