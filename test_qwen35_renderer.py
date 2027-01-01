@@ -3,7 +3,11 @@
 test_qwen35_renderer.jsonl has one chat in each line with the prompt that Ollama v0.40.21 writes for it:
 server/prompt.go, chatPrompt, for a model with the renderer qwen3.5. A small Go test in the package server read
 the chats and wrote the prompts. It put the arguments of the tool calls into the messages as json.Number, so their
-numbers keep the form of the client. {END} is the fixed text after the tools, which one of the prompts has in full."""
+numbers keep the form of the client. {END} is the fixed text after the tools, which one of the prompts has in full.
+The n in a mark [img-n] is the number of the image in the chat, from 0. Ollama v0.40.26 gives the images to the model
+in the order of these marks (llm/llama_server.go, Completion), so the tests take the order from the prompt.
+``template`` is the prompt of the same function for a model without a renderer and with the Go template
+{{ range .Messages }}<{{ .Role }}>{{ .Content }}{{ end }}. test_image_marks.py compares it."""
 import copy
 import json
 import logging
@@ -17,6 +21,7 @@ from test_answer_parser import MODEL as PARSER_MODEL, QWEN35, QWEN4, parsers, sm
 from test_chat_message_content import CALL, CHAT, GENERATE, IMAGE, V1, ask, texts
 from test_create_validates_before_writing import _create
 from test_empty_prompt import MODEL
+from test_image_marks import GENERATED, check, check_ollama, image, message
 from test_model_path_containment import MODELFILE, manager, server, tree
 from test_tokenizer_code import env, write_files
 
@@ -40,8 +45,7 @@ def qwen(ask, tmp_path):
 
 @pytest.mark.parametrize("case", CASES, ids=[case["name"] for case in CASES])
 def test_the_prompt_is_that_of_ollama(qwen, case):
-    expected = re.sub(r"\[img-\d+\]", "<image>", case["prompt"].replace("{END}", END))
-    assert qwen.prompt(CHAT, {key: case[key] for key in ("think", "tools", "messages")})[0] == expected
+    check_ollama(qwen, CHAT, {key: case[key] for key in ("think", "tools", "messages")}, case["prompt"].replace("{END}", END))
 
 
 def test_v1_gives_the_prompt_of_api_chat(qwen):
@@ -61,10 +65,20 @@ def test_the_prompt_of_generate(qwen):
     assert qwen.prompt(GENERATE, {"prompt": "q", "think": True, "raw": True})[0] == "q"
 
 
+@pytest.mark.parametrize("body, _, prompt", GENERATED)
+def test_an_img_of_generate_is_the_place_of_an_image(qwen, body, _, prompt):
+    check_ollama(qwen, GENERATE, {**body, "think": False}, prompt)
+
+
 @pytest.mark.parametrize("text, expected", [("a", " a"), ("", ""), (" a", " a"), ("\n\u3000a", "\n\u3000a"), ("\x1ca", " \x1ca"), ("\ufffda", "\ufffda")])
 def test_a_space_comes_between_the_images_and_a_text(qwen, text, expected):
     message = {**USER, "content": text, "images": ["QUJD", "QUJD"]}
     assert qwen.prompt(CHAT, {"messages": [message]})[0] == turn("user", "<image><image>" + expected) + CLOSED
+
+
+def test_a_space_comes_between_the_images_of_the_field_and_the_first_part(qwen):
+    sent = message("user", [*texts("a [img] b"), image("C")], "AB")
+    check(qwen, V1, {"messages": [sent], "reasoning_effort": "none"}, turn("user", "{B} a {A} b") + turn("user", "{C}") + CLOSED)
 
 
 @pytest.mark.parametrize("message", [{"role": "developer", "content": "a"}, {"role": "assistant", "content": "t</think>a"}])
@@ -95,7 +109,8 @@ def test_each_system_message_stays_at_its_place(qwen, tmp_path, caplog):
         file.write("SYSTEM=D\n")
     assert prompt(CHAT, USER, answer, system("B"), USER) == turn("system", "D") + rest
     assert "Dropped" not in caplog.text
-    assert prompt(CHAT, system("A", images=["QUJD"]), USER) == turn("system", "A") + turn("user", "q") + CLOSED
+    check(qwen, CHAT, {"messages": [message("system", "A [img]", "C"), message("user", "q [img]", "AB")]},
+          turn("system", "A [img]") + turn("user", "{B} q {A}") + CLOSED)
     assert "Dropped 1 images of a chat: the images of system messages are not read" in caplog.text
 
 
@@ -131,7 +146,8 @@ def test_the_format_instruction_is_in_the_last_user_message(qwen):
 def test_the_next_turn_finds_the_prompt_cache_of_this_turn(qwen):
     first = [{"role": "system", "content": "A"}, USER]
     parts = [{"role": "system", "content": texts("A", "B")}, USER]
-    for path, first in ((CHAT, first), (V1, parts)):
+    marks = [{"role": "system", "content": "A"}, {**USER, "content": "a [img]", "images": ["QUFB", "QkJC"]}]
+    for path, first in ((CHAT, first), (CHAT, marks), (V1, parts)):
         second = [*first, {"role": "assistant", "content": "a"}, USER]
         names = [qwen.prompt(path, {"messages": messages})[1] for messages in (first, second)]
         assert [name[-4:] for name in names] == ["_002", "_004"] and names[0][:-4] == names[1][:-4]

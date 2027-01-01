@@ -31,9 +31,10 @@ DEBUG_MODE = rkllama.config.is_debug_mode()
 logger = logging.getLogger("rkllama.server_utils")
 
 # Takes the place of <image> until the chat template is applied, because a text of the client can have the
-# word <image> too. Random, so that no client can write it
-IMAGE_MARK = f"<rkllama-image-{os.urandom(8).hex()}>"
-_MARKS_BEFORE_TEXT = re.compile(rf"\A((?:{IMAGE_MARK})+)(?!{IMAGE_MARK})(?=[^{GO_SPACE}\ufffd])")
+# word <image> too. Random, so that no client can write it. The number is the index of the image in the
+# ``images`` of the endpoint handler
+IMAGE_MARK = f"<rkllama-image-{os.urandom(8).hex()}-%s>"
+IMAGE_MARKS = re.compile(IMAGE_MARK % r"(\d+)")
 
 # The server is a gateway to the worker of the model, so worker_timeout_error has 504 and not 500, the
 # status of a failed worker
@@ -532,10 +533,47 @@ def split_texts(messages):
     return split
 
 
-def space_after_marks(messages):
-    """``messages`` with a space between the images and the text, except before white space and U+FFFD
-    (Ollama model/renderers/image_tags.go, renderContentWithImageTags)."""
-    return [{**message, "content": _MARKS_BEFORE_TEXT.sub(r"\1 ", message.get("content") or "")} for message in messages]
+def place_marks(content, marks, has_renderer):
+    """``content`` with the ``marks`` of its images.
+
+    ``content`` is a text or a list of parts. A None in the list is the place of one of the last marks. Of the
+    marks before them, the n-th is at the n-th [img] of the first part, and the others are in front of it (Ollama
+    server/prompt.go, imageTaggedMessages). With a renderer, a space comes between those in front and the text,
+    except before white space and U+FFFD (model/renderers/image_tags.go, renderContentWithImageTags)."""
+    parts = list(content) if isinstance(content, list) else [content]
+    first = parts[0] or ""
+    own = len(marks) - parts.count(None)
+    placed = min(own, first.count("[img]"))
+    in_front = "".join(marks[placed:own])
+    if has_renderer and in_front and first and first[0] not in GO_SPACE + "\ufffd":
+        in_front += " "
+    of_parts = iter(marks[own:])
+    parts = [next(of_parts) if part is None else part for part in parts]
+    start, *after_img = parts[0].split("[img]", placed)
+    parts[0] = in_front + start + "".join(mark + text for mark, text in zip(marks, after_img))
+    return parts if isinstance(content, list) else parts[0]
+
+
+def images_in_prompt_order(prompt, images):
+    """(``prompt`` with <image> in place of each mark, ``images`` in the order of the marks). This is not the
+    order of the request if place_marks puts a later image in front of an [img], or if the template moves a
+    message (Ollama v0.40.26, llm/llama_server.go, Completion). If a mark is missing or there twice, the number
+    of <image> is not that of the images, and image_prompt_tokens refuses the prompt."""
+    order = [int(number) for number in IMAGE_MARKS.findall(prompt)]
+    found = sorted(order)
+    if found == list(range(len(images))):
+        images = [images[number] for number in order]
+    else:
+        missing = sorted(set(range(len(images))) - set(order))
+        repeated = sorted({number for number, following in zip(found, found[1:]) if number == following})
+        logger.warning(f"Images without a place in the final prompt: {missing}, images with more than one place: "
+                       f"{repeated} (the first image is 0)")
+        # No <image> of the client may take the place of a missing mark. The space keeps the texts beside a
+        # removed text from becoming a new <image>
+        prompt = prompt.replace("<image>", " ")
+        if len(order) == len(images):
+            prompt = IMAGE_MARKS.sub(" ", prompt, count=1)
+    return IMAGE_MARKS.sub("<image>", prompt), images
 
 
 def join_neighbours(messages):
@@ -560,8 +598,8 @@ def render_chat(render, messages):
         joined = join_neighbours(messages)
         if not is_template_refusal(e) or len(joined) == len(messages):
             raise
-        logger.debug(f"The chat template refused the messages ({e}). Neighbour messages of one role are joined"
-                     .replace(IMAGE_MARK, "<image>"))
+        logger.debug(IMAGE_MARKS.sub("<image>", f"The chat template refused the messages ({e}). Neighbour messages "
+                                                "of one role are joined"))
     return render(joined)
 
 
@@ -753,14 +791,14 @@ class EndpointHandler:
         except Exception as e:
             if not is_template_refusal(e):
                 raise
-            message = f"The chat template of model '{model_name}' refused the request: {e}".replace(IMAGE_MARK, "<image>")
+            message = IMAGE_MARKS.sub("<image>", f"The chat template of model '{model_name}' refused the request: {e}")
             logger.error(message)
             raise ApiError(500, message) from e
 
     @staticmethod
     def prepare_prompt(model_name, messages, system="", tools=None, enable_thinking=False, images= None, chat=None):
         """Returns (token ids, name of the prompt cache file, rendered text). The token ids are None with
-        images, and the rendered text has <image> in place of each IMAGE_MARK. For ``chat`` see
+        images, and the rendered text still has the marks for images_in_prompt_order. For ``chat`` see
         ChatEndpointHandler.handle_request. Raises ApiError 400 for a tool or a message that the renderer cannot
         write, and ApiError 500 as chat_template_prompt."""
 
@@ -775,18 +813,11 @@ class EndpointHandler:
                 others = iter(messages)
                 ordered = [message if message["role"] == "system" else next(others) for message in chat]
             try:
-                final_prompt = renderer(space_after_marks(split_texts(ordered)), tools, bool(enable_thinking))
+                final_prompt = renderer(split_texts(ordered), tools, bool(enable_thinking))
             except ChatTypeError as e:
                 logger.error(f"Rejected request for model {model_name}: {clean(e)}")
                 raise ApiError(400, str(e), type="invalid_request_error", param=e.param) from e
-        if images:
-            # If the template left out a mark, no <image> of the client may take its place. Without them, the
-            # number is wrong and image_prompt_tokens refuses the prompt. The space keeps the texts beside a
-            # removed <image> from becoming a new <image>
-            if final_prompt.count(IMAGE_MARK) != len(images):
-                final_prompt = final_prompt.replace("<image>", " ")
-            final_prompt = final_prompt.replace(IMAGE_MARK, "<image>")
-        logger.debug(f"Chat Template generated:\n{final_prompt}")
+        logger.debug(IMAGE_MARKS.sub("<image>", f"Chat Template generated:\n{final_prompt}"))
 
         tokenized = None if images else tokenizer(
             final_prompt,
@@ -830,22 +861,6 @@ class EndpointHandler:
         text = prompt.replace("<image>", options.get("img_start", "") + options.get("img_end", ""))
         tokenizer = EndpointHandler.get_tokenizer(model_name)
         return len(tokenizer(text, add_special_tokens=False)["input_ids"]) + marks * n_image_tokens
-
-    @staticmethod
-    def add_image_marks(messages):
-        """``messages`` with one IMAGE_MARK for each image: in the place of a None in a ``content`` that is a
-        list, and the others in front of the text (Ollama server/prompt.go, imageTaggedMessages)."""
-        marked = []
-        for message in messages:
-            if message.get("images"):
-                content = message["content"]
-                parts = content if isinstance(content, list) else [content]
-                in_front = IMAGE_MARK * (len(message["images"]) - parts.count(None))
-                parts = [IMAGE_MARK if part is None else part for part in parts]
-                parts[0] = in_front + parts[0]
-                message = {**message, "content": parts if isinstance(content, list) else parts[0]}
-            marked.append(message)
-        return marked
 
     @staticmethod
     def get_tokenizer(model_name):
@@ -930,7 +945,7 @@ class EndpointHandler:
                 parts.append(f"{role}:{content}")
 
         # IMAGE_MARK is different after each server start
-        base_string = "|".join(parts).replace(IMAGE_MARK, "<image>")
+        base_string = IMAGE_MARKS.sub("<image>", "|".join(parts))
 
         digest = hashlib.sha256(base_string.encode("utf-8")).digest()
 
@@ -1074,7 +1089,15 @@ class ChatEndpointHandler(EndpointHandler):
             trace.set_outcome(FINISHED)
             return jsonify(ollama_empty_answer(model_name, "load", is_chat=True)), 200
 
-        messages = cls.add_image_marks(messages)
+        if images:
+            has_renderer = cls.renderer(model_name) is not None
+            marks, marked = iter([IMAGE_MARK % number for number in range(len(images))]), []
+            for message in messages:
+                if message.get("images"):
+                    own = [next(marks) for _ in message["images"]]
+                    message = {**message, "content": place_marks(message["content"], own, has_renderer)}
+                marked.append(message)
+            messages = marked
         if format_spec:
             format_instruction = create_format_instruction(format_spec)
             if format_instruction:
@@ -1094,6 +1117,7 @@ class ChatEndpointHandler(EndpointHandler):
             # document, so it is not cut to the JSON in it
             enable_thinking, format_spec = False, None
         if images:
+            prompt_text, images = images_in_prompt_order(prompt_text, images)
             # The runtime gets a prompt with images as text
             final_prompt = prompt_text
             prompt_tokens = cls.image_prompt_tokens(model_name, prompt_text, images, options, "messages")
@@ -1390,7 +1414,11 @@ class GenerateEndpointHandler(EndpointHandler):
             trace.set_outcome(FINISHED)
             return jsonify(ollama_empty_answer(model_name, "load")), 200
 
-        messages = [{"role": "user", "content": IMAGE_MARK * len(images or []) + prompt}]
+        content = prompt
+        if images and not raw:
+            content = place_marks(prompt, [IMAGE_MARK % number for number in range(len(images))],
+                                  cls.renderer(model_name) is not None)
+        messages = [{"role": "user", "content": content}]
 
         if DEBUG_MODE:
             logger.debug(f"GenerateEndpointHandler: processing request for {model_name}")
@@ -1408,6 +1436,8 @@ class GenerateEndpointHandler(EndpointHandler):
             final_prompt, prompt_text = None if images else cls.raw_prompt_tokens(model_name, prompt), prompt
         else:
             final_prompt, _, prompt_text = cls.prepare_prompt(model_name=model_name, messages=messages, system=system,enable_thinking=enable_thinking, images=images)
+            if images:
+                prompt_text, images = images_in_prompt_order(prompt_text, images)
         if images:
             # The runtime gets a prompt with images as text
             final_prompt = prompt_text
