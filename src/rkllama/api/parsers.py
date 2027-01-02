@@ -74,7 +74,7 @@ class Qwen3CoderParser:
 
 
 class Qwen35Parser:
-    """Ollama v0.40.21, model/parsers/qwen35.go, Qwen35Parser, without the argument done: the last piece of
+    """Ollama v0.40.26, model/parsers/qwen35.go, Qwen35Parser, without the argument done: the last piece of
     a run in Ollama has no text, and then the parser returns nothing."""
 
     def __init__(self, tools=None, thinking=False):
@@ -146,7 +146,7 @@ _SPACE_ESCAPES = str.maketrans({"\t": "&#x9;", "\n": "&#xA;", "\r": "&#xD;"})
 
 
 def _to_xml(text):
-    """The text of a call as XML (Ollama v0.40.21, model/parsers/qwen3coder.go, transformToXML). The names
+    """The text of a call as XML (Ollama v0.40.26, model/parsers/qwen3coder.go, transformToXML). The names
     of all tags change, also of those inside a parameter value."""
     def named(match):
         name = _NOT_XML.sub("\ufffd", match[2]).translate(_TEXT_ESCAPES).translate(_SPACE_ESCAPES)
@@ -174,7 +174,7 @@ def _to_xml(text):
 
 
 def _parse_call(text, tools):
-    """(name, arguments) of the text between the <tool_call> tags (Ollama v0.40.21,
+    """(name, arguments) of the text between the <tool_call> tags (Ollama v0.40.26,
     model/parsers/qwen3coder.go, parseToolCall). As in Go's xml.Unmarshal, only the first element counts,
     and nothing after it is read."""
     reader = XMLPullParser(("start", "end"))
@@ -279,7 +279,7 @@ def _json_map(value):
 
 
 def _find_map(name, value):
-    """(found, arguments) in a parsed object (Ollama v0.40.21, tools/tools.go, findArguments, findObject).
+    """(found, arguments) in a parsed object (Ollama v0.40.26, tools/tools.go, findArguments, findObject).
     An object with the key ``name`` ends the search, also without usable arguments."""
     waiting = [value]
     while waiting:
@@ -298,7 +298,7 @@ def _find_map(name, value):
 def _find_arguments(name, text):
     """(arguments, position of the closing brace) of the first JSON object in the text, or (None, 0). The
     arguments are None if their place in the object holds nothing usable. An object without a place for
-    arguments counts as the arguments (Ollama v0.40.21, tools/tools.go, findArguments)."""
+    arguments counts as the arguments (Ollama v0.40.26, tools/tools.go, findArguments)."""
     start, depth = None, 0
     for position, brace in _braces(text):
         if brace == "{":
@@ -316,13 +316,12 @@ def _find_arguments(name, text):
 
 
 class ToolParser:
-    """Ollama v0.40.21, tools/tools.go, Parser. With the tag "{", a later call can go out as content, as
+    """Ollama v0.40.26, tools/tools.go, Parser. With the tag "{", a later call can go out as content, as
     in Ollama: the closing brace of the call before it stays in ``acc`` and counts in _closed. So the search
     ends at the inner brace of the later call if its last two braces come in two pieces.
 
     These results differ from Ollama. A large whole number keeps its digits, Ollama reads a float. If the
-    answer starts with a text and a "{" in one piece, Ollama sends the text from the "{" twice. If a piece
-    has content and a complete call, Ollama loses the call (server/routes.go, ChatHandler). If the object
+    answer starts with a text and a "{" in one piece, Ollama sends the text from the "{" twice. If the object
     after white space closes in the same piece, Ollama loses the white space."""
 
     def __init__(self, tools, tag):
@@ -395,7 +394,7 @@ class ToolParser:
 
 
 class GenericParser:
-    """The thinking parser and the tool parser for a model without a parser name (Ollama v0.40.21,
+    """The thinking parser and the tool parser for a model without a parser name (Ollama v0.40.26,
     server/routes.go, ChatHandler). ``template`` is the chat template. Ollama reads the tag of a call from
     its Go template (tools/template.go, parseTag)."""
 
@@ -423,11 +422,11 @@ class GenericParser:
         return self.call_parser.unsent(before) if self.call_parser else _held(before)
 
 
-# The names are those of Ollama v0.40.21, model/parsers/parsers.go, ParserForName. A parser takes the tools
+# The names are those of Ollama v0.40.26, model/parsers/parsers.go, ParserForName. A parser takes the tools
 # of the request and whether thinking is on. It has the methods add, finish and unsent of Qwen35Parser
 PARSERS = {"qwen3.5": Qwen35Parser, "qwen4": Qwen35Parser, "ornith": Qwen35Parser}
 
-# The names are those of Ollama v0.40.21, model/renderers/renderer.go, rendererForName. A renderer takes the
+# The names are those of Ollama v0.40.26, model/renderers/renderer.go, rendererForName. A renderer takes the
 # messages, the tools of the request and whether thinking is on, and returns the prompt
 RENDERERS = {"qwen3.5": render_qwen35}
 
@@ -504,7 +503,7 @@ def new_answer_parser(model_name, tools, enable_thinking):
 
 
 def renderer_name(model_name, chat_template):
-    """The renderer name of the model, or "". ``chat_template()`` returns its chat template (Ollama v0.40.21,
+    """The renderer name of the model, or "". ``chat_template()`` returns its chat template (Ollama v0.40.26,
     create/metadata.go, rendererNameForConfig and qwen35RendererNameFromTemplate). In Ollama, qwen4 and ornith
     have their own renderers. Without tokenizer/config.json, the PARSER line names the family."""
     declared = _declared_name(model_name, "RENDERER")

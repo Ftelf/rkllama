@@ -1,4 +1,4 @@
-"""The types of the tools and of the assistant messages in a request (Ollama v0.40.21, api/types.go). As in Go,
+"""The types of the tools and of the assistant messages in a request (Ollama v0.40.26, api/types.go). As in Go,
 null gives the empty value."""
 from typing import Annotated, Any, Dict, List, Optional, TypeVar
 

@@ -1,4 +1,4 @@
-"""The prompt of Qwen3.5 (Ollama v0.40.21, model/renderers/qwen35.go, the variant qwen35RendererDefault)."""
+"""The prompt of Qwen3.5 (Ollama v0.40.26, model/renderers/qwen35.go, the variant qwen35RendererDefault)."""
 import json
 from decimal import Decimal
 
@@ -102,8 +102,8 @@ def _reasoning(content, thinking, with_block):
 
 
 def _call(function):
-    """1000000 and 2.0 stay as they are. In Ollama v0.40.21 (model/renderers/qwen3coder.go,
-    formatToolCallArgument), they become 1e+06 and 2."""
+    """Python reads the numbers, so 1.50 becomes 1.5, 1e3 becomes 1000.0 and 0.00001 becomes 1e-05. Ollama
+    keeps the form of the client (internal/toolargs/source.go, RenderValues)."""
     parameters = "".join(
         f"<parameter={name}>\n{value if isinstance(value, str) else _json(value, (',', ':'))}\n</parameter>\n"
         for name, value in function.arguments.items())

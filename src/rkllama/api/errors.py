@@ -7,7 +7,7 @@ protocol of the request:
 - OpenAI: openapi.yaml, ``ErrorResponse`` and ``Error``
 
 A started stream reports an error of its run as a line, not as an ApiError (Ollama
-docs/api/errors.mdx, "Errors that occur while streaming").
+docs/api/errors.mdx, "Streaming errors").
 
 The module imports nothing from Flask or the package, so a test can load it by path without the
 native Rockchip libraries.

@@ -1,6 +1,6 @@
 """A chat template can refuse messages with raise_exception.
 
-If it refuses the system role, the system prompt goes in front of the next message (llama.cpp b12973,
+If it refuses the system role, the system prompt goes in front of the next message (llama.cpp b13665,
 common/chat.cpp, system_message_not_supported). After any other refusal, the template gets the messages
 once more with the neighbours of one role as one message. If it refuses them too, the answer is a 500 with
 the text of the template (Ollama server/routes.go, ChatHandler).

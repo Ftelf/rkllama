@@ -118,7 +118,7 @@ Ollama converts a schema to a grammar, a set of rules that forces the output of 
 
 All other keywords can have any value. A `required` that is not a list has no effect, and of a list only the texts count.
 
-Known differences from Ollama v0.40.21:
+Known differences from Ollama v0.40.26:
 
 - The text of the 400 is that of rkllama. Ollama answers with the text of llama.cpp.
 - rkllama accepts these schemas, and Ollama refuses them:
@@ -393,7 +393,7 @@ If the download failed, send the request again. If `tokenizer.json` is missing, 
 
 This section is about `.rkllm` models. llama-server parses the answer of a `.gguf` model.
 
-As in Ollama, a model can have a parser for its family. This parser separates the thinking, the content and the tool calls. A model without one uses the generic code, a port of the generic code of Ollama (see "Thinking" and "Tool calls of a model without a parser"). rkllama has the parser `qwen3.5`, also under the names `qwen4` and `ornith`, as in Ollama. It gives the same result as the parser of Ollama v0.40.21 (`model/parsers/qwen35.go` and `model/parsers/qwen3coder.go`). The other parsers of Ollama are missing, see "Parsers that rkllama does not have".
+As in Ollama, a model can have a parser for its family. This parser separates the thinking, the content and the tool calls. A model without one uses the generic code, a port of the generic code of Ollama (see "Thinking" and "Tool calls of a model without a parser"). rkllama has the parser `qwen3.5`, also under the names `qwen4` and `ornith`, as in Ollama. It gives the same result as the parser of Ollama v0.40.26 (`model/parsers/qwen35.go` and `model/parsers/qwen3coder.go`), except for the differences below. The other parsers of Ollama are missing, see "Parsers that rkllama does not have".
 
 **How rkllama selects the parser**
 
@@ -417,26 +417,28 @@ All texts of this documentation about the parser `qwen3.5` are also true for the
 **Differences from Ollama**
 
 - For broken XML, the error text is that of the XML parser of Python, not of Go.
-- A `number` parameter with the text `nan`, `inf`, a hexadecimal number or a number with `_` stays a text. For example, Ollama reads `1_000` as 1000.
-- A `number` parameter with a whole number outside 64 bits, for example `1e30`, keeps its value. Ollama converts it to an integer of 64 bits, and the result depends on the platform. A large whole number inside an `array` or an `object` keeps all its digits too. Ollama reads it as a float of 64 bits, so `12345678901234567890` becomes `12345678901234567000`.
+- A closed call that cannot be parsed is also an error if the request has no `tools`. Ollama then returns the call as text, as the model wrote it. See [issue #577](https://github.com/Ftelf/rkllama/issues/577).
+- A large whole number in a `number` parameter can lose its last digits: `9007199254740993` becomes `9007199254740992`. Ollama keeps a whole number of 64 bits. See [issue #580](https://github.com/Ftelf/rkllama/issues/580).
+- A whole number outside 64 bits in a `number` parameter has the same value as in Ollama, but it can be written differently. For `12345678901234567890`, rkllama writes `12345678901234567168` and Ollama `12345678901234567000`. For `1e30`, rkllama writes all digits and Ollama `1e+30`.
+- A `number` parameter with a hexadecimal number or a number with `_` stays a text. Ollama reads `0x1p4` as 16 and `1_000` as 1000.
+- A large whole number inside an `array` or an `object` keeps all its digits. Ollama reads it as a float of 64 bits, so `12345678901234567890` becomes `12345678901234567000`.
 - A client that closes a stream while the parser holds text, for example during a long tool call: Ollama stops the run at once. rkllama notices it at the next line that it sends, so the run can continue until then.
 - If the last message of the request is from the assistant, Ollama continues this message. rkllama does this only for a model with a renderer, see "Prompt of Qwen3.5 (renderer)". For any other model it starts a new answer, so the parser also expects thinking there.
 
 **Tool calls of a model without a parser**
 
-rkllama finds these calls by the rules of Ollama v0.40.21 (`tools/tools.go`; `server/routes.go`, `ChatHandler`). `tools.md`, "Models without an Answer Parser", has the rules. As in Ollama, if rkllama uses the form without a tag, a later call goes out as text if its own last two braces come in two tokens. These points are different:
+rkllama finds these calls by the rules of Ollama v0.40.26 (`tools/tools.go`; `server/routes.go`, `ChatHandler`). `tools.md`, "Models without an Answer Parser", has the rules. As in Ollama, if rkllama uses the form without a tag, a later call goes out as text if its own last two braces come in two tokens. These points are different:
 
 - Ollama reads the tag of a call from its own template (`tools/template.go`). rkllama has no such template, so it searches the chat template of the model for `<function=` and `<tool_call>`. For a model with another tag, for example `[TOOL_CALLS]` of Mistral, `<|tool_call|>` of Granite 3.3 and `functools` of Phi-4-mini, rkllama uses the form without a tag. So its calls are text, unless the answer starts with the JSON object. Calls of Hermes 3 work if the chat template that rkllama loads has the tag.
 - If the chat template has `<function=`, for example that of Granite 4.2, rkllama reads the calls as the parser `qwen3-coder` of Ollama does. In Ollama, only the Modelfile selects this parser. A closed call that cannot be parsed is an error, and the text after a call is content.
 - If an answer without a tag starts with a text, and the first `{` comes in the same piece, Ollama sends the text from the `{` twice. rkllama sends it once.
-- If one piece has both text and a complete call, Ollama can lose the call. rkllama sends both.
 - If the thinking ends and a tag starts in the same piece, Ollama sends the start of the tag as text. rkllama holds it.
 - If the object without a tag closes in the same piece as the white space before it, Ollama loses this white space. rkllama sends it if the object is no call.
 - A large whole number in the arguments keeps all its digits. Ollama reads it as a float of 64 bits.
 
 **Parsers that rkllama does not have**
 
-Ollama v0.40.21 has 34 parser names (`model/parsers/parsers.go`, `ParserForName`, and `model/parsers/inkling2.go`). A model of a family in this table uses the generic code. "Selected by Ollama" says if Ollama derives the name when it imports a Hugging Face model (`create/metadata.go`, `parserNameForIdentifier`). If not, a Modelfile or a published model names it.
+Ollama v0.40.26 has 38 parser names (`model/parsers/parsers.go`, `ParserForName`, and `model/parsers/inkling2.go`). A model of a family in this table uses the generic code, except for `molmoweb2`. "Selected by Ollama" says if Ollama derives the name when it imports a Hugging Face model (`create/metadata.go`, `parserNameForIdentifier`). If not, a Modelfile or a published model names it.
 
 | Parser | Selected by Ollama | Effect in rkllama | Why it is missing |
 |---|---|---|---|
@@ -445,15 +447,19 @@ Ollama v0.40.21 has 34 parser names (`model/parsers/parsers.go`, `ParserForName`
 | `qwen3` | Yes, also for Qwen3-VL and Qwen3-Coder | Qwen3 has its thinking in `thinking`. The parser of Ollama leaves it in the content | On purpose. The published `qwen3` models of Ollama have no parser and use the generic code too |
 | `qwen3-thinking` | No | The thinking is in `thinking`, as in Ollama. If the model writes a call without `</think>` before it, the call stays in the thinking. Ollama sends it as a call. If the chat template always opens the thinking, as that of Qwen3-4B-Thinking-2507, the thinking is in the content when thinking is off | On purpose, as `qwen3` |
 | `deepseek3` | Yes | The tool calls of DeepSeek V3 are text in the content. DeepSeek-OCR has no tool calls, so nothing changes. DeepSeek-R1-Distill has no parser in Ollama either | RKLLM does not support DeepSeek V3 |
+| `deepseek-v41` | Yes | The tool calls of DeepSeek V4.1 are text in the content | RKLLM does not support DeepSeek V4.1 |
 | `functiongemma`, `lfm2`, `lfm2-thinking` | No | The tool calls are text in the content. With thinking off, the thinking of `lfm2-thinking` is too | No `.rkllm` model is known |
 | `qwen3-coder` | No | The same calls, because the chat template has `<function=` | No `.rkllm` model is known |
 | `lfm3`, `lfm3-omni`, `lfm3-audio`, `nemotron-3-nano`, `nemotron-3.5-nano` | Yes, but not `nemotron-3.5-nano` | As `qwen3-coder`, if the chat template has `<function=`. For `lfm3` and the two `nemotron` names, a call without `</think>` before it stays in the thinking. Ollama sends it as a call | RKLLM does not support the family |
-| `glm-4.7`, `glm-ocr`, `flint`, `laguna`, `poolside-v1` | Yes, but not `glm-ocr`. `poolside-v1` depends on the chat template, so rkllama does not derive it | The tool calls are text in the content. If the chat template has `<tool_call>` and the call after it is not JSON, the call is not sent, and only the server log says so | RKLLM does not support the family |
+| `glm-4.7`, `glm-ocr`, `flint`, `laguna`, `poolside-v1` | Yes, but not `glm-ocr`. `poolside-v1` depends on the chat template, so rkllama does not derive it | The tool calls are text in the content. If the chat template has `<tool_call>` and the call after it is not JSON, the call is not sent, and only the server log says so. If an argument is a JSON object, rkllama can send the call with this object as all its arguments | RKLLM does not support the family |
+| `glm-5.3` | Yes | The chat template has `<tool_call>`, but the call after it is not JSON. So the call is not sent, and only the server log says so. If an argument is a JSON object, rkllama sends the call with this object as all its arguments. With thinking off, the thinking is in the content. Ollama sends it as thinking | RKLLM does not support the family |
 | `ripple` | Yes | Calls work, because they have the JSON form | RKLLM does not support the family |
 | `cohere`, `glimmer`, `inkling2` | Yes, but not `inkling2` | The thinking and the tool calls are text in the content | RKLLM does not support the family |
+| `nemochonk` (Mistral 5) | Yes | The thinking and the tool calls are text in the content | RKLLM does not support the family |
 | `ministral`, `olmo3`, `cogito` | No | The tool calls are text in the content | RKLLM does not support the family |
 | `olmo3-think` | No | The thinking is in the content. The parser of Ollama does not read tool calls | RKLLM does not support the family |
 | `harmony` (gpt-oss) | For a GGUF model, by its template (`server/routes.go`, `shouldUseHarmony`) | The thinking and the tool calls are text in the content. For a `.gguf` model, llama-server parses the answer | RKLLM does not support the family |
+| `molmoweb2` | No | The `config.json` of MolmoWeb2 names Qwen3.5, so rkllama derives the parser and the renderer `qwen3.5`, as Ollama does on import. A call is then not in the content, and a call that cannot be parsed is an error (see [issue #577](https://github.com/Ftelf/rkllama/issues/577)). With the parser `molmoweb2`, Ollama sends the text unchanged, with the browser actions of the model in it | Not done yet |
 | `passthrough` | No | The generic code runs. Ollama sends the text unchanged | No model needs it |
 
 "RKLLM does not support" refers to the list of models in the Rockchip RKLLM SDK 1.3.1.
@@ -462,7 +468,7 @@ Ollama v0.40.21 has 34 parser names (`model/parsers/parsers.go`, `ParserForName`
 
 This section is about `.rkllm` models. llama-server writes the prompt of a `.gguf` model.
 
-As in Ollama, a model can have a renderer for its family. The renderer writes the prompt of a chat or generate request in place of the chat template of the model maker. rkllama has the renderer `qwen3.5`. It writes the same prompt as the renderer of Ollama v0.40.21 (`model/renderers/qwen35.go`), except for the differences below. All other models use their chat template. A `raw` request uses neither.
+As in Ollama, a model can have a renderer for its family. The renderer writes the prompt of a chat or generate request in place of the chat template of the model maker. rkllama has the renderer `qwen3.5`. It writes the same prompt as the renderer of Ollama v0.40.26 (`model/renderers/qwen35.go`), except for the differences below. All other models use their chat template. A `raw` request uses neither.
 
 **How rkllama selects the renderer**
 
@@ -483,10 +489,10 @@ With the renderer, a change of `tokenizer/chat_template.jinja` has no effect on 
 - A tool, a tool call or a `thinking` with a wrong type answers **HTTP 400** with the name of the field, for example `tools.0.function.name: Input should be a valid string`. The rules are the types of Ollama. The model is loaded then. rkllama does not check these fields for a model without a renderer.
 - A tool or a tool call with a too deep nesting, or with a number that is `NaN` or too large for 64 bits (`1e999`), answers **HTTP 400** too: `tools: the nesting is too deep` or `tools: a number is NaN or too large`, with `tool_calls` in place of `tools` for a call.
 
-**Differences from Ollama v0.40.21**
+**Differences from Ollama v0.40.26**
 
-- A number in the arguments of an earlier tool call keeps the form of the client, for example `1000000` and `2.0`. Ollama v0.40.21 writes `1e+06` and `2`. Ollama does the same as rkllama from v0.40.23 on.
-- Python reads the numbers, so some forms change: `1.50` becomes `1.5`, `1e3` becomes `1000.0`, and `0.00001` becomes `1e-05`. The last one is also true for a number in `enum`, `items` and `$defs` of a tool, where Ollama writes `0.00001`.
+- A number in the arguments of an earlier tool call can get another form, because Python reads it: `1.50` becomes `1.5`, `1e3` becomes `1000.0`, and `0.00001` becomes `1e-05`. Ollama keeps the form of the client. See [issue #581](https://github.com/Ftelf/rkllama/issues/581).
+- The same change of the form occurs in the keys of a tool schema that rkllama does not know by name, for example `minimum`, `multipleOf` and `default`. Ollama keeps the form of the client there too. In `enum`, `items` and `$defs`, `0.00001` becomes `1e-05`, and Ollama writes `0.00001`. `-0.0` becomes `0` there, and Ollama writes `-0`. [Issue #581](https://github.com/Ftelf/rkllama/issues/581) includes both.
 - If the last message is from the assistant and has no text, and thinking is on, the answer is content. The parser of Ollama puts the whole answer into the thinking, although the prompt has already closed the thinking.
 - An unknown name in `RENDERER=` gives a warning and the chat template. Ollama answers with an error.
 - Images: rkllama drops those of `system` messages, so a message with only images is an empty turn. Ollama writes the mark of the image there. For the differences of `[img]` and `[img-0]` in a text, see "Place of an image in a chat".
@@ -532,7 +538,7 @@ rkllama reads the answer from the model folder. It sends no request to Hugging F
 
 ## Fields of the embed routes
 
-For an rkllm model, each embed route reads one text field, as in Ollama v0.40.21 (`server/routes.go`, `EmbedHandler` and `EmbeddingsHandler`; `middleware/openai.go`, `EmbeddingsMiddleware`). It ignores the text field of the other routes. For a `.gguf` model, see "Generate and embed with .gguf models".
+For an rkllm model, each embed route reads one text field, as in Ollama v0.40.26 (`server/routes.go`, `EmbedHandler` and `EmbeddingsHandler`; `middleware/openai.go`, `EmbeddingsMiddleware`). It ignores the text field of the other routes. For a `.gguf` model, see "Generate and embed with .gguf models".
 
 | Route | Reads | Answers | Without text |
 |---|---|---|---|
@@ -581,7 +587,7 @@ For an `.rkllm` model, `/api/embed`, `/api/embeddings` and `/v1/embeddings` foll
 
 ## Token ids as input
 
-The OpenAI API accepts token ids (a list of integers, or a list of such lists) as `input` on `/v1/embeddings` and as `prompt` on `/v1/completions`. Ollama v0.40.21 does not accept them (`server/routes.go`, `EmbedHandler`; `openai/openai.go`, `CompletionRequest`), and rkllama follows Ollama for rkllm models:
+The OpenAI API accepts token ids (a list of integers, or a list of such lists) as `input` on `/v1/embeddings` and as `prompt` on `/v1/completions`. Ollama v0.40.26 does not accept them (`server/routes.go`, `EmbedHandler`; `openai/openai.go`, `CompletionRequest`), and rkllama follows Ollama for rkllm models:
 
 - `/v1/embeddings` and `/api/embed`: `input` is a text or a list of texts. Any other type answers **HTTP 400** `invalid input type` before the model loads. Ollama also accepts objects with `text`, `image` or `audio` in `input`. rkllama does not.
 - `/api/embeddings`: `prompt` is one text. Any other type, also a list of texts, answers **HTTP 400** `prompt must be a string` before the model loads. For a request without text, see "Fields of the embed routes".
@@ -632,7 +638,7 @@ For an `.rkllm` model, rkllama checks the numbers in `options` before the model 
 - `null` counts as not sent. An unknown option is ignored.
 - `seed` (`options.seed` on `/api`, `seed` on `/v1`) has no effect, because RKLLM 1.3.1 has no seed (`rkllm.h`, `RKLLMSamplingParam`). Ollama repeats an answer with the same `seed` (`docs/api.md`, "Request (Reproducible outputs)"). With `temperature` 0, three runs of one prompt gave the same answer on RK3588.
 - A number that is too large, such as `1e999`, answers **HTTP 400** `option "<name>" must be a finite number`. An `options` field that is not an object or `null` answers **HTTP 400** `options must be an object`.
-- On `/v1/chat/completions` and `/v1/completions`, the fields `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty` and `max_tokens` follow the same rules, but a wrong type answers **HTTP 400**. `max_tokens` must be an integer of 64 bits, so `12.0` and a larger integer are a wrong type. `/v1/chat/completions` also reads `max_completion_tokens`. If both limits have a value, `max_completion_tokens` counts. `/v1/embeddings` also reads `options`, as an extension of rkllama, and a wrong type there answers **HTTP 400** too.
+- On `/v1/chat/completions` and `/v1/completions`, the fields `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty` and `max_tokens` follow the same rules, but a wrong type answers **HTTP 400**. `max_tokens` must be an integer of 64 bits, so `12.0` and a larger integer are a wrong type. `/v1/chat/completions` also reads `max_completion_tokens`. If both limits have a value, `max_completion_tokens` counts, also if it is 0 or less. Ollama reads it only if it is above 0. See [issue #579](https://github.com/Ftelf/rkllama/issues/579). `/v1/embeddings` also reads `options`, as an extension of rkllama, and a wrong type there answers **HTTP 400** too.
 - Unlike Ollama, a request with a wrong number and a missing model gets the error of the number, not a 404.
 
 The values of a Modelfile are always text, so quotes are allowed there. The next section has the rule for wrong values. For the options of a `.gguf` model, see "Generate and embed with .gguf models".
@@ -651,7 +657,7 @@ For an `.rkllm` model, a chat, generate or embed request reads the number lines 
 
 ## Stop texts
 
-An answer of an `.rkllm` model ends before the first stop text. The stop text is not in the answer, and the end reason is `stop`. The RKLLM runtime has no stop texts, so rkllama looks for them in the text of the model. It uses the rules of llama-server, which does this for Ollama (`llm/llama_server.go`; llama.cpp b12973, `tools/server/server-context.cpp`, `process_token`).
+An answer of an `.rkllm` model ends before the first stop text. The stop text is not in the answer, and the end reason is `stop`. The RKLLM runtime has no stop texts, so rkllama looks for them in the text of the model. It uses the rules of llama-server, which does this for Ollama (`llm/llama_server.go`; llama.cpp b13665, `tools/server/server-context.cpp`, `process_token`).
 
 - `/api/chat` and `/api/generate`: `stop` in `options` is a list of texts, and `null` counts as not sent. Any other type answers **HTTP 500** `option "stop" must be of type array`. A list with an item that is not a text answers **HTTP 500** `option "stop" must be of an array of strings`. The embed routes check it too, but it has no effect there. `/v1/embeddings` answers **HTTP 400** for it.
 - `/v1/chat/completions` and `/v1/completions`: `stop` is one text or a list of texts. `/v1/chat/completions` skips an item that is not a text. `/v1/completions` answers **HTTP 400** for it. See "Errors on /v1". Any other type and a list without a text count as not sent.
@@ -710,7 +716,7 @@ The template of Mistral 0.3 does not count a message with tool calls, and it lea
 
 ## Images, audio and video in a request
 
-A request contains the data of an image or an audio, not the place of it. rkllama and llama-server open no file path and no URL from a request. The client must read the file and send it as base64. The rules are those of Ollama v0.40.21 (`api/types.go`, `ImageData`; `openai/openai.go`, `FromChatRequest` and `decodeImageURL`). A wrong value answers **HTTP 400** before the model loads. The texts for wrong base64 are shorter than those of Ollama: they do not name the position of the wrong byte, and one text covers an `input_audio` that is no object and a missing `data`.
+A request contains the data of an image or an audio, not the place of it. rkllama and llama-server open no file path and no URL from a request. The client must read the file and send it as base64. The rules are those of Ollama v0.40.26 (`api/types.go`, `ImageData`; `openai/openai.go`, `FromChatRequest` and `decodeImageURL`). A wrong value answers **HTTP 400** before the model loads. The texts for wrong base64 are shorter than those of Ollama: they do not name the position of the wrong byte, and one text covers an `input_audio` that is no object and a missing `data`.
 
 - `/api/chat` and `/api/generate`, for both model types: each text in the `images` of a message, or of an `/api/generate` request, is base64 without a prefix. A path, a URL, a `data:` text, a wrong character and wrong padding answer `illegal base64 data`. Line breaks (CR and LF) are valid. An `images` field beside the `messages` of `/api/chat` is not a field of Ollama: an `.rkllm` model checks it too, and a `.gguf` model ignores it.
 - `/v1/chat/completions`, for both model types: the `url` of an `image_url` part is a `data:` text, for example `data:image/png;base64,...`. The type is `image/jpeg`, `image/jpg`, `image/png` or `image/webp`, or it is empty (`data:;base64,...`). `http://` and `https://` answer `image URLs are not currently supported, please use base64 encoded data instead`. Any other value, also base64 without a prefix, answers `invalid image input`. A `url` that is not a text answers `invalid message format`. `image_url` can also be this `data:` text itself, as in Ollama.
@@ -739,7 +745,7 @@ This section is about `.rkllm` models. An image stays in the message that has it
 - `/api/generate`: the same rule holds for `prompt` and `images`, but not with `"raw": true`. It also holds for `images` on `/v1/completions`, an extension of rkllama.
 - `/v1/chat/completions`: an image part is a message of its own at its place between the texts, see "Lists of parts on /v1/chat/completions". `[img]` in a text is a normal text, as in Ollama. The exception is a message with the field `images`, an extension of rkllama: the rule of `/api/chat` then holds for the images of this field and the text. In a list of parts, it holds only for the first part, except in a `tool` message without an image part: its texts become one text first, and the rule holds for this text.
 - The images of `user`, `assistant` and `tool` messages count, and those of any other role except `system`. rkllama drops the images of `system` messages and writes one warning to the server log. On `/v1/chat/completions`, `developer` is the same as `system`. In Ollama, this depends on the model.
-- The model gets the images in the order of their places in the prompt. This also holds if the chat template moves a message with an image. Ollama v0.40.26 sorts the images in the same way (`llm/llama_server.go`, `Completion`). Ollama v0.40.21 sends them in the order of the request. This makes a difference if the template moves an image, or if a message has `[img]` and more images than `[img]`. For the images A, B and C and the text `a [img] b`, both write the prompt with B and C in front and A at `[img]`. But Ollama v0.40.21 sends the images in the order A, B, C, so the model sees C at `[img]`.
+- The model gets the images in the order of their places in the prompt, also if the chat template moves a message with an image. Ollama does the same (`llm/llama_server.go`, `Completion`). For the images A, B and C and the text `a [img] b`, the prompt has B and C in front and A at `[img]`, so the model gets them in the order B, C, A.
 - `[img-0]`, or any other number, is a normal text in rkllama. Ollama writes its own marks in this form, so it can read such a text as the mark of an image. With its renderer `qwen3.5`, a text with `[img-` gets no mark for any image of the message, and no `[img]` in it is replaced (`model/renderers/image_tags.go`, `renderContentWithImageTags`).
 - Ollama has a second way for `/api/chat`, for a model without a renderer and a parser, if Ollama uses the chat template of the GGUF file and not a Go template (`server/routes.go`, `chatModeForModel` and `shouldUseGoTemplate`). It sends the messages to llama-server, with the images of a message after its text, and does not replace `[img]`. rkllama has only the rule above.
 - `images` beside the `messages` of `/api/chat` belong to the last `user` message and come before its own images, also for the places of `[img]`. Without a `user` message, the answer is **HTTP 400** `images beside the messages need a message with the role user`, before the model loads.
@@ -922,7 +928,7 @@ An error that ends a chat, completion or embedding request before its answer sta
 | An `input_audio` part whose `data` is not base64 (message `invalid input_audio base64 data`), or a part that is not `text`, `image_url` or `input_audio`, for example a video (message `invalid message format`) (`/v1/chat/completions`, rkllm and `.gguf` models, and `/v1/embeddings`, `.gguf` models; the model is not loaded; see "Images, audio and video in a request") | 400 | `invalid_request_error` | `"messages"`, `"input"` or `"content"` | `null` |
 | A `text` part whose `text` is not a text (message `invalid message format`), or an `input_audio` part with valid data (message `rkllama does not support audio in a chat`) (`/v1/chat/completions`, rkllm models; the model is not loaded; see "Lists of parts on /v1/chat/completions") | 400 | `invalid_request_error` | `"messages"` | `null` |
 | A message, of any role, whose `reasoning` is not a string or `null` (`/v1/chat/completions`, rkllm models; message `reasoning must be a string`; the model is not loaded; see "Thinking") | 400 | `invalid_request_error` | `"messages"` | `null` |
-| A message, of any role, with a tool call whose `function.arguments` is neither a JSON object nor a string that holds one, for example `"abc"`, `"[1]"`, `""` or no `arguments` (`/v1/chat/completions`, rkllm models; message `invalid tool call arguments`; the model is not loaded; Ollama also refuses an object that is not in a string; see `tools.md`, "Tool Calls on `/v1/chat/completions`") | 400 | `invalid_request_error` | `"messages"` | `null` |
+| A message, of any role, with a tool call whose `function.arguments` is neither a JSON object nor a string that holds one, for example `"abc"`, `"[1]"`, `""` or no `arguments` (`/v1/chat/completions`, rkllm models; message `invalid tool call arguments`; the model is not loaded; Ollama also refuses an object that is not in a string, but it reads an empty text or one with only white space as `{}`, and it accepts the text `"null"`, see [issue #578](https://github.com/Ftelf/rkllama/issues/578); see also `tools.md`, "Tool Calls on `/v1/chat/completions`") | 400 | `invalid_request_error` | `"messages"` | `null` |
 | A tool, or a tool call of an assistant message, with a field of a wrong type (`/v1/chat/completions`, rkllm models with a renderer; or with a too deep nesting or a number that is `NaN` or too large; message `<field>: <reason>`, for example `tools.0.function.name: Input should be a valid string` or `tools: the nesting is too deep`; the model is loaded, but does not run; see "Prompt of Qwen3.5 (renderer)") | 400 | `invalid_request_error` | `"tools"` or `"messages"` | `null` |
 | A `stream` that is not a boolean or `null` (`/v1/chat/completions`, `/v1/completions`, rkllm models, and `.gguf` models on `/v1/completions` without `prompt`; message `stream must be a boolean`; the model is not loaded) | 400 | `invalid_request_error` | `"stream"` | `null` |
 | A `stream_options` that is not an object or `null`, or an `include_usage` in it that is not a boolean or `null` (`/v1/chat/completions`, `/v1/completions`, rkllm models, and `.gguf` models on `/v1/completions` without `prompt`; message `stream_options must be an object` or `include_usage must be a boolean`; the model is not loaded; see "Usage on /v1/chat/completions and /v1/completions") | 400 | `invalid_request_error` | `"stream_options"` | `null` |
@@ -989,7 +995,7 @@ These rules hold for all chat, completion and embedding routes. The `/v1` shape 
 
 ## Thinking
 
-As Ollama v0.40.21 for a model without thinking metadata (`api/types.go`, `ValidateLegacyThinking`; `openai/openai.go`, `ThinkingFromReasoningEffort`; "no metadata": `docs/capabilities/thinking.mdx`, "Discover a model's thinking controls"). This applies to rkllm models: a `.gguf` request goes to its llama-server unchanged, before these checks.
+As Ollama v0.40.26 for a model without thinking metadata (`api/types.go`, `ValidateLegacyThinking`; `openai/openai.go`, `ThinkingFromReasoningEffort`; "no metadata": `docs/capabilities/thinking.mdx`, "Discover a model's thinking controls"). This applies to rkllm models: a `.gguf` request goes to its llama-server unchanged, before these checks.
 
 - Capability: an rkllm model can think when its local chat template (`tokenizer/chat_template.jinja`, else `chat_template` in `tokenizer_config.json`; of a list of named templates only the one named `default`, which transformers uses for a request without tools) reads `enable_thinking`, the switch that rkllama passes to the template, or when Ollama counts the template (`thinking/template.go`, `TemplateSupportsThinking`): it contains `<think>` and `</think>`, or it splits the content at `</think>` and contains neither `reasoning_content` nor `<SPECIAL_12>`. Ollama takes the capability from `Model.Capabilities()` (`server/images.go`), separate from the thinking metadata, which rkllama models do not have. `/api/show` then lists `thinking` in `capabilities`, with no `thinking` object (no metadata, `thinking.mdx`). A model with no local template yet (neither a pull nor a request has downloaded its tokenizer) has an unknown capability: no `thinking` capability, no 400 below, and the default stays the Modelfile, else off. A template without the switch that always opens `<think>`, as that of DeepSeek-R1-Distill, cannot turn thinking off: with thinking off, the model still thinks, and the thinking is in the content. Ollama does not count `enable_thinking`, but it also counts a model whose parser reads thinking.
 - Default (no `think`, `null`, or on `/v1` no or an empty effort): `ENABLE_THINKING` from the Modelfile when the Modelfile has the key with a value (a line `ENABLE_THINKING=` with no value counts as no key). A Modelfile that rkllama writes itself, for example on `/pull` or `/api/pull`, has the key, from `default_enable_thinking` (default `False`). `/api/create` stores the Modelfile as the client sent it, so the key is there only if the client wrote it. Without the key, thinking is on for a model that can think and off otherwise, as Ollama turns `Think` on for a model with the `thinking` capability (`server/routes.go`, `GenerateHandler` and `ChatHandler`).

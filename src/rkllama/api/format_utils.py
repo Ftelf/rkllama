@@ -888,7 +888,7 @@ def _think_overlap(text, delimiter):
 
 
 class ThinkingParser:
-    """Splits the text of one answer into thinking and content. A port of Ollama v0.40.21
+    """Splits the text of one answer into thinking and content. A port of Ollama v0.40.26
     thinking/parser.go, Parser.
 
     ``add_content(text)`` takes the next piece of the text and returns ``(thinking, content)``, the

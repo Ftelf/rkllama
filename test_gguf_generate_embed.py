@@ -286,7 +286,7 @@ def _error_body(path, message, type):
 
 
 def _stream_error(path, message):
-    """Ollama docs/api/errors.mdx, "Errors that occur while streaming", and middleware/openai.go,
+    """Ollama docs/api/errors.mdx, "Streaming errors", and middleware/openai.go,
     writeMidStreamError."""
     body = json.dumps(_error_body(path, message, "api_error"))
     return f"data: {body}\n\ndata: [DONE]\n\n" if path.startswith("/v1/") else f"{body}\n"

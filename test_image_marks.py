@@ -4,7 +4,7 @@
 In an expected prompt, {A} is the <image> of the image A. So the letters also give the order of the
 images that the worker must get.
 
-The prompts with [img-0] are the output of Ollama v0.40.21. Those of /api/chat are in test_qwen35_renderer.jsonl, and
+The prompts with [img-0] are the output of Ollama v0.40.26. Those of /api/chat are in test_qwen35_renderer.jsonl, and
 test_qwen35_renderer.py says how they were made. Those of GENERATED come from a small Go test in the package server,
 which sent each request to GenerateHandler with a mock runner and wrote the prompt that the runner got."""
 import copy

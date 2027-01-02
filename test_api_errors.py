@@ -574,8 +574,8 @@ def test_v1_chat_gives_the_arguments_of_earlier_tool_calls_to_the_template_as_ob
                               "null", "number"])
 def test_v1_chat_with_tool_call_arguments_that_are_no_object_is_400_and_loads_nothing(server, manager, monkeypatch,
                                                                                       arguments):
-    """Ollama openai/openai.go, FromCompletionToolCall. The bad call comes last, because the route must
-    check each call."""
+    """Ollama openai/openai.go, FromCompletionToolCall. Unlike rkllama, Ollama reads an empty text as {} and accepts
+    "null". The bad call comes last, because the route must check each call."""
     calls = _chat_spied(server, manager, monkeypatch, "/v1/chat/completions",
                         {"model": "m", "messages": _tool_loop(['{"a": 1}'], ['{"a": 1}', arguments])})
     with pytest.raises(server.ApiError) as info:
