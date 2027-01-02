@@ -963,8 +963,8 @@ def _utc_now():
 
 
 def parse_piece(answer_parser, piece, parent_pipe, model_name, trace):
-    """(content, thinking, calls) of the next piece of the answer. The calls have an ``id``. For a call that
-    cannot be parsed, aborts the run and raises ApiError 500 (Ollama server/routes.go, ChatHandler,
+    """(content, thinking, calls) of the next piece of the answer. The calls have an ``id``. If the
+    parser raises ParserError, aborts the run and raises ApiError 500 (Ollama server/routes.go, ChatHandler,
     parserErr)."""
     try:
         content, thinking, calls = answer_parser.add(piece)
@@ -1160,7 +1160,7 @@ class ChatEndpointHandler(EndpointHandler):
     def handle_streaming(cls, model_name, final_prompt, tools, enable_thinking, images=None, prompt_cache_file = None, options = None, _trace=None, *, prompt_text):
         """Returns the streamed Response, or a (response, status) tuple if the client left before the
         first message of the worker. Raises the worker timeout error if that message does not come in
-        time. A worker error or a tool call that cannot be parsed raises ApiError before the first line.
+        time. A worker error or a ParserError raises ApiError before the first line.
 
         ``final_prompt`` holds the tokens of ``prompt_text``, or the same text for a request with images.
         For ``prompt_text`` see answer_parser."""
@@ -1471,7 +1471,7 @@ class GenerateEndpointHandler(EndpointHandler):
         """Returns the streamed Response, or a (response, status) tuple if the client left before the
         first message of the worker. Raises the worker timeout error if that message does not come in
         time, and ApiError 500 if it is a worker error. For a model with an answer parser (parsers.py),
-        each error before the first line raises, also a tool call that cannot be parsed.
+        each error before the first line raises, also a ParserError.
 
         ``prompt_text`` is the rendered prompt or the raw prompt. ``final_prompt`` holds its tokens, or
         the same text for a request with images. With thinking on and without an answer parser, the

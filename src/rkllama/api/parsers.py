@@ -36,13 +36,16 @@ def _held(text):
 
 
 class Qwen3CoderParser:
-    """Ollama v0.40.21, model/parsers/qwen3coder.go, Qwen3CoderParser, without the argument done."""
+    """Ollama v0.40.26, model/parsers/qwen3coder.go, Qwen3CoderParser, without the argument done. If a closed
+    call cannot be parsed, it raises ParserError with tools. Without tools, the call is content as the model
+    wrote it."""
 
     def __init__(self, tools=None):
         self.tools = tools
         self.acc = ""
         self.in_call = False
         self.index = 0
+        self.space_before = ""
 
     def add(self, text):
         """(content, calls)"""
@@ -53,12 +56,21 @@ class Qwen3CoderParser:
             if not found:
                 break
             if self.in_call:
-                name, arguments = _parse_call(before, self.tools)
-                calls.append({"function": {"index": self.index, "name": name, "arguments": arguments}})
-                self.index += 1
                 self.acc = after.lstrip(GO_SPACE)
+                try:
+                    name, arguments = _parse_call(before, self.tools)
+                except ParserError:
+                    if self.tools:
+                        raise
+                    logger.debug("A tool call cannot be parsed. It is content, because the request has no tools")
+                    content += self.space_before + CALL_OPEN + before + CALL_CLOSE + after.removesuffix(self.acc)
+                else:
+                    calls.append({"function": {"index": self.index, "name": name, "arguments": arguments}})
+                    self.index += 1
             else:
-                content += before.rstrip(GO_SPACE)
+                text_before = before.rstrip(GO_SPACE)
+                self.space_before = before[len(text_before):]
+                content += text_before
                 self.acc = after
             self.in_call = not self.in_call
         if not self.in_call:
@@ -430,9 +442,12 @@ PARSERS = {"qwen3.5": Qwen35Parser, "qwen4": Qwen35Parser, "ornith": Qwen35Parse
 # messages, the tools of the request and whether thinking is on, and returns the prompt
 RENDERERS = {"qwen3.5": render_qwen35}
 
-# Ollama v0.40.21, create/metadata.go, parserNameForIdentifier. The first match wins. The name poolside-v1
+# Ollama v0.40.26, create/metadata.go, parserNameForIdentifier. The first match wins. The name poolside-v1
 # is missing, because it needs the chat template
 _FAMILY_PARSERS = tuple((re.compile(pattern), name) for pattern, name in (
+    (r"\A(glmmoedsaforcausallm|glm_moe_dsa|glm5nextforconditionalgeneration|glm5_next)\Z", "glm-5.3"),
+    (r"\Adeepseek(v41forcausallm|_v41)\Z", "deepseek-v41"),
+    (r"\Anemochonk(forcausallm)?\Z", "nemochonk"),
     (r"\Aricursive(forcausallm)?\Z", "ripple"),
     (r"flint", "flint"),
     (r"\Alfm3.*omni", "lfm3-omni"),
@@ -467,7 +482,7 @@ def _family(config):
 
 
 def parser_name_for_config(config):
-    """The parser name for the config.json of a Hugging Face model, or "" (Ollama v0.40.21,
+    """The parser name for the config.json of a Hugging Face model, or "" (Ollama v0.40.26,
     create/metadata.go, parserNameForConfig)."""
     return _family(config)[1]
 
