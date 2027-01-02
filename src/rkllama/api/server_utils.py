@@ -81,7 +81,7 @@ def rknn_task_result(model_name, run, trace=NULL_TRACE):
 
 def guarded_stream(stream, model_name, trace):
     """Yield the chunks of ``stream``. An exception ends the stream with one error line and not with a
-    cut connection (Ollama docs/api/errors.mdx, "Errors that occur while streaming")."""
+    cut connection (Ollama docs/api/errors.mdx, "Streaming errors")."""
     try:
         yield from stream
     except Exception:
@@ -215,7 +215,7 @@ _prefill_drop = contextvars.ContextVar("prefill_drop", default=None)
 
 class StopTextPipe:
     """The request pipe of an answer that ends before the first of the texts ``stops``, as llama.cpp
-    b12973, tools/server/server-context.cpp, process_token.
+    b13665, tools/server/server-context.cpp, process_token.
 
     While the end of the text can still become a stop text, recv() holds back all text that it has not
     given yet, and gives "" for the token. The held text comes with a later token or before the final
@@ -508,7 +508,7 @@ def refuses_system_role(render):
 
 
 def system_in_next_message(system, messages):
-    """``messages`` with the system prompt in front of the text of the first one, as llama.cpp b12973,
+    """``messages`` with the system prompt in front of the text of the first one, as llama.cpp b13665,
     common/chat.cpp, system_message_not_supported. Without a message, the system prompt becomes a user
     message, but llama.cpp drops it."""
     if not messages:
@@ -1204,7 +1204,7 @@ class ChatEndpointHandler(EndpointHandler):
                     logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                     parent_pipe.close()
                     # After the first line, the status 200 can no longer change, so the stream ends with an error line and no
-                    # final chunk (Ollama docs/api/errors.mdx, "Errors that occur while streaming")
+                    # final chunk (Ollama docs/api/errors.mdx, "Streaming errors")
                     yield error_line(worker_timeout_error(model_name, timeout), status_open)
                     return
 
@@ -1518,7 +1518,7 @@ class GenerateEndpointHandler(EndpointHandler):
                     logger.error(f"No response received by the Worker of the model {model_name} in {timeout} seconds.")
                     parent_pipe.close()
                     # After the first line, the status 200 can no longer change, so the stream ends with an error line and no
-                    # final chunk (Ollama docs/api/errors.mdx, "Errors that occur while streaming")
+                    # final chunk (Ollama docs/api/errors.mdx, "Streaming errors")
                     yield error_line(worker_timeout_error(model_name, timeout), status_open)
                     return
                

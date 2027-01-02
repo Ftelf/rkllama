@@ -201,7 +201,7 @@ These models output JSON directly:
 
 ### Models without an Answer Parser
 
-This section is about `.rkllm` models without an answer parser. rkllama finds the calls as Ollama v0.40.21 does (`tools/tools.go`), with and without a stream. The chat template of the model decides the form of a call:
+This section is about `.rkllm` models without an answer parser. rkllama finds the calls as Ollama v0.40.26 does (`tools/tools.go`), with and without a stream. The chat template of the model decides the form of a call:
 
 1. The template has `<function=`: the XML form. rkllama reads the answer with the call code of the parser `qwen3.5`. So the text around the calls is the content, and a closed call that cannot be parsed is an error. This includes a call in JSON form.
 2. Else, the template has `<tool_call>`: a JSON call after this tag. The tag can be at any place in the answer.
@@ -284,7 +284,7 @@ In the next request, send the message with the calls back unchanged. Then send o
 {"role": "tool", "tool_call_id": "call_0a1b2c3d", "content": "18 degrees, sunny"}
 ```
 
-rkllama gives the arguments to the chat template as an object, as Ollama does. Arguments that are neither a JSON object nor a string that holds one answer **HTTP 400** `invalid tool call arguments`, before the model loads. Ollama refuses an object that is not in a string.
+rkllama gives the arguments to the chat template as an object, as Ollama does. Arguments that are neither a JSON object nor a string that holds one answer **HTTP 400** `invalid tool call arguments`, before the model loads. Ollama refuses an object that is not in a string. It reads an empty string or one with only white space as `{}`, and it accepts the string `"null"`, see [issue #578](https://github.com/Ftelf/rkllama/issues/578).
 
 ### Streaming Tool Calls
 
@@ -593,7 +593,7 @@ callWithTools("What's the weather in Tokyo?", [weatherTool])
 
 RKLLama's tool calling system provides:
 
-- ✅ **The behavior of Ollama v0.40.21, with the differences in `ollama-compatibility.md`**
+- ✅ **The behavior of Ollama v0.40.26, with the differences in `ollama-compatibility.md`**
 - ✅ **Multiple model format support**
 - ✅ **Streaming support**
 - ✅ **Comprehensive error handling**

@@ -1,11 +1,10 @@
 """The renderer qwen3.5, its selection and the answer after it.
 
-test_qwen35_renderer.jsonl has one chat in each line with the prompt that Ollama v0.40.21 writes for it:
+test_qwen35_renderer.jsonl has one chat in each line with the prompt that Ollama v0.40.26 writes for it:
 server/prompt.go, chatPrompt, for a model with the renderer qwen3.5. A small Go test in the package server read
-the chats and wrote the prompts. It put the arguments of the tool calls into the messages as json.Number, so their
-numbers keep the form of the client. {END} is the fixed text after the tools, which one of the prompts has in full.
-The n in a mark [img-n] is the number of the image in the chat, from 0. Ollama v0.40.26 gives the images to the model
-in the order of these marks (llm/llama_server.go, Completion), so the tests take the order from the prompt.
+the chats and wrote the prompts. {END} is the fixed text after the tools, which one of the prompts has in full.
+The n in a mark [img-n] is the number of the image in the chat, from 0. Ollama gives the images to the model in the
+order of these marks (llm/llama_server.go, Completion), so the tests take the order from the prompt.
 ``template`` is the prompt of the same function for a model without a renderer and with the Go template
 {{ range .Messages }}<{{ .Role }}>{{ .Content }}{{ end }}. test_image_marks.py compares it."""
 import copy

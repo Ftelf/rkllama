@@ -17,7 +17,7 @@ def run_steps(fu, steps):
     return results
 
 
-# The cases of Ollama v0.40.21 thinking/parser_test.go, TestExtractThinking
+# The cases of Ollama v0.40.26 thinking/parser_test.go, TestExtractThinking
 @pytest.mark.parametrize("text, want_thinking, want_content", [
     ("<think> internal </think> world", "internal ", "world"),
     ("<think>a</think><think>b</think>c", "a", "<think>b</think>c"),
@@ -27,7 +27,7 @@ def test_extract_thinking_from_one_text(fu, text, want_thinking, want_content):
     assert fu.ThinkingParser().add_content(text) == (want_thinking, want_content)
 
 
-# The cases of Ollama v0.40.21 thinking/parser_test.go, TestThinkingStreaming. Each step is (input,
+# The cases of Ollama v0.40.26 thinking/parser_test.go, TestThinkingStreaming. Each step is (input,
 # thinking, content, state after the step)
 STREAMING_CASES = {
     "content without a thinking tag": [

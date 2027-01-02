@@ -2862,7 +2862,7 @@ def _ask_llama_server(route, exchange, data, model_name, keep_alive, trace):
                 yield line
 
         def error_frame(message):
-            # An error line on /api (Ollama docs/api/errors.mdx, "Errors that occur while streaming"),
+            # An error line on /api (Ollama docs/api/errors.mdx, "Streaming errors"),
             # an error event and [DONE] on /v1 (Ollama middleware/openai.go, writeMidStreamError)
             error = {"error": message}
             if openai:

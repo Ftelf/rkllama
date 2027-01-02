@@ -1,5 +1,5 @@
-"""The ``stop`` option of the .rkllm models. The rules are those of llama.cpp b12973,
-tools/server/server-context.cpp, process_token, because Ollama v0.40.21 streams each answer from it."""
+"""The ``stop`` option of the .rkllm models. The rules are those of llama.cpp b13665,
+tools/server/server-context.cpp, process_token, because Ollama v0.40.26 streams each answer from it."""
 import json
 import random
 import re

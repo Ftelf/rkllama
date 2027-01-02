@@ -1,6 +1,6 @@
-"""The tool parser for a model without a parser name. The vectors of ToolParser come from Ollama v0.40.21,
-tools/tools_test.go (TestParser, TestDone, TestContent, TestFindTag, TestFindArguments), without those with the
-tag "[", which rkllama never selects. The other expected values come from a run of tools/tools.go,
+"""The tool parser for a model without a parser name. The vectors of ToolParser are most of those in Ollama v0.40.26,
+tools/tools_test.go (TestParser, TestDone, TestContent, TestFindTag, TestFindArguments). Those with the tag "[" are
+left out, because rkllama never selects it. The other expected values come from a run of tools/tools.go,
 except where rkllama differs from Ollama on purpose."""
 import json
 import logging
