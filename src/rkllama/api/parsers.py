@@ -231,8 +231,8 @@ def _finite(text):
 
 
 def _parse_value(text, types):
-    """The value of a parameter. The most special type that fits wins (Ollama v0.40.21,
-    model/parsers/qwen3coder.go, parseValue)."""
+    """The value of a parameter. The most special type that fits wins (Ollama v0.40.26,
+    model/parsers/qwen3coder.go, parseValue and parseTypedToolValue)."""
     text = text.removeprefix("\n").removesuffix("\n")
     if text.lower() == "null":
         return None
@@ -241,8 +241,9 @@ def _parse_value(text, types):
             return text.lower() == "true"
         if len(types) == 1:
             return False
-    if "integer" in types and re.fullmatch(r"[+-]?[0-9]{1,30}", text) and -2**63 <= int(text) < 2**63:
-        return int(text)
+    whole = re.fullmatch(r"([+-]?)0*([0-9]{1,19})", text) if "integer" in types or "number" in types else None
+    if whole and -2**63 <= int(whole[1] + whole[2]) < 2**63:
+        return int(whole[1] + whole[2])
     if "number" in types and re.fullmatch(r"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?", text):
         value = float(text)
         if math.isfinite(value):

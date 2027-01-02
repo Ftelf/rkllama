@@ -418,7 +418,6 @@ All texts of this documentation about the parser `qwen3.5` are also true for the
 **Differences from Ollama**
 
 - For broken XML, the error text is that of the XML parser of Python, not of Go.
-- A large whole number in a `number` parameter can lose its last digits: `9007199254740993` becomes `9007199254740992`. Ollama keeps a whole number of 64 bits. See [issue #580](https://github.com/Ftelf/rkllama/issues/580).
 - A whole number outside 64 bits in a `number` parameter has the same value as in Ollama, but it can be written differently. For `12345678901234567890`, rkllama writes `12345678901234567168` and Ollama `12345678901234567000`. For `1e30`, rkllama writes all digits and Ollama `1e+30`.
 - A `number` parameter with a hexadecimal number or a number with `_` stays a text. Ollama reads `0x1p4` as 16 and `1_000` as 1000.
 - A large whole number inside an `array` or an `object` keeps all its digits. Ollama reads it as a float of 64 bits, so `12345678901234567890` becomes `12345678901234567000`.
