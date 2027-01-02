@@ -1,9 +1,7 @@
 """The parser qwen3.5, its other names and its selection. The expected values come from Ollama v0.40.26: the
 tests qwen35_test.go, qwen3coder_test.go and qwen4_test.go in model/parsers, those of create/metadata.go, or a run
 of qwen35.go and qwen3coder.go. These are different in Ollama: it reads 1_000 as 1000, 0x1p4
-as 16 and a large whole number in an array as a float64. A broken call is content if the request has no tools, as on
-/api/generate. The selection by config.json does not have the names glm-5.3, deepseek-v41 and nemochonk of
-create/metadata.go."""
+as 16 and a large whole number in an array as a float64."""
 import json
 import logging
 import re
@@ -90,7 +88,12 @@ def test_an_answer_gives_the_pieces_of_ollama(parsers, thinking, pieces, expecte
     ([], "\n\n a \n\n", "\n a \n"), ([], "7", "7"), ([], "NULL", None), (["string"], "a\r\nb", "a\nb"),
     (["string"], "7", "7"), (["integer"], "007", 7), (["integer"], "+5", 5), (["integer"], "2147483648", 2147483648),
     (["integer"], "99999999999999999999", "99999999999999999999"), (["integer"], "3.5", "3.5"), (["integer"], "1_0", "1_0"),
-    (["number"], "100.0", 100), (["number"], "1.5e-3", 0.0015), (["number"], "3.14.1", "3.14.1"), (["number"], "1e400", "1e400"), (["number"], "1_000", "1_000"), (["number"], "0x1p4", "0x1p4"),
+    (["number"], "100.0", 100), (["number"], "9007199254740993", 9007199254740993), (["number"], "9007199254740993.0", 9007199254740992),
+    (["number"], "9223372036854775807", 2**63 - 1), (["number"], "-9223372036854775808", -2**63), (["number"], "9223372036854775808", 2**63),
+    (["number"], "1e30", int(1e30)), (["number"], "12345678901234567890", 12345678901234567168), (["string", "number"], "-9007199254740993", -9007199254740993),
+    (["integer"], "9223372036854775807", 2**63 - 1), (["integer"], "-9223372036854775808", -2**63), (["integer"], "9223372036854775808", "9223372036854775808"),
+    (["integer"], "0" * 5000 + "7", 7), (["number"], "0" * 40 + "9007199254740993", 9007199254740993), (["integer", "number"], "3.5", 3.5),
+    (["number"], "1.5e-3", 0.0015), (["number"], "3.14.1", "3.14.1"), (["number"], "1e400", "1e400"), (["number"], "1_000", "1_000"), (["number"], "0x1p4", "0x1p4"),
     (["boolean"], "True", True), (["boolean"], "yes", False), (["boolean", "string"], "yes", "yes"),
     (["array"], '["a", 1, null]', ["a", 1, None]), (["array"], "[1, 2", "[1, 2"), (["array"], '{"a": 1}', '{"a": 1}'),
     (["array"], "[1e400]", "[1e400]"), (["array"], "[12345678901234567890]", [12345678901234567890]), (["array"], "[NaN]", "[NaN]"), (["object"], '{"a": {"b": 1}}', {"a": {"b": 1}}),
@@ -136,6 +139,38 @@ def test_a_closed_call_that_cannot_be_parsed_is_an_error(parsers, text, error):
     assert str(raised.value) == error or error is None and str(raised.value).startswith("XML syntax error: ")
 
 
+@pytest.mark.parametrize("tools", [None, []], ids=["no-tools", "empty-tools"])
+@pytest.mark.parametrize("thinking, pieces, expected", [
+    (False, ['Hi \n<tool_call>\n{"name": "w"}\n</tool_call>\n\nBye'],
+     [('Hi \n<tool_call>\n{"name": "w"}\n</tool_call>\n\nBye', "", [])]),
+    (False, ["Hi", " \n", "<tool_", "call>", '\n{"name": "w"}\n</tool_', "call>", "\n\n", "Bye"],
+     [("Hi", "", []), ("", "", []), ("", "", []), ("", "", []), ("", "", []), (' \n<tool_call>\n{"name": "w"}\n</tool_call>', "", []), ("", "", []), ("\n\nBye", "", [])]),
+    (False, ['a\u3000<tool_call>{"name": "w"}</tool_call> <tool_call></tool_call>\u0085b'],
+     [('a\u3000<tool_call>{"name": "w"}</tool_call> <tool_call></tool_call>\u0085b', "", [])]),
+    (False, ['a <tool_call><function=w></function></tool_call> <tool_call>{"name": "w"}</tool_call>\n<tool_call><function=x></function></tool_call> b'],
+     [('a<tool_call>{"name": "w"}</tool_call>\nb', "", [(0, "w", {}), (1, "x", {})])]),
+    (False, ['a <tool_call>{"name": "w"}</tool_call> ', " "],
+     [('a <tool_call>{"name": "w"}</tool_call> ', "", []), ("", "", [])]),
+    (False, ['a <tool_call>{"name": "w"}</tool_call>', " "],
+     [('a <tool_call>{"name": "w"}</tool_call>', "", []), ("", "", [])]),
+    (False, ["a \n<tool_call><function=w><parameter=p>1</function></tool_call>\nb"],
+     [("a \n<tool_call><function=w><parameter=p>1</function></tool_call>\nb", "", [])]),
+    (False, ['a <tool_call>{"name": "w"}</tool_call>\n<tool_call>{"name": "w"}'],
+     [('a <tool_call>{"name": "w"}</tool_call>\n', "", [])]),
+    (True, ['Need it\n<tool_call>\n{"name": "w"}\n</tool_call>\nb'],
+     [('<tool_call>{"name": "w"}\n</tool_call>\nb', "Need it", [])]),
+    (True, ['Need it</think>\n\n<tool_call>{"name": "w"}</tool_call> b'],
+     [('<tool_call>{"name": "w"}</tool_call> b', "Need it", [])]),
+    (True, ['Need it <tool_call>{"name": "w"}</tool_call> x</think>b'],
+     [("b", 'Need it <tool_call>{"name": "w"}</tool_call> x', [])]),
+])
+def test_without_tools_a_closed_call_that_cannot_be_parsed_is_content(parsers, tools, thinking, pieces, expected):
+    parser = parsers.Qwen35Parser(tools, thinking)
+    answer = [parser.add(piece) for piece in pieces]
+    assert [(content, thought, [(call["function"]["index"], *pairs([call])[0]) for call in calls])
+            for content, thought, calls in answer] == expected
+
+
 @pytest.mark.parametrize("identifiers, name", [
     (["Qwen3_5ForCausalLM", "qwen3"], "qwen3.5"), (["Qwen3NextForCausalLM"], "qwen3.5"), (["qwen4_exp"], "qwen3.5"),
     (["Qwen4MoeForConditionalGeneration"], "qwen4"), (["Qwen3ForCausalLM", "qwen3_5"], "qwen3"),
@@ -144,6 +179,11 @@ def test_a_closed_call_that_cannot_be_parsed_is_an_error(parsers, text, error):
     (["Cohere2MoeForCausalLM"], "cohere"), (["Glm4MoeLiteForCausalLM"], "glm-4.7"), (["DeepseekV3ForCausalLM"], "deepseek3"),
     (["Gemma4ForConditionalGeneration"], "gemma4"), (["NemotronHForCausalLM"], "nemotron-3-nano"),
     (["LagunaForCausalLM"], "laguna"), (["FlintForCausalLM"], "flint"), (["LlamaForCausalLM", "llama"], ""),
+    (["GlmMoeDsaForCausalLM", "qwen3_5"], "glm-5.3"), (["glm_moe_dsa"], "glm-5.3"), (["glm_moe_dsa_text"], ""),
+    (["Glm5NextForConditionalGeneration"], "glm-5.3"), (["glm5_next"], "glm-5.3"), (["Glm5NextForCausalLM"], ""),
+    (["DeepseekV41ForCausalLM"], "deepseek-v41"), (["deepseek_v41"], "deepseek-v41"),
+    (["DeepseekV41ForConditionalGeneration"], "deepseek3"), (["deepseek_v41_text"], "deepseek3"),
+    (["NemoChonkForCausalLM"], "nemochonk"), (["nemochonk"], "nemochonk"), (["nemochonk_text"], ""),
     (["Qwen2ForCausalLM", "qwen2"], ""), ([], "")])
 def test_the_name_for_a_config_is_that_of_ollama(parsers, identifiers, name):
     assert parsers.parser_name_for_config({"architectures": identifiers, "model_type": "gemma4"}) == (name or "gemma4")
@@ -289,14 +329,53 @@ def test_format_cuts_the_content_to_its_json(sm, tmp_path, endpoint):
     assert (body["message"] if endpoint == "chat" else body)["thinking"] == "Need"
 
 
-@pytest.mark.parametrize("endpoint, openai", [("chat", False), ("chat", True), ("generate", False), ("generate", True)])
-def test_a_broken_call_ends_the_run_with_an_error(sm, tmp_path, endpoint, openai):
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("endpoint, openai, tools", [
+    ("chat", False, None), ("chat", False, []), ("chat", True, None), ("chat", True, []),
+    ("generate", False, None), ("generate", True, None)])
+def test_without_tools_a_broken_call_is_in_the_answer(sm, tmp_path, caplog, endpoint, openai, tools, stream):
+    pieces = ["Hi", " \n", "<tool_call>", "\n{secret}\n</tool_", "call>", "\n\n", "Bye"]
+    with caplog.at_level(logging.DEBUG):
+        run = Run(sm, tmp_path, pieces, endpoint, stream, openai, tools, thinking=False)
+    texts = ["Hi", " \n<tool_call>\n{secret}\n</tool_call>", "\n\nBye"]
+    lines = [line for line in run.lines if line != "[DONE]"] if stream else [run.body]
+    if openai:
+        choices = [line["choices"][0] for line in lines]
+        found = [(choice.get("delta" if stream else "message") or choice).get("content" if endpoint == "chat" else "text")
+                 for choice in choices]
+        reason, usage = choices[-1]["finish_reason"], lines[-1].get("usage")
+        counts = usage and (usage["prompt_tokens"], usage["completion_tokens"])
+    else:
+        found = [line["message"]["content"] if endpoint == "chat" else line["response"] for line in lines]
+        reason, counts = lines[-1]["done_reason"], (lines[-1]["prompt_eval_count"], lines[-1]["eval_count"])
+    assert run.status == 200 and [text for text in found if text] == (texts if stream else ["".join(texts)])
+    # A /v1 stream has the counts only with include_usage
+    assert reason == "stop" and counts == (None if openai and stream else (3, len(pieces)))
+    assert run.pipe.closed and not run.pipe.aborted
+    assert caplog.text.count("cannot be parsed") == 1 and "secret" not in caplog.text
+
+
+class RefusingParser:
+    """Raises ParserError for each call."""
+    def __init__(self, tools, thinking):
+        self.error = sys.modules["rkllama.api.parsers"].ParserError
+
+    def add(self, text):
+        if "<tool_call>" in text:
+            raise self.error("EOF")
+        return text, "", []
+
+
+@pytest.mark.parametrize("endpoint, openai, parser", [
+    ("chat", False, "qwen3.5"), ("chat", True, "qwen3.5"), ("generate", False, "refusing"), ("generate", True, "refusing")])
+def test_a_broken_call_ends_the_run_with_an_error(sm, parsers, monkeypatch, tmp_path, endpoint, openai, parser):
+    monkeypatch.setitem(parsers.PARSERS, "refusing", RefusingParser)
     error = {"error": {"message": "EOF", "type": "api_error", "param": None, "code": None} if openai else "EOF"}
     for stream, text in ((False, "a"), (True, "")):
-        run = Run(sm, tmp_path, [text, JSON_CALL, "later"], endpoint, stream, openai, thinking=False)
+        run = Run(sm, tmp_path, [text, JSON_CALL, "later"], endpoint, stream, openai, thinking=False, parser=parser)
         assert (run.status, run.body) == (500, error)
         assert run.pipe.aborted and run.pipe.closed
-    run = Run(sm, tmp_path, ["a", JSON_CALL, "later"], endpoint, True, openai, thinking=False)
+    run = Run(sm, tmp_path, ["a", JSON_CALL, "later"], endpoint, True, openai, thinking=False, parser=parser)
     assert run.status == 200 and len(run.lines) == (3 if openai else 2)
     assert run.lines[1] == error or run.lines[1]["error"]["message"] == "EOF"
     assert run.pipe.aborted and run.pipe.closed

@@ -162,7 +162,7 @@ With the parser `qwen3.5`:
 
 - A call is found at any place in the answer, with and without a stream. The text around the calls is the `content`. In a stream, it goes out at once, and each call is one chunk.
 - A call also counts if the model wrote no `</think>` before it. So a complete call that the model only drafts in its thinking is a real call.
-- A closed call that cannot be parsed, also a call in JSON form, is an error: **HTTP 500**, or an error line if the stream has started.
+- A closed call that cannot be parsed, also a call in JSON form, is an error if the request has `tools`: **HTTP 500**, or an error line if the stream has started. Without `tools`, it is text in the `content`, as the model wrote it.
 - An unfinished call at the end of the answer is not sent. The server log says so.
 - `null` is a JSON `null`, and a parameter with `boolean` as its only type that is not `true` or `false` is `false`.
 
